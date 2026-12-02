@@ -1,3 +1,4 @@
+import { disconnectedCodex } from './fixtures/codex-disconnected.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPool } from '../klee-api/app/pool.mjs';
@@ -21,7 +22,7 @@ test('platform pool preserves real total and used credit values and clears them 
 });
 
 test('gateway forwards only finite real credit totals to the balance UI', async t => {
-  const gateway = await createGateway({ apiKey: 'klee-balance-test', bridge: async () => Response.json({ accounts: [
+  const gateway = await createGateway({ codexProvider: disconnectedCodex(), apiKey: 'klee-balance-test', bridge: async () => Response.json({ accounts: [
     { uid: 'demo', region: 'cn', enabled: true, status: 'ready', remaining: 80, limit: 100, used: 20, accessToken: 'secret-not-for-ui', models: [{ id: 'demo' }] },
     { uid: 'unknown', region: 'global', remaining: 10, limit: -1, used: 'invalid', models: [] },
   ] }) });

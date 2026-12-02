@@ -25,12 +25,12 @@ async (page) => {
   await page.waitForFunction(() => document.querySelectorAll('.checkin-row').length === 1);
   assert(await page.locator('.checkin-row').count() === 1, 'Account search filters rows');
   await page.getByRole('textbox', { name: '搜索签到账号' }).fill('');
-  await page.getByRole('button', { name: '开启可莉主题', exact: true }).click();
+  await page.getByRole('button', { name: '切换主题', exact: true }).click();
   await page.screenshot({ path: 'output/playwright/checkin-klee.png', fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: 'output/playwright/checkin-mobile-klee.png', fullPage: true });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Mobile Klee checkin has horizontal overflow');
-  await page.getByRole('button', { name: '可莉主题已开启', exact: true }).click();
+  await page.getByRole('button', { name: '切换主题', exact: true }).click();
   await page.screenshot({ path: 'output/playwright/checkin-mobile-dark.png', fullPage: true });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Mobile default checkin has horizontal overflow');
   return 'PASS: gateway targeted/bulk claims, same UID isolation, truthful rejection, search/status filters, Klee toggle, mobile overflow; POST count=' + posts.length;

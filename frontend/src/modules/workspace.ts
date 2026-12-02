@@ -72,10 +72,12 @@ export function useWorkspace(p: Platform) {
   async function query(kind: 'quota' | 'checkins', target?: boolean | Account, platform?: Platform) {
     if (busy.claim || (target !== undefined && (busy.checkins || busy.quota))) return
     await load(target === undefined ? kind : 'claim', async () => {
+      const targetPlatform = typeof target === 'object' ? target.platform : platform
+      if (targetPlatform === 'codex') throw new Error('ChatGPT / Codex 不提供平台签到，请到对应入口查看额度。')
       const key = session.keys[p]
       const desktopOnly = p === 'trae' && target === true
       const body = typeof target === 'object'
-        ? { uid: target.uid, ...(p === 'gateway' ? { platform: target.platform } : {}) }
+        ? { uid: target.uid, ...(p === 'gateway' ? { platform: targetPlatform } : {}) }
         : { all: target, ...(platform ? { platform } : {}) }
       const data = target === undefined
         ? await request<Snapshot>(p, kind === 'quota' ? '/api/monitor' : '/api/checkin')

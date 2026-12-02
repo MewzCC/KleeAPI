@@ -37,7 +37,7 @@ async (page) => {
   await page.screenshot({ path: 'output/playwright/credit-estimate-trend.png', animations: 'disabled' });
   await page.setViewportSize({ width: 390, height: 844 });
   for (const theme of ['default', 'klee']) {
-    if (theme === 'klee') await page.getByRole('button', { name: '开启可莉主题', exact: true }).click();
+    if (theme === 'klee') await page.getByRole('button', { name: '切换主题', exact: true }).click();
     assert(!await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'Estimate UI must not overflow mobile layout');
     await page.screenshot({ path: 'output/playwright/credit-estimate-mobile-' + theme + '.png' });
   }

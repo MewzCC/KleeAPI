@@ -46,7 +46,7 @@ async (page) => {
     if (theme === 'klee') {
       await page.keyboard.press('Escape');
       await models.waitFor({ state: 'hidden' });
-      await page.getByRole('button', { name: '开启可莉主题', exact: true }).click();
+      await page.getByRole('button', { name: '切换主题', exact: true }).click();
       await panel.getByRole('button', { name: '点击放大查看模型调用量', exact: true }).click();
     }
     for (const width of [1440, 390]) {

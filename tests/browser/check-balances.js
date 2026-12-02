@@ -35,7 +35,7 @@ async (page) => {
   accounts[0].remaining = 800; accounts[0].used = 400;
   await page.getByRole('button', { name: '刷新号池', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.account-row .balance-progress-track')?.getAttribute('aria-valuenow') === '66.7');
-  await page.getByRole('button', { name: '开启可莉主题', exact: true }).click();
+  await page.getByRole('button', { name: '切换主题', exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw Error('Mobile balance must not overflow');
   await trae.screenshot({ path: 'output/playwright/balance-trae-klee.png' });

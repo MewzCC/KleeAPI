@@ -207,7 +207,7 @@ curl 'http://127.0.0.1:18887/v1/chat/completions' \
 
 ## ChatGPT / Codex
 
-此接入使用官方 Codex app-server 与自己的 ChatGPT 账号，使用账号可用的 Codex 额度。地址和 Key 均沿用统一网关，不参加原有积分号池和自动模型候选。
+此接入使用官方 Codex app-server 与自己的 ChatGPT 账号，使用账号可用的 Codex 额度。地址和 Key 均沿用统一网关。号池展示 ChatGPT 账号的套餐、5 小时和周额度；Codex 模型不加入自动模型候选。
 
 | 接口 | 用途 |
 | --- | --- |
@@ -254,3 +254,5 @@ $result = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:18887/v1/images/
 | `codex_image_path` / `codex_image_attachment` | 图片文件未通过任务范围校验或附件不可读，不会读取其他本地文件作为结果 |
 
 验证工具隔离使用本机官方二进制和回环伪上游，真实账号授权、官方服务出图及额度消费仍须在用户完成专用登录后验证。
+
+号池快照中的 Codex 账号包含 `plan`、`quotaWindows.fiveHour` 与 `quotaWindows.weekly`。窗口包含 `usedPercent`、`remainingPercent`、毫秒时间戳 `resetAt`；缺失窗口为 `null`。窗口按官方时长 300 / 10080 分钟识别，Free 账号可能只提供周窗口，不推断另一窗口为满额。`remaining`、`limit` 等积分字段对 Codex 保持 `null`。套餐优先使用本次额度读取返回的 `planType`，缺失时才沿用官方登录信息。官方的套餐内额度许可、消费上限和限额拒绝会保留并显示，不因窗口比例看似充足而宣称可用。

@@ -60,7 +60,7 @@ async (page) => {
   assert((await panel.locator('.codex-example').textContent()).includes('Invoke-RestMethod'), 'The copyable example runs in PowerShell');
   await page.screenshot({ path: 'output/playwright/codex-desktop.png', fullPage: true });
   for (const theme of ['default', 'klee']) {
-    if (theme === 'klee') await page.getByRole('button', { name: '开启可莉主题' }).click();
+    if (theme === 'klee') await page.getByRole('button', { name: '切换主题' }).click();
     assert(await page.evaluate(() => document.documentElement.classList.contains('klee-theme')) === (theme === 'klee'), 'The actual theme changes');
     await page.setViewportSize({ width: 390, height: 844 });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'No horizontal overflow at mobile width');

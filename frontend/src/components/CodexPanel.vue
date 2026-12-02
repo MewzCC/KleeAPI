@@ -3,11 +3,13 @@ import {computed,onMounted,onUnmounted,ref,watch} from 'vue'
 import {request,post} from '../api/client'
 import {baseURL,date,safe,session} from '../modules/session'
 import {copy} from '../modules/workspace'
+import CodexImageTest from './CodexImageTest.vue'
 
 interface Limit {usedPercent?:number;windowDurationMins?:number;resetsAt?:number}
 interface Login {id:string;url:string;status:string;expiresAt:number;message?:string}
 interface State {available:boolean;connected:boolean;version?:string;account:{email:string;plan:string}|null;login:Login|null;rateLimits:{primary?:Limit;secondary?:Limit}|null;models:{id:string;name?:string}[];imageGeneration:boolean;modelsError?:string;error?:{code:string;message:string}}
 const state=ref<State>(),error=ref(''),busy=ref(''),reading=ref(false)
+const imageBusy=ref(false)
 let timer:ReturnType<typeof setTimeout>|undefined,disposed=false
 const pending=computed(()=>state.value?.login?.status==='pending')
 const windows=computed(()=>(['primary','secondary'] as const).flatMap(key=>{const value=state.value?.rateLimits?.[key];return value?[{key,...value}]:[]}))
@@ -33,7 +35,7 @@ async function refresh(){
   finally{reading.value=false;if(!disposed&&pending.value)timer=setTimeout(()=>void refresh(),2500)}
 }
 async function action(kind:'login'|'cancel'|'logout'){
-  if(busy.value)return
+  if(busy.value||imageBusy.value)return
   let popup:Window|null=null
   // 在点击事件内预留窗口，避免等待授权接口后被浏览器拦截。
   if(kind==='login')try{popup=window.open('about:blank','_blank');if(popup)popup.opener=null}catch{ /* 保留页面内的官方链接作为后备。 */ }
@@ -66,11 +68,11 @@ onUnmounted(()=>{disposed=true;clearTimeout(timer)})
       <div class="codex-account" aria-live="polite">
         <el-tag :type="state?.connected ? 'success' : 'info'">{{ state?.connected ? '已连接 ChatGPT' : '尚未登录' }}</el-tag>
         <p v-if="state?.account"><strong>{{ state.account.email || 'ChatGPT 账号' }}</strong><span class="muted"> · {{ state.account.plan }}</span></p>
-        <p class="muted">登录保存在 KleeAPI 的专用本地目录，与桌面 Codex 分开管理。额度和模型权限由当前账号决定；此接入不参加积分号池与自动模型切换。</p>
+        <p class="muted">登录保存在 KleeAPI 的专用本地目录，与桌面 Codex 分开管理。号池会显示此账号的套餐、5 小时和周额度；模型调用按 Codex 限额处理。</p>
       </div>
       <div class="actions">
-        <el-button type="primary" :disabled="!session.keys.gateway || pending || !!busy" :loading="busy === 'login'" @click="action('login')">{{ state?.connected ? '更换 ChatGPT 账号' : 'ChatGPT 网页登录' }}</el-button>
-        <el-button v-if="state?.connected" :disabled="pending || !!busy" :loading="busy === 'logout'" @click="action('logout')">退出此接入</el-button>
+        <el-button type="primary" :disabled="!session.keys.gateway || pending || !!busy || imageBusy" :loading="busy === 'login'" @click="action('login')">{{ state?.connected ? '更换 ChatGPT 账号' : 'ChatGPT 网页登录' }}</el-button>
+        <el-button v-if="state?.connected" :disabled="pending || !!busy || imageBusy" :loading="busy === 'logout'" @click="action('logout')">退出此接入</el-button>
       </div>
       <div v-if="pending && state?.login" class="login-status" role="status">
         <p>请在已打开的官方网页完成登录，此页会自动检查结果。如浏览器拦截了新窗口，可使用下方链接打开。</p>
@@ -79,6 +81,8 @@ onUnmounted(()=>{disposed=true;clearTimeout(timer)})
       </div>
       <el-alert v-else-if="state?.login?.status === 'failed'" :title="state.login.message || '登录未完成，请重试。'" type="error" :closable="false" />
     </section>
+
+    <CodexImageTest :connected="!!state?.connected" :supported="!!state?.imageGeneration" :pending="pending || !!busy" @busy="imageBusy = $event" @generated="refresh" />
 
     <section class="panel">
       <div class="section-heading"><div><h2>账号使用额度</h2><p class="muted">官方返回的 Codex 使用窗口。未返回的额度保持未知。</p></div></div>

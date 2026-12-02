@@ -37,7 +37,7 @@ export function createCodexRoutes({base,executable,provider=createCodexProvider(
     }
   }
   return {
-    models:()=>provider.models(),
+    snapshot:()=>provider.snapshot(),
     completion,
     async handle(req,res,path){
       if(path==='/api/codex/status'&&req.method==='GET'){json(res,200,await provider.status());return true;}

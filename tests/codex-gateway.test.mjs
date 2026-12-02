@@ -12,3 +12,17 @@ test('Codex models and text calls share the existing gateway address',async t=>{
 test('Codex image endpoint returns actual bytes and records metadata without image or prompt content',async t=>{const {runtime,send}=await setup(t);runtime.mode='image';const response=await send('/v1/images/generations',{model:'codex/image-generation',prompt:'private image prompt'});assert.equal(response.status,200);assert.equal(response.data.data[0].b64_json,png);const usage=(await send('/api/gateway/usage')).data;assert.equal(usage.records[0].platform,'codex');assert.equal(usage.records[0].status,'success');assert.equal(JSON.stringify(usage).includes(png),false);assert.equal(JSON.stringify(usage).includes('private image prompt'),false);});
 test('Codex errors retain useful codes and do not leak runtime data',async t=>{const {runtime,send}=await setup(t);runtime.mode='quota';const result=await send('/v1/chat/completions',message);assert.equal(result.status,429);assert.equal(result.data.error.code,'codex_quota_exhausted');assert.equal(result.text.includes('secret'),false);});
 test('Codex executable configuration rejects relative paths',async t=>{const {base}=await setup(t);await writeFile(join(base,'klee-config.json'),JSON.stringify({codex:{executable:'relative.exe'}}));await assert.rejects(createGateway({base,apiKey:'klee-codex-config'}),/codex.executable/);});
+test('Codex gateway pool includes plan and both official quota windows',async t=>{
+ const {runtime,send}=await setup(t);const original=runtime.request.bind(runtime);
+ runtime.request=(method,...args)=>method==='account/rateLimits/read'?Promise.resolve({rateLimits:{primary:{usedPercent:2,windowDurationMins:300,resetsAt:2000000000},secondary:{usedPercent:0,windowDurationMins:10080,resetsAt:2000100000}}}):original(method,...args);
+ const result=await send('/api/gateway/status');const account=result.data.accounts.find(a=>a.platform==='codex');
+ assert.ok(account);assert.equal(account.plan,'plus');assert.equal(account.quotaWindows.fiveHour.remainingPercent,98);assert.equal(account.quotaWindows.weekly.remainingPercent,100);
+ assert.equal(account.quotaWindows.fiveHour.resetAt,2000000000000);assert.equal(account.remaining,null);assert.equal(result.text.includes('do-not-display'),false);
+});
+test('Codex pool uses the current Codex bucket plan and retains official included-usage denial',async t=>{
+ const {runtime,send}=await setup(t);const original=runtime.request.bind(runtime);
+ runtime.request=(method,...args)=>method==='account/rateLimits/read'?Promise.resolve({ordinaryUsageAllowed:false,rateLimits:{},rateLimitsByLimitId:{codex:{planType:'pro',primary:{usedPercent:2,windowDurationMins:300}}}}):original(method,...args);
+ const snapshot=(await send('/api/gateway/status')).data,account=snapshot.accounts.find(a=>a.platform==='codex');
+ assert.equal(account.plan,'pro');assert.equal(account.quotaWindows.fiveHour.remainingPercent,98);assert.equal(account.ordinaryUsageAllowed,false);assert.equal(account.status,'no_credits');assert.ok(account.quotaError);
+ assert.ok(snapshot.models.filter(model=>model.id.startsWith('codex/')).every(model=>model.availableAccounts===0));
+});

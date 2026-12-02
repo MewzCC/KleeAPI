@@ -4,6 +4,7 @@ import {join,relative,isAbsolute} from 'node:path';
 import {createCodexRuntime} from './runtime.mjs';
 import {canceled} from './rpc.mjs';
 import {ApiError} from '../app/http.mjs';
+import {codexPoolAccount,codexQuotaWindows,selectCodexRateLimits} from './quota.mjs';
 
 const imageModel='codex/image-generation',maxImageBytes=32*1024*1024;
 const bad=message=>new ApiError(message,400,'codex_invalid_request');
@@ -60,10 +61,16 @@ export function createCodexProvider({base,executable,runtime=createCodexRuntime(
       const result={available:true,connected:!!current,version:info?.userAgent||'',account:current?{email:current.email||'',plan:current.planType||'unknown'}:null,login:loginState,rateLimits:null,models:[],imageGeneration:false};
       if(current&&loginState?.status!=='pending'){
         const [limits,models,capabilities]=await Promise.allSettled([runtime.request('account/rateLimits/read',{}),listModels(),runtime.request('modelProvider/capabilities/read',{})]);
-        if(limits.status==='fulfilled')result.rateLimits=limits.value?.rateLimits||null;
+        if(limits.status==='fulfilled'){
+          result.rateLimits=selectCodexRateLimits(limits.value);
+          result.ordinaryUsageAllowed=typeof limits.value?.ordinaryUsageAllowed==='boolean'?limits.value.ordinaryUsageAllowed:null;
+        }
+        else result.quotaError='额度窗口暂时无法读取';
         if(models.status==='fulfilled')result.models=models.value;else result.modelsError='模型目录暂时无法读取';
         if(capabilities.status==='fulfilled'&&capabilities.value?.imageGeneration===true){result.imageGeneration=true;result.models.push({id:imageModel,name:'Codex 内置生图',object:'model',owned_by:'codex',availableAccounts:1,canonicalIds:[imageModel]});}
       }
+      if(result.account&&typeof result.rateLimits?.planType==='string'&&result.rateLimits.planType&&result.rateLimits.planType!=='unknown')result.account.plan=result.rateLimits.planType;
+      result.quotaWindows=codexQuotaWindows(result.rateLimits);
       return result;
     }catch(error){return {available:false,connected:false,account:null,login:loginState,models:[],rateLimits:null,imageGeneration:false,error:{code:error instanceof ApiError?error.code:'codex_unavailable',message:error instanceof ApiError?error.message:'Codex 暂不可用'}};}
   }
@@ -192,8 +199,14 @@ export function createCodexProvider({base,executable,runtime=createCodexRuntime(
       }finally{await result.release();}
     },signal);
   }
-  return {status,login,cancelLogin,logout,chat,image,
-    async models(){if(!runtime.enabled())return [];const result=await status();return result.connected?result.models:[];},
+  async function snapshot(){
+    if(!runtime.enabled())return {accounts:[],models:[],error:null};
+    const state=await status(),account=codexPoolAccount(state,active);
+    const available=account?.status==='ready'&&!account.quotaError&&!account.modelsError;
+    return {accounts:account?[account]:[],models:account?state.models.map(model=>({...model,availableAccounts:available?1:0})):[],error:state.error?.message||null};
+  }
+  return {status,login,cancelLogin,logout,chat,image,snapshot,
+    async models(){return (await snapshot()).models;},
     async close(){closed=true;unsubscribe();for(const controller of controllers)controller.abort(canceled());await runtime.close();},
   };
 }

@@ -7,7 +7,7 @@ import { kleeTheme, setKleeTheme } from '../modules/decoration'
     <el-icon :size="18" aria-hidden="true">
       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 12C2 14 1 7 5 5c3-2 6 1 7 7Zm0 0C10 2 17 1 19 5c2 3-1 6-7 7Zm0 0c10-2 11 5 7 7-3 2-6-1-7-7Zm0 0c2 10-5 11-7 7-2-3 1-6 7-7Z"/></svg>
     </el-icon>
-    {{ kleeTheme ? '可莉主题已开启' : '开启可莉主题' }}
+    切换主题
     <el-text class="theme-toggle-track" aria-hidden="true" />
   </el-button>
 </template>

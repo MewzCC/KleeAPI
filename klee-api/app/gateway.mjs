@@ -1081,7 +1081,10 @@ export async function createGateway({
         (path === "/api/gateway/status" || path === "/v1/models")
       ) {
         const data = await catalog(url.searchParams.get("refresh") === "1");
-        data.models.push(...await codex.models());
+        const codexState=await codex.snapshot();
+        data.models.push(...codexState.models);
+        data.accounts.push(...codexState.accounts);
+        data.platforms.push({platform:'codex',error:codexState.error});
         return json(
           res,
           200,

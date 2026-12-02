@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import ConsoleIcon from './ConsoleIcon.vue'
 import KeyEditor from './KeyEditor.vue'
 import BalanceProgress from './BalanceProgress.vue'
+import { accountEligible as eligible } from '../modules/balance'
 import { baseURL, names, platformLink, platforms, statusName } from '../modules/session'
 import { copy } from '../modules/workspace'
 import { summarizeCheckins } from '../modules/checkin'
@@ -11,10 +12,9 @@ import plush from '../assets/klee/klee-plush.png'
 import type { Account, Catalog, Platform, Snapshot } from '../types'
 const props = defineProps<{ platform: Platform; accounts: Account[]; pool?: Snapshot; checkins?: Snapshot; checkinLoading: boolean; checkinError?: string; catalog?: Catalog; connected: boolean; loading: boolean; error?: string }>()
 const emit = defineEmits<{ navigate: [tab: string]; connect: []; saved: [] }>()
-const eligible = (a: Account) => a.enabled === true && a.status === 'ready' && (a.unlimited === true || typeof a.remaining === 'number' && a.remaining > 0) && !a.quotaError && !a.modelsError && !!a.models?.length
 const rows = computed(() => props.platform === 'gateway' ? props.pool?.accounts || [] : props.accounts)
 const loaded = computed(() => props.platform === 'gateway' ? !!props.pool : props.connected && !props.loading && !props.error)
-const daily = computed(() => summarizeCheckins(props.checkins, loaded.value || rows.value.length ? rows.value : undefined))
+const daily = computed(() => summarizeCheckins(props.checkins, loaded.value || rows.value.length ? rows.value.filter(account => account.platform !== 'codex') : undefined))
 const dailyNote = computed(() => {
   const notes = ['已签到 / 总账号']
   if (daily.value.noActivity) notes.push(daily.value.noActivity + ' 个无活动')
@@ -27,7 +27,7 @@ const dailyNote = computed(() => {
   return notes.join(' · ')
 })
 const metrics = computed(() => [
-  { icon: 'accounts', label: '已连接账号', value: loaded.value ? rows.value.length : '—', note: props.platform === 'gateway' ? '汇集三个平台的账号' : '在本机保存与管理', tab: props.platform === 'gateway' ? 'pool' : 'accounts' },
+  { icon: 'accounts', label: '已连接账号', value: loaded.value ? rows.value.length : '—', note: props.platform === 'gateway' ? '汇集已连接平台的账号' : '在本机保存与管理', tab: props.platform === 'gateway' ? 'pool' : 'accounts' },
   { icon: 'pool', label: props.platform === 'gateway' ? '可调度账号' : '已启用账号', value: loaded.value ? rows.value.filter(a => props.platform === 'gateway' ? eligible(a) : a.enabled !== false && a.status === 'ready').length : '—', note: '查看账号连接与授权状态', tab: props.platform === 'gateway' ? 'pool' : 'accounts' },
   { icon: 'models', label: '模型目录', value: (props.platform === 'gateway' ? props.pool : props.catalog) ? (props.pool?.models || props.catalog?.data || []).length : '—', note: '浏览模型与复制 ID', tab: 'models' },
   { icon: 'checkin', label: '今日签到', value: props.checkins ? daily.value.done + '/' + daily.value.total : props.checkinLoading ? '读取中' : '—', note: dailyNote.value, tab: 'checkin' },

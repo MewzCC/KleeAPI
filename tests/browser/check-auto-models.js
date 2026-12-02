@@ -141,7 +141,7 @@ async (page) => {
   await page.waitForFunction(() => !document.querySelector('.auto-toolbar .el-button.is-loading'));
   await page.locator('.el-message').first().waitFor({ state: 'hidden' });
   for (const theme of ['default', 'klee']) {
-    if (theme === 'klee') await page.getByRole('button', { name: '开启可莉主题', exact: true }).click();
+    if (theme === 'klee') await page.getByRole('button', { name: '切换主题', exact: true }).click();
     await page.locator('.auto-group').getByRole('button', { name: '编辑', exact: true }).click();
     await editor.waitFor();
     await modal.locator('.auto-advanced summary').click();

@@ -19,7 +19,7 @@ async (page) => {
       assert(new URL(page.url()).origin === 'http://127.0.0.1:17865' && !new URL(page.url()).hash, 'Keep navigation on the same origin without credential fragments');
       assert(await page.evaluate(() => window.__routingDocument === document), 'Switching platforms must preserve the document');
       assert(await page.locator('.platform-switcher .current').getAttribute('aria-label') === name, 'Highlight the requested platform');
-      assert(await page.getByRole('button', { name: theme === 'klee' ? '可莉主题已开启' : '开启可莉主题', exact: true }).isVisible(), 'Preserve the theme during routing');
+      assert(await page.getByRole('button', { name: '切换主题', exact: true }).getAttribute('aria-pressed') === String(theme === 'klee'), 'Preserve the theme during routing');
     };
     await switchPlatform('Trae', 'trae');
     await page.getByRole('button', { name: '账号管理', exact: true }).click();

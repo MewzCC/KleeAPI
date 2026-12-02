@@ -6,6 +6,12 @@ const account = { uid: 'test', platform: 'trae', region: 'cn', active: true, ena
 const model = { id: 'alias', canonicalIds: ['trae/cn/demo'], availableAccounts: 1 };
 const initial = { platform: 'gateway', keyPresent: true, accounts: [account], models: [model], selected: '', tested: false, clientConfirmed: false };
 const state = changes => getOnboarding({ ...initial, ...changes });
+test('Codex model onboarding connects a quota-backed account using its canonical Codex ID',()=>{
+ const account={uid:'codex-current',platform:'codex',enabled:true,status:'ready',remaining:null,quotaWindows:{fiveHour:{remainingPercent:98},weekly:{remainingPercent:100}},models:[{id:'codex/test'}]};
+ const model={id:'codex/test',canonicalIds:['codex/test']};
+ assert.notEqual(modelConnection('gateway',[account],model),'');
+ assert.equal(modelConnection('gateway',[{...account,quotaWindows:{fiveHour:{remainingPercent:0}}}],model),'');
+});
 
 test('account and model steps distinguish missing key, authorization and usable models', () => {
   const missingKey = state({ keyPresent: false });

@@ -1,5 +1,14 @@
 import type { Account } from '../types'
 
+export function accountEligible(account: Account): boolean {
+  if(account.enabled !== true || account.status !== 'ready' || account.quotaError || account.modelsError || !account.models?.length) return false
+  if(account.platform === 'codex') {
+    const windows = Object.values(account.quotaWindows || {}).filter(Boolean)
+    return windows.length > 0 && windows.every(window => typeof window.remainingPercent === 'number' && Number.isFinite(window.remainingPercent) && window.remainingPercent > 0 && window.remainingPercent <= 100)
+  }
+  return account.unlimited === true || typeof account.remaining === 'number' && Number.isFinite(account.remaining) && account.remaining > 0
+}
+
 /** 仅用平台明确返回的余额和总额度计算比例；不拿账号之间的余额作比较。 */
 export function balancePercentage(account: Account): number | null {
   if (account.quotaError || account.unlimited || typeof account.remaining !== 'number' || !Number.isFinite(account.remaining)

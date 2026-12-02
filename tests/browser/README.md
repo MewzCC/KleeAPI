@@ -62,3 +62,7 @@ Key 恢复检查使用独立的离线 mock：`npx --yes --package @playwright/cl
 图表主题检查用 60 条模拟调用对比深色与可莉主题的画布主导色、纸张分隔色和提示框底色，并核对可莉主题下图表卡片的圆角、虚线分隔、四叶草标题、放大弹窗样式与 390 像素窄屏不溢出。所有数据均为模拟值。
 
 ChatGPT / Codex 检查使用独立离线 mock：`npx --yes --package @playwright/cli@0.1.24 playwright-cli run-code --filename=tests/browser/check-codex.js`。覆盖官方链接、取消、授权完成、额度窗口、运行时缺失、两种主题与 390 像素布局，不使用真实登录。
+
+Codex 号池额度检查：`npx --yes --package @playwright/cli@0.1.24 playwright-cli run-code --filename=tests/browser/check-codex-pool.js`，覆盖 Free/Plus/Pro、5 小时和周窗口、重置时间、缺失额度、额度耗尽及两种主题的手机布局，使用模拟账号。
+
+Codex 出图测试检查：`npx --yes --package @playwright/cli@0.1.24 playwright-cli run-code --filename=tests/browser/check-codex-image.js`，覆盖真实字节解码预览、本地下载、失败保留预览、拒绝非图片、取消、防重复提交、未登录禁用和两种主题的手机布局。生图响应为离线模拟，不消耗实际账号额度。

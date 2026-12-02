@@ -1,3 +1,4 @@
+import { disconnectedCodex } from './fixtures/codex-disconnected.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { request as httpRequest } from 'node:http';
@@ -19,7 +20,7 @@ const event = delta => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta }
 async function setup(t, handler, options = {}) {
   const { poolAccounts, workbuddyAccounts = [], ...gatewayOptions } = options;
   const dispatched = [];
-  const service = await createGateway({ apiKey: key, bridge: async (platform, path, init) => {
+  const service = await createGateway({ codexProvider: disconnectedCodex(), apiKey: key, bridge: async (platform, path, init) => {
     if (path.startsWith('/api/pool?')) return Response.json({ accounts: platform === 'trae' ? poolAccounts ?? [{ uid: 'same-account', nickname: '测试账号', region: 'cn', enabled: true, status: 'ready', remaining: 100, models: ['a', 'b', 'c'].map(id => ({ id })) }] : platform === 'workbuddy' ? workbuddyAccounts : [] });
     const body = JSON.parse(init.body);
     dispatched.push(body.request.model);
