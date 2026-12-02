@@ -8,7 +8,7 @@ export interface GatewayCall {
   startedAt: number
   model: string
   upstreamModel: string | null
-  platform: Exclude<Platform, 'gateway'> | null
+  platform: Exclude<Platform, 'gateway'> | 'codex' | null
   region: string | null
   account: string | null
   status: 'success' | 'failed' | 'canceled'
@@ -58,7 +58,7 @@ export interface UsageSettings {
 }
 
 export const callStatuses = { success: '成功', failed: '失败', canceled: '已取消' }
-export const platformName = (row: Pick<GatewayCall, 'platform'>) => row.platform ? names[row.platform] : '未路由'
+export const platformName = (row: Pick<GatewayCall, 'platform'>) => row.platform === 'codex' ? 'ChatGPT / Codex' : row.platform ? names[row.platform] : '未路由'
 export const regionName = (region: string | null) => region === 'cn' ? '国内版' : region === 'global' ? '国际版' : '未知地区'
 export const creditGroup = (row: GatewayCall) => platformName(row) + ' · ' + regionName(row.region)
 export const formatUsage = (value: number | null) => value === null

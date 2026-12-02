@@ -1,7 +1,7 @@
 import { reactive } from 'vue'
-import type { Platform } from '../types'
+import type { Platform, AccountPlatform } from '../types'
 export const platforms: Platform[] = ['gateway', 'workbuddy', 'trae', 'qoder']
-export const names: Record<Platform, string> = { gateway: '统一网关', workbuddy: 'WorkBuddy', trae: 'Trae', qoder: 'Qoder' }
+export const names: Record<AccountPlatform, string> = { gateway: '统一网关', workbuddy: 'WorkBuddy', trae: 'Trae', qoder: 'Qoder', codex: 'ChatGPT / Codex' }
 export const session = reactive({ ready: false, error: '', platform: 'gateway' as Platform, ports: { gateway: 18887, workbuddy: 18791, trae: 17864, qoder: 17865 }, keys: {} as Record<Platform, string>, onboarding: { completed: false } as { completed: boolean; platform?: Platform } })
 export function storedKey(p: Platform) { try { return sessionStorage.getItem(`klee.${p}`) || localStorage.getItem(`klee.${p}`) || '' } catch { return '' } }
 export function remembered(p: Platform) { try { return !!localStorage.getItem(`klee.${p}`) } catch { return false } }
@@ -43,7 +43,8 @@ export async function initialize() {
   } catch (e) { session.error = safe(e) }
 }
 export function baseURL(p: Platform) { return !import.meta.env.DEV && p === session.platform ? location.origin : `${location.protocol}//${location.hostname}:${session.ports[p]}` }
-export function platformLink(p: Platform, tab?: string) {
+export function platformLink(p: AccountPlatform, tab?: string) {
+  if (p === 'codex') return '/admin/gateway?tab=codex'
   return '/admin/' + p + (tab ? '?tab=' + encodeURIComponent(tab) : '')
 }
 export function portalLink() { return '/admin' }

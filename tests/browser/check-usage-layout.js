@@ -21,7 +21,7 @@ async (page) => {
   const panel = page.locator('.usage-panel');
   await panel.locator('canvas').first().waitFor();
   for (const theme of ['default', 'klee']) {
-    if (theme === 'klee') await page.getByRole('button', { name: '开启可莉主题', exact: true }).click();
+    if (theme === 'klee') await page.getByRole('button', { name: '切换主题', exact: true }).click();
     for (const width of [1440, 1024, 768, 390]) {
       await page.setViewportSize({ width, height: 1000 });
       const geometry = await panel.evaluate(element => {

@@ -1,3 +1,4 @@
+import { disconnectedCodex } from './fixtures/codex-disconnected.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCreditEstimator } from '../klee-api/app/credit-estimate.mjs';
@@ -90,7 +91,7 @@ for (const stream of [false, true]) test(`pool ${stream ? 'streaming' : 'JSON'} 
 
 test('gateway preserves the estimate through relaying and records its source without replacing reported credits', async t => {
   const estimate = { amount: 1.5, balance_before: 100, balance_after: 98.5, unit: '积分', measured_at: Date.now() };
-  const gateway = await createGateway({ apiKey: 'klee-estimate-test', bridge: async (platform, path) => {
+  const gateway = await createGateway({ codexProvider: disconnectedCodex(), apiKey: 'klee-estimate-test', bridge: async (platform, path) => {
     if (path.startsWith('/api/pool?') || path === '/api/pool') return Response.json({ accounts: platform === 'trae' ? [{ uid: 'test', nickname: '示例', region: 'cn', enabled: true, status: 'ready', remaining: 100, unit: '积分', models: [{ id: 'demo' }] }] : [] });
     assert.equal(path, '/api/pool/chat/completions');
     return Response.json({ id: 'demo', choices: [{ message: { role: 'assistant', content: 'demo' }, finish_reason: 'stop' }], usage: { total_tokens: 20, klee_credit_estimate: estimate } });

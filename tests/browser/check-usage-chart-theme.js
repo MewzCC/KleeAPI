@@ -76,7 +76,7 @@ async (page) => {
   await page.mouse.move(5, 5);
   await panel.locator('.usage-chart-tooltip').first().waitFor({ state: 'hidden' });
 
-  await page.getByRole('button', { name: '开启可莉主题', exact: true }).click();
+  await page.getByRole('button', { name: '切换主题', exact: true }).click();
   await page.waitForTimeout(700);
   const kleeTone = await tone(panel);
   assert(kleeTone.every(item => item.ink > 8000), 'Charts must keep drawing content in the Klee theme');
@@ -151,7 +151,7 @@ async (page) => {
   await hoverCard(panel, 1, .12);
   await page.screenshot({ path: 'output/playwright/usage-chart-klee-mobile-ranking-hover.png', animations: 'disabled' });
   await page.mouse.move(5, 5);
-  await page.getByRole('button', { name: '可莉主题已开启', exact: true }).click();
+  await page.getByRole('button', { name: '切换主题', exact: true }).click();
   assert((await hoverCard(panel)).background === darkHover.background, 'Hover must restore dark colors when the theme is disabled');
 
   assert(!errors.length, errors.join('; '));

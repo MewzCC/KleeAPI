@@ -1,3 +1,4 @@
+import { disconnectedCodex } from './fixtures/codex-disconnected.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -60,7 +61,7 @@ test('conversation files persist locally, list metadata stays small and legacy r
 });
 
 for (const stream of [false, true]) test(`gateway ${stream ? 'SSE' : 'JSON'} logs dialog text and protects the on-demand details endpoint`, async t => {
-  const gateway = await createGateway({ apiKey: 'klee-dialog-test', bridge: async (platform, path) => {
+  const gateway = await createGateway({ codexProvider: disconnectedCodex(), apiKey: 'klee-dialog-test', bridge: async (platform, path) => {
     if (path.startsWith('/api/pool?')) return Response.json({ accounts: platform === 'trae' ? [{ uid: 'test', region: 'cn', enabled: true, status: 'ready', remaining: 100, models: [{ id: 'demo' }] }] : [] });
     const choice = { index: 0, message: { role: 'assistant', content: '模拟回复' }, finish_reason: 'stop' };
     if (!stream) return Response.json({ choices: [choice] });

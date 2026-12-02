@@ -237,7 +237,7 @@ async function showDetail(row: GatewayCall) {
         </el-select>
         <el-select v-model="platform" aria-label="平台">
           <el-option label="全部平台" value="all" />
-          <el-option v-for="p in (['workbuddy', 'trae', 'qoder'] as const)" :key="p" :label="names[p]" :value="p" />
+          <el-option v-for="p in (['workbuddy', 'trae', 'qoder'] as const)" :key="p" :label="names[p]" :value="p" /><el-option label="ChatGPT / Codex" value="codex" />
         </el-select>
         <el-select v-model="status" aria-label="调用状态">
           <el-option label="全部状态" value="all" />
@@ -377,7 +377,7 @@ async function showDetail(row: GatewayCall) {
     <p class="muted usage-chart-help">筛选条件与页面统计同步。{{ expandedChart === 'trend' ? '点击图例可切换系列，底部滑块可调整日期范围。' : '点击自动模型组可查看实际模型用量。' }}<span class="usage-chart-mobile-tip">图表可左右滑动查看。</span></p>
     <div class="usage-expanded-filters">
       <el-select v-model="days" aria-label="放大时间范围"><el-option label="最近 7 天" :value="7" /><el-option label="最近 30 天" :value="30" /><el-option label="全部保留记录" :value="0" /></el-select>
-      <el-select v-model="platform" aria-label="放大平台"><el-option label="全部平台" value="all" /><el-option v-for="p in (['workbuddy', 'trae', 'qoder'] as const)" :key="p" :label="names[p]" :value="p" /></el-select>
+      <el-select v-model="platform" aria-label="放大平台"><el-option label="全部平台" value="all" /><el-option v-for="p in (['workbuddy', 'trae', 'qoder'] as const)" :key="p" :label="names[p]" :value="p" /><el-option label="ChatGPT / Codex" value="codex" /></el-select>
       <el-select v-model="status" aria-label="放大调用状态"><el-option label="全部状态" value="all" /><el-option v-for="(label, key) in callStatuses" :key="key" :label="label" :value="key" /></el-select>
       <el-input v-model="search" clearable placeholder="搜索模型或账号" aria-label="放大搜索模型或账号" />
     </div>

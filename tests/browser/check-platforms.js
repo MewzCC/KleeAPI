@@ -46,9 +46,9 @@ async (page) => {
   await page.locator('.platform-switcher').getByRole('link', { name: 'Trae', exact: true }).click();
   await page.getByRole('heading', { name: '一切就绪，从这里开始。', exact: true }).waitFor();
   assert(new URL(page.url()).port === '17865' && new URL(page.url()).pathname === '/admin/trae' && !new URL(page.url()).hash, 'Platform routing must retain the current origin and keep keys out of the URL');
-  await page.getByRole('button', { name: '开启可莉主题', exact: true }).click();
+  await page.getByRole('button', { name: '切换主题', exact: true }).click();
   await page.locator('.platform-switcher').getByRole('link', { name: 'WorkBuddy', exact: true }).click();
-  await page.getByRole('button', { name: '可莉主题已开启', exact: true }).waitFor();
+  await page.getByRole('button', { name: '切换主题', exact: true }).waitFor();
   await page.getByRole('heading', { name: '一切就绪，从这里开始。', exact: true }).waitFor();
   await overflow('Mobile WorkBuddy theme');
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -59,7 +59,7 @@ async (page) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await overflow('Mobile portal theme');
   await page.screenshot({ path: 'output/playwright/home-mobile-klee.png', fullPage: true });
-  await page.getByRole('button', { name: '可莉主题已开启', exact: true }).click();
+  await page.getByRole('button', { name: '切换主题', exact: true }).click();
   await overflow('Mobile portal default');
   await page.getByRole('link', { name: '进入工作台', exact: true }).click();
   await page.getByRole('button', { name: '调用统计', exact: true }).click();

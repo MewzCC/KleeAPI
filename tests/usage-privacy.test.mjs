@@ -1,3 +1,4 @@
+import { disconnectedCodex } from './fixtures/codex-disconnected.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, rmdirSync, existsSync, symlinkSync } from 'node:fs';
@@ -135,7 +136,7 @@ test('corrupt or unavailable settings fail closed with a visible warning', t => 
 });
 
 async function serverFor(t, bridge) {
-  const gateway = await createGateway({ apiKey: 'klee-privacy-test', bridge });
+  const gateway = await createGateway({ codexProvider: disconnectedCodex(), apiKey: 'klee-privacy-test', bridge });
   await new Promise(resolve => gateway.server.listen(0, '127.0.0.1', resolve));
   t.after(() => gateway.close());
   const request = (method, path, body, key = 'klee-privacy-test', headers = {}) => new Promise((resolve, reject) => {

@@ -203,3 +203,56 @@ curl 'http://127.0.0.1:18887/v1/chat/completions' \
 - 缺少参数或 JSON 无效：检查 `model`、非空 `messages`、字段类型及 JSON 格式。
 - 上游额度、认证、限流或活动错误：根据返回信息检查官方账号。平台直连不会自动重试或换号。
 - 账号忙碌时网关自动排队。429 且错误码为 `queue_full` 表示等待队列已满；平台明确拒绝或限流仍可能返回其状态码。504 表示包含排队在内的请求已超时；503 表示没有可确认合格的账号；404 表示模型未知或裸 ID 存在歧义。查看网关页的平台错误和账号资格说明，必要时刷新号池。网关只按上面的严格条件换号，平台直连不自动换号。
+
+
+## ChatGPT / Codex
+
+此接入使用官方 Codex app-server 与自己的 ChatGPT 账号，使用账号可用的 Codex 额度。地址和 Key 均沿用统一网关。号池展示 ChatGPT 账号的套餐、5 小时和周额度；Codex 模型不加入自动模型候选。
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /api/codex/status` | 登录状态、账号套餐、模型和官方额度窗口；不会返回 OAuth 凭据 |
+| `POST /api/codex/login`，请求体 `{}` | 发起官方浏览器授权，返回 `id`、`url`、`status`、`expiresAt` |
+| `DELETE /api/codex/login` | 取消当前待完成授权 |
+| `POST /api/codex/logout`，请求体 `{}` | 退出 KleeAPI 专用登录，保留本地图片 |
+| `GET /v1/models` | 登录后加入 `codex/<真实模型ID>` 与生图桥接模型 |
+| `POST /v1/chat/completions` | 使用显式 `codex/` 文本模型 |
+| `POST /v1/images/generations` | 单张文生图，返回 `data[0].b64_json` |
+
+上述接口都需要网关 Key。文本请求支持 `model`、`messages`、`stream` 和 `stream_options.include_usage`；消息只接受 `system`、`developer`、`user`、`assistant` 的非空字符串内容，最后一条必须是 `user`。上下文通过运行时的原始消息注入保留角色，每次请求新建独立会话。`temperature`、客户端工具调用、图片消息及其他未支持参数会返回 400。
+
+生图只接受 `model="codex/image-generation"`、非空 `prompt`、可选 `n=1` 和 `response_format="b64_json"`。这个 ID 表示 Codex 内置工具桥接，不代表可自行选择底层图片模型。`size`、`quality`、批量生成和图片编辑尚未支持。
+
+PowerShell 生图并保存到当前目录（将占位 Key 替换为自己的网关 Key）：
+
+```powershell
+$body = @{
+  model = 'codex/image-generation'
+  prompt = 'A small orange cat on a windowsill'
+  n = 1
+  response_format = 'b64_json'
+} | ConvertTo-Json
+$result = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:18887/v1/images/generations' `
+  -Headers @{ Authorization = 'Bearer klee-YOUR_API_KEY' } `
+  -ContentType 'application/json' -Body $body
+[IO.File]::WriteAllBytes((Join-Path (Get-Location) 'image.png'), [Convert]::FromBase64String($result.data[0].b64_json))
+```
+
+网关返回的图片也保留在 `Gateway-Chat/data/Gateway/codex/output/<任务ID>/`。Codex 调用统计只保存模型、结果和已确认的 Token 等元数据，不保存提示词、图片 Base64 或 OAuth 凭据。限额窗口不换算为平台积分。
+
+请求串行执行，最多等待 8 个请求；取消和超时会停止对应回合，不由桥接自动重试，也不回退到 API Key 计费。登录更换或退出时若有任务正在执行，返回 `codex_busy`，请先完成或取消任务。
+
+| 错误码 | 处理方式 |
+| --- | --- |
+| `codex_runtime_unavailable` | 安装官方 Codex，或配置其实际可执行文件路径 |
+| `codex_safety_unverified` | 使用已验证的 `0.171.0-alpha.13.2`；登录后刷新目录，确保完整模型元数据已取得 |
+| `codex_login_required` / `codex_login_pending` | 在网关的 ChatGPT / Codex 标签完成或取消授权 |
+| `codex_model_unavailable` | 刷新当前账号模型目录，使用完整 ID |
+| `codex_quota_exhausted` | 检查官方账号额度和重置时间 |
+| `codex_queue_full` / `codex_timeout` | 等待任务完成后按需重新提交 |
+| `codex_image_unavailable` / `codex_image_missing` / `codex_image_failed` | 当前能力缺失或未生成有效图片；不会将文字“已生成”当作图片返回 |
+| `codex_image_path` / `codex_image_attachment` | 图片文件未通过任务范围校验或附件不可读，不会读取其他本地文件作为结果 |
+
+验证工具隔离使用本机官方二进制和回环伪上游，真实账号授权、官方服务出图及额度消费仍须在用户完成专用登录后验证。
+
+号池快照中的 Codex 账号包含 `plan`、`quotaWindows.fiveHour` 与 `quotaWindows.weekly`。窗口包含 `usedPercent`、`remainingPercent`、毫秒时间戳 `resetAt`；缺失窗口为 `null`。窗口按官方时长 300 / 10080 分钟识别，Free 账号可能只提供周窗口，不推断另一窗口为满额。`remaining`、`limit` 等积分字段对 Codex 保持 `null`。套餐优先使用本次额度读取返回的 `planType`，缺失时才沿用官方登录信息。官方的套餐内额度许可、消费上限和限额拒绝会保留并显示，不因窗口比例看似充足而宣称可用。

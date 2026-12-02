@@ -20,7 +20,8 @@ async (page) => {
     await page.getByRole('heading', { name: '签到中心', exact: true }).waitFor();
     assert(await nav.getByRole('button', { name: '签到中心', exact: true }).getAttribute('aria-current') === 'page', 'Navigation must still work when collapsed');
     const platformLabels = await sidebar.locator('.platform-switcher a').allTextContents();
-    assert(platformLabels.length === 4, 'Keep all platform entries');
+    assert(platformLabels.length === 5, 'Keep the gateway, three original platforms and ChatGPT / Codex');
+    assert(await sidebar.getByRole('link', { name: 'ChatGPT / Codex', exact: true }).getAttribute('title') === 'ChatGPT / Codex', 'The new collapsed platform entry has a readable tooltip');
     await page.reload();
     await page.getByRole('button', { name: '展开导航栏', exact: true }).waitFor();
     assert(Math.round((await sidebar.boundingBox()).width) === 76, 'Remember collapsed state after reload');

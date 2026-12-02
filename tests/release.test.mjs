@@ -21,6 +21,7 @@ async function fixture(t) {
     'klee-api/Klee-workbuddy-web/provider.mjs', 'klee-api/Klee-workbuddy-web/LICENSE',
     'klee-api/Klee-trae-web/provider.mjs', 'klee-api/Klee-trae-web/LICENSE',
     'klee-api/Klee-qoder-web/provider.mjs', 'klee-api/Klee-qoder-web/NOTICE.md',
+    'klee-api/Klee-codex-web/provider.mjs', 'klee-api/Klee-codex-web/rpc.mjs', 'klee-api/Klee-codex-web/runtime.mjs',
     'docs/TUTORIAL.md', 'docs/API-GUIDE.md', 'docs/NOTICE.md']) await put(file);
   await put('package.json', JSON.stringify({ name: 'klee-api', version: '1.0.0', type: 'module' }));
   await put('frontend/dist/index.html', '<script type="module" src="/assets/app.js"></script>');
@@ -44,7 +45,8 @@ test('portable release stages only application files, keeps licenses and generat
   const privateFiles = ['Gateway-Chat/data/Gateway/api-key.txt', 'Qoder-Chat/data/Qoder/accounts.json',
     'runtime/manager.json', 'runtime/logs/manager.log', 'runtime/qoder/PS/device.dat',
     'klee-api/app/.env', 'klee-api/app/credentials.json', 'frontend/dist/assets/app.js.map',
-    'frontend/dist/.env', 'docs/diagnostics/private.md', 'pets/description.json'];
+    'frontend/dist/.env', 'docs/diagnostics/private.md', 'pets/description.json',
+    'Gateway-Chat/data/Gateway/codex/auth.json', 'Gateway-Chat/data/Gateway/codex/output/private.png'];
   for (const path of privateFiles) await f.put(path, 'DO_NOT_DISTRIBUTE');
   await f.put('klee-config.json', JSON.stringify({ gateway: { port: 19000, aliases: { private: ['model'] } } }));
   const manifest = await stageRelease(f);
@@ -53,6 +55,7 @@ test('portable release stages only application files, keeps licenses and generat
   assert.equal(manifest.arch, 'x64');
   for (const path of privateFiles) assert.equal(manifest.files[path], undefined, path);
   assert.ok(manifest.files['klee-api/app/server.mjs']);
+  assert.ok(manifest.files['klee-api/Klee-codex-web/provider.mjs']);
   assert.ok(manifest.files['scripts/resolve-node.ps1']);
   assert.ok(manifest.files['frontend/dist/assets/app.js']);
   assert.ok(manifest.files['runtime/qoder/runtime-info.exe']);

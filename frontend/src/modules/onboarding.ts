@@ -1,4 +1,5 @@
 import type { Account, Model, Platform } from '../types'
+import { accountEligible } from './balance.ts'
 
 export type OnboardingAction = 'settings' | 'accounts' | 'pool' | 'models' | 'test' | 'client' | 'refresh'
 type Step = { title: string; description: string; action: OnboardingAction; button: string; done: boolean; disabled?: boolean }
@@ -12,6 +13,7 @@ export function modelConnection(platform: Platform, accounts: Account[], model?:
   const candidates = accounts.filter(account => {
     if (!authorized(account)) return false
     if (platform !== 'gateway') return account.active
+    if (account.platform === 'codex') return accountEligible(account) && account.models?.some(entry => (typeof entry === 'string' ? entry : entry.id) === model.id)
     if (account.quotaError || account.modelsError || !(account.unlimited || (account.remaining ?? 0) > 0)) return false
     const ids = model.canonicalIds?.length ? model.canonicalIds : [model.id]
     return account.models?.some(entry => {

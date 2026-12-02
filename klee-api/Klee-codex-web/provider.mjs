@@ -1,0 +1,212 @@
+import {randomUUID} from 'node:crypto';
+import {mkdirSync,writeFileSync,realpathSync,statSync} from 'node:fs';
+import {join,relative,isAbsolute} from 'node:path';
+import {createCodexRuntime} from './runtime.mjs';
+import {canceled} from './rpc.mjs';
+import {ApiError} from '../app/http.mjs';
+import {codexPoolAccount,codexQuotaWindows,selectCodexRateLimits} from './quota.mjs';
+
+const imageModel='codex/image-generation',maxImageBytes=32*1024*1024;
+const bad=message=>new ApiError(message,400,'codex_invalid_request');
+const abortError=signal=>signal?.reason instanceof ApiError?signal.reason:canceled();
+const validObject=value=>value&&typeof value==='object'&&!Array.isArray(value);
+async function waitFor(task,signal){
+  if(!signal)return task;if(signal.aborted)throw abortError(signal);
+  let abort;try{return await Promise.race([task,new Promise((_,reject)=>{abort=()=>reject(abortError(signal));signal.addEventListener('abort',abort,{once:true});})]);}finally{signal.removeEventListener('abort',abort);}
+}
+function fields(body,allowed){if(!validObject(body)||Object.keys(body).some(key=>!allowed.includes(key)))throw bad('请求含不支持的参数，请参考 ChatGPT / Codex 接入说明');}
+function turnError(error){
+  const info=JSON.stringify(error||{}).toLowerCase();
+  if(/usagelimit|quota|usage_limit|rate_limit|ratelimit/.test(info))return new ApiError('Codex 额度已用尽或请求受限，请查看账号额度窗口',429,'codex_quota_exhausted');
+  if(/unauthorized|"401"|auth.*expired/.test(info))return new ApiError('ChatGPT 授权已失效，请重新登录',401,'codex_login_required');
+  if(/permission|forbidden|"403"/.test(info))return new ApiError('当前账号没有此 Codex 能力的权限',403,'codex_permission_denied');
+  return new ApiError('Codex 回合失败；未自动重试，请检查官方账号和运行时状态',502,'codex_turn_failed');
+}
+function checkedImage(value){
+  if(typeof value!=='string'||value.length>Math.ceil(maxImageBytes/3)*4||! /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value))throw new ApiError('Codex 未返回有效图片数据',502,'codex_image_invalid');
+  const bytes=Buffer.from(value,'base64');let extension;
+  if(bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))extension='png';
+  else if(bytes[0]===255&&bytes[1]===216&&bytes[2]===255)extension='jpg';
+  else if(bytes.toString('ascii',0,4)==='RIFF'&&bytes.toString('ascii',8,12)==='WEBP')extension='webp';
+  if(!extension||bytes.length>maxImageBytes)throw new ApiError('Codex 图片格式无效或数据过大',502,'codex_image_invalid');
+  return {bytes,extension};
+}
+function within(root,file){const target=realpathSync(file),parent=realpathSync(root),path=relative(parent,target);if(!path||path.startsWith('..')||isAbsolute(path)||!statSync(target).isFile()||statSync(target).size>maxImageBytes)throw Error();return target;}
+
+export function createCodexProvider({base,executable,runtime=createCodexRuntime({base,executable}),maxQueueSize=8,timeoutMs=300000}={}) {
+  let loginState=null,active=false,authChanging=false,closed=false,startingLogin=false;
+  const earlyLogins=new Map();
+  const queue=[],controllers=new Set();
+  const unsubscribe=runtime.subscribe(message=>{
+    if(message.method==='account/login/completed'&&startingLogin&&earlyLogins.size<16)earlyLogins.set(message.params?.loginId,message.params);
+    if(message.method==='account/login/completed'&&loginState?.status==='pending'&&message.params?.loginId===loginState.id){
+      loginState={...loginState,status:message.params.success?'completed':'failed',message:message.params.success?'官方授权已完成':'授权未完成，请重新发起登录'};
+    }
+  });
+  const rpc=(method,params,signal)=>waitFor(runtime.request(method,params,{signal}),signal);
+  async function account(signal){const result=await rpc('account/read',{refreshToken:false},signal);return result?.account?.type==='chatgpt'?result.account:null;}
+  async function listModels(signal){
+    const entries=[];let cursor=null;
+    for(let page=0;page<20;page++){
+      const result=await rpc('model/list',{limit:100,...(cursor?{cursor}:{})},signal);
+      for(const model of result?.data||[])if(typeof model.model==='string'&&model.model.length<=256&&!model.hidden)entries.push({id:'codex/'+model.model,name:typeof model.displayName==='string'?model.displayName:model.model,object:'model',owned_by:'codex',availableAccounts:1,canonicalIds:['codex/'+model.model],default:model.isDefault===true});
+      cursor=result.nextCursor;if(!cursor)break;
+    }
+    return entries;
+  }
+  async function status(){
+    if(loginState?.status==='pending'&&Date.now()>loginState.expiresAt)await cancelLogin();
+    try{
+      const info=await runtime.start(),current=await account();
+      const result={available:true,connected:!!current,version:info?.userAgent||'',account:current?{email:current.email||'',plan:current.planType||'unknown'}:null,login:loginState,rateLimits:null,models:[],imageGeneration:false};
+      if(current&&loginState?.status!=='pending'){
+        const [limits,models,capabilities]=await Promise.allSettled([runtime.request('account/rateLimits/read',{}),listModels(),runtime.request('modelProvider/capabilities/read',{})]);
+        if(limits.status==='fulfilled'){
+          result.rateLimits=selectCodexRateLimits(limits.value);
+          result.ordinaryUsageAllowed=typeof limits.value?.ordinaryUsageAllowed==='boolean'?limits.value.ordinaryUsageAllowed:null;
+        }
+        else result.quotaError='额度窗口暂时无法读取';
+        if(models.status==='fulfilled')result.models=models.value;else result.modelsError='模型目录暂时无法读取';
+        if(capabilities.status==='fulfilled'&&capabilities.value?.imageGeneration===true){result.imageGeneration=true;result.models.push({id:imageModel,name:'Codex 内置生图',object:'model',owned_by:'codex',availableAccounts:1,canonicalIds:[imageModel]});}
+      }
+      if(result.account&&typeof result.rateLimits?.planType==='string'&&result.rateLimits.planType&&result.rateLimits.planType!=='unknown')result.account.plan=result.rateLimits.planType;
+      result.quotaWindows=codexQuotaWindows(result.rateLimits);
+      return result;
+    }catch(error){return {available:false,connected:false,account:null,login:loginState,models:[],rateLimits:null,imageGeneration:false,error:{code:error instanceof ApiError?error.code:'codex_unavailable',message:error instanceof ApiError?error.message:'Codex 暂不可用'}};}
+  }
+  async function changeAuth(operation){
+    if(active||queue.length||authChanging)throw new ApiError('Codex 请求正在执行，请完成或取消后再更改登录',409,'codex_busy');
+    authChanging=true;try{return await operation();}finally{authChanging=false;}
+  }
+  async function login(){return changeAuth(async()=>{
+    if(loginState?.status==='pending')return loginState;
+    runtime.enable();earlyLogins.clear();startingLogin=true;
+    let result;try{result=await runtime.request('account/login/start',{type:'chatgpt'});}finally{startingLogin=false;}
+    let url;try{url=new URL(result.authUrl);}catch{throw new ApiError('Codex 未返回有效登录地址',502,'codex_login_error');}
+    if(url.protocol!=='https:'||!['auth.openai.com','chatgpt.com'].includes(url.hostname)||url.username||url.password)throw new ApiError('Codex 返回了不允许的登录地址',502,'codex_login_error');
+    loginState={id:result.loginId,url:url.href,status:'pending',expiresAt:Date.now()+600000};
+    const early=earlyLogins.get(result.loginId);earlyLogins.clear();
+    if(early)loginState={...loginState,status:early.success?'completed':'failed',message:early.success?'官方授权已完成':'授权未完成，请重新发起登录'};
+    return loginState;
+  });}
+  async function cancelLogin(){return changeAuth(async()=>{if(loginState?.status==='pending'){await runtime.request('account/login/cancel',{loginId:loginState.id});loginState={...loginState,status:'canceled'};}return {ok:true};});}
+  async function logout(){return changeAuth(async()=>{if(loginState?.status==='pending')await runtime.request('account/login/cancel',{loginId:loginState.id});await runtime.request('account/logout',{});loginState=null;return {ok:true};});}
+
+  async function drain(){
+    if(active||closed)return;
+    const entry=queue.shift();if(!entry)return;
+    active=true;entry.started=true;
+    try{if(entry.signal.aborted)throw abortError(entry.signal);entry.resolve(await entry.operation(entry.signal));}catch(error){entry.reject(entry.signal.aborted?abortError(entry.signal):error);}finally{active=false;entry.cleanup();void drain();}
+  }
+  function enqueue(operation,external){
+    if(closed)return Promise.reject(new ApiError('Codex 接入已关闭',503,'codex_runtime_closed'));
+    if(external?.aborted)return Promise.reject(abortError(external));
+    if(authChanging||loginState?.status==='pending')return Promise.reject(new ApiError('请先完成或取消 ChatGPT 登录',409,'codex_login_pending'));
+    if(active&&queue.length>=maxQueueSize)return Promise.reject(new ApiError('Codex 等待队列已满',429,'codex_queue_full'));
+    return new Promise((resolve,reject)=>{
+      const controller=new AbortController();controllers.add(controller);
+      const timeout=setTimeout(()=>controller.abort(new ApiError('Codex 请求超时，未自动重试',504,'codex_timeout')),timeoutMs);
+      const abort=()=>controller.abort(abortError(external));external?.addEventListener('abort',abort,{once:true});
+      const entry={operation,signal:controller.signal,resolve,reject,started:false,cleanup(){clearTimeout(timeout);external?.removeEventListener('abort',abort);controller.signal.removeEventListener('abort',remove);controllers.delete(controller);}};
+      const remove=()=>{if(entry.started)return;const index=queue.indexOf(entry);if(index>=0)queue.splice(index,1);entry.cleanup();reject(abortError(controller.signal));};
+      controller.signal.addEventListener('abort',remove,{once:true});queue.push(entry);void drain();
+    });
+  }
+  async function runTurn({model,history=[],text,signal,onDelta,image=false,outputDir}){
+    if(!await account(signal))throw new ApiError('请先在网关的 ChatGPT / Codex 页面完成官方登录',401,'codex_login_required');
+    const models=await listModels(signal),selected=model||models.find(m=>m.default)?.id.slice(6)||models[0]?.id.slice(6);
+    if(!selected||!models.some(m=>m.id==='codex/'+selected))throw new ApiError('此账号没有该 Codex 模型',404,'codex_model_unavailable');
+    await waitFor(runtime.prepare(selected,signal),signal);
+    if(signal.aborted)throw abortError(signal);
+    const start=await rpc('thread/start',{model:selected,modelProvider:'openai',cwd:outputDir||runtime.workspace,ephemeral:true,approvalPolicy:'never',sandbox:'read-only',environments:[],runtimeWorkspaceRoots:[outputDir||runtime.workspace],config:{'features.image_generation':image},baseInstructions:image?'Generate exactly one image with the built-in image generation tool. Do not use shell, files, MCP or API keys. If the image tool is unavailable, report that failure.':'Answer the supplied conversation directly. Do not use tools.',developerInstructions:'Only the current request is authorized. Do not execute commands or access local files.'},signal);
+    const threadId=start?.thread?.id;
+    if(!threadId||start.modelProvider!=='openai'||start.model!==selected||start.sandbox?.type!=='readOnly'||start.instructionSources?.length)throw new ApiError('Codex 未确认受限会话配置，已停止提交请求',503,'codex_safety_unverified');
+    let turnId,reply='',usage,finished=false,success=false,completion,fail;
+    const pictures=new Map();
+    const result=new Promise((resolve,reject)=>{completion=resolve;fail=reject;});
+    // 先处理通知，再发送 turn/start：通知可以先于 RPC 响应到达。
+    const stop=runtime.subscribe(message=>{
+      const params=message.params||{};
+      if(message.method==='runtime/exit')return fail(new ApiError('Codex 运行时已断开',503,'codex_runtime_exit'));
+      if(params.threadId!==threadId||finished)return;
+      if(message.method==='item/agentMessage/delta'&&typeof params.delta==='string'){
+        reply+=params.delta;if(reply.length>4*1024*1024)return fail(new ApiError('Codex 回复过长',502,'codex_output_limit'));
+        try{onDelta?.(params.delta);}catch(error){fail(error);}
+      }
+      if(message.method==='item/completed'&&params.item?.type==='imageGeneration')pictures.set(params.item.id,params.item);
+      if(message.method==='thread/tokenUsage/updated'){
+        const value=params.tokenUsage?.last;
+        if(value&&['inputTokens','outputTokens','totalTokens'].every(key=>Number.isSafeInteger(value[key])&&value[key]>=0))usage={prompt_tokens:value.inputTokens,completion_tokens:value.outputTokens,total_tokens:value.totalTokens};
+      }
+      if(message.method==='turn/completed'){
+        finished=true;turnId=params.turn?.id||turnId;
+        if(params.turn?.status==='completed')completion();else fail(turnError(params.turn?.error));
+      }
+      if(message.method==='error'&&params.willRetry!==true)fail(turnError(params.error));
+    });
+    const abort=()=>fail(abortError(signal));signal.addEventListener('abort',abort,{once:true});
+    // 防止 start/inject 失败时，随后到来的运行时断开产生无人处理的拒绝。
+    result.catch(()=>{});
+    try{
+      if(history.length)await runtime.request('thread/inject_items',{threadId,items:history},{signal});
+      const started=await runtime.request('turn/start',{threadId,input:[{type:'text',text}]},{signal});turnId=started?.turn?.id||turnId;
+      await result;if(signal.aborted)throw abortError(signal);
+      if(!image&&!reply)throw new ApiError('Codex 未返回文本',502,'codex_empty_response');
+      success=true;return {text:reply,usage,pictures:[...pictures.values()],threadId,release:()=>runtime.request('thread/unsubscribe',{threadId},{timeout:5000}).catch(()=>{})};
+    }catch(error){
+      if(!finished){if(turnId)await runtime.request('turn/interrupt',{threadId,turnId},{timeout:5000}).catch(()=>{});stop();await runtime.reset?.();}
+      throw signal.aborted?abortError(signal):error;
+    }finally{stop();signal.removeEventListener('abort',abort);if(finished&&(!image||!success))await runtime.request('thread/unsubscribe',{threadId},{timeout:5000}).catch(()=>{});}
+  }
+  async function chat({body,signal,onDelta}={}){
+    fields(body,['model','messages','stream','stream_options']);
+    if(typeof body.model!=='string'||!body.model.startsWith('codex/')||body.model===imageModel||!Array.isArray(body.messages)||!body.messages.length||body.messages.at(-1)?.role!=='user'||(body.stream!==undefined&&typeof body.stream!=='boolean'))throw bad('需要 Codex 文本模型和以 user 结束的非空文本消息');
+    if(body.stream_options!==undefined&&(!validObject(body.stream_options)||Object.keys(body.stream_options).some(k=>k!=='include_usage')||typeof body.stream_options.include_usage!=='boolean'))throw bad('仅支持 stream_options.include_usage');
+    const messages=body.messages.map(message=>{
+      fields(message,['role','content']);if(!['system','developer','user','assistant'].includes(message.role)||typeof message.content!=='string'||!message.content.trim())throw bad('首版仅支持 system、developer、user、assistant 的非空文本内容');
+      const role=message.role==='system'?'developer':message.role;return {type:'message',role,content:[{type:role==='assistant'?'output_text':'input_text',text:message.content}]};
+    });
+    return enqueue(current=>runTurn({model:body.model.slice(6),history:messages.slice(0,-1),text:body.messages.at(-1).content,signal:current,onDelta}),signal);
+  }
+  async function image({body,signal}={}){
+    fields(body,['model','prompt','n','response_format']);
+    if(body.model!==imageModel||typeof body.prompt!=='string'||!body.prompt.trim()||body.prompt.length>64000||(body.n!==undefined&&body.n!==1)||(body.response_format!==undefined&&body.response_format!=='b64_json'))throw bad('生图需要 model=codex/image-generation、非空 prompt、n=1 和 b64_json 格式');
+    return enqueue(async current=>{
+      if((await rpc('modelProvider/capabilities/read',{},current)).imageGeneration!==true)throw new ApiError('当前运行时不支持 Codex 内置生图',503,'codex_image_unavailable');
+      const outputDir=join(base,'Gateway-Chat','data','Gateway','codex','output',randomUUID());mkdirSync(outputDir,{recursive:true,mode:0o700});
+      const result=await runTurn({text:body.prompt,signal:current,image:true,outputDir});
+      try{
+      const picture=result.pictures.find(item=>item.status==='completed'&&!item.failure);
+      if(!picture)throw new ApiError(result.pictures.length?'Codex 图片生成失败':'Codex 未调用图片工具或未返回图片',502,result.pictures.length?'codex_image_failed':'codex_image_missing');
+      let data=picture.result;
+      if(!data){
+        let file,root=outputDir;
+        if(picture.fileId){
+          let cursor;for(let page=0;page<20;page++){
+            const attachments=await runtime.request('thread/attachment/list',{threadId:result.threadId,limit:100,...(cursor?{cursor}:{})},{signal:current});
+            const attachment=attachments.data?.find(item=>item.id===picture.fileId||item.identityKey===picture.fileId);
+            if(attachment){file=attachment.payload?.path||attachment.payload?.savedPath;root=join(runtime.home,'generated_images');break;}
+            cursor=attachments.nextCursor;if(!cursor)break;
+          }
+          if(!file)throw new ApiError('Codex 图片附件暂时无法读取',502,'codex_image_attachment');
+        }else file=picture.savedPath;
+        try{file=within(root,file);}catch{throw new ApiError('图片文件未通过当前任务的本地路径检查',502,'codex_image_path');}
+        data=(await runtime.request('fs/readFile',{path:file},{signal:current})).dataBase64;
+      }
+      if(current.aborted)throw abortError(current);
+      const {bytes,extension}=checkedImage(data);writeFileSync(join(outputDir,'image.'+extension),bytes,{flag:'wx',mode:0o600});
+      return {created:Math.floor(Date.now()/1000),data:[{b64_json:bytes.toString('base64')}],...(result.usage?{usage:result.usage}:{})};
+      }finally{await result.release();}
+    },signal);
+  }
+  async function snapshot(){
+    if(!runtime.enabled())return {accounts:[],models:[],error:null};
+    const state=await status(),account=codexPoolAccount(state,active);
+    const available=account?.status==='ready'&&!account.quotaError&&!account.modelsError;
+    return {accounts:account?[account]:[],models:account?state.models.map(model=>({...model,availableAccounts:available?1:0})):[],error:state.error?.message||null};
+  }
+  return {status,login,cancelLogin,logout,chat,image,snapshot,
+    async models(){return (await snapshot()).models;},
+    async close(){closed=true;unsubscribe();for(const controller of controllers)controller.abort(canceled());await runtime.close();},
+  };
+}

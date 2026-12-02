@@ -14,10 +14,11 @@ import { createUsageLog, usageFields } from "./gateway-usage.mjs";
 import { captureConversation } from "./conversation.mjs";
 import { checkinTarget } from "./checkin.mjs";
 import { createAutoModelStore } from './auto-models.mjs';
+import { createCodexRoutes } from './codex-routes.mjs';
 
 const platforms = { workbuddy: "WorkBuddy", trae: "Trae", qoder: "Qoder" };
 const keyPattern = /^klee-[\x21-\x7e]{3,251}$/;
-const reservedModel = /^(workbuddy|trae|qoder)\//;
+const reservedModel = /^(workbuddy|trae|qoder|codex)\//;
 const qoderResourceCooldownMs = 30000;
 const eligible = (a) =>
   a.enabled === true &&
@@ -253,6 +254,7 @@ export async function createGateway({
   apiKey,
   requestTimeoutMs = 300000,
   maxQueueSize = 128,
+  codexProvider,
 } = {}) {
   if (!Number.isFinite(requestTimeoutMs) || requestTimeoutMs <= 0)
     throw new ApiError("Invalid request timeout", 500, "invalid_config");
@@ -313,6 +315,7 @@ export async function createGateway({
   let sequence = 0;
   let checking = false;
   const controllers = new Set();
+  const codex = createCodexRoutes({base,executable:config.codex.executable,provider:codexProvider,usageLog,controllers,timeoutMs:requestTimeoutMs});
   const queue = [];
   let draining = false,
     drainAgain = false,
@@ -1018,6 +1021,7 @@ export async function createGateway({
       });
       if (!authorized(token(req)))
         throw new ApiError("Invalid API key", 401, "invalid_api_key");
+      if (await codex.handle(req,res,path)) return;
       if (path === '/api/gateway/auto-models' && req.method === 'GET') return json(res, 200, await autoModelSnapshot());
       if (path === '/api/gateway/auto-models' && req.method === 'POST') {
         const body = await readBody(req, 65536);
@@ -1077,6 +1081,10 @@ export async function createGateway({
         (path === "/api/gateway/status" || path === "/v1/models")
       ) {
         const data = await catalog(url.searchParams.get("refresh") === "1");
+        const codexState=await codex.snapshot();
+        data.models.push(...codexState.models);
+        data.accounts.push(...codexState.accounts);
+        data.platforms.push({platform:'codex',error:codexState.error});
         return json(
           res,
           200,
@@ -1113,6 +1121,7 @@ export async function createGateway({
             400,
             "invalid_request",
           );
+        if(body.model.startsWith('codex/')) return await codex.completion(req,res,body);
         return await chat(req, res, body);
       }
       throw new ApiError("Endpoint not found", 404, "not_found");
@@ -1157,6 +1166,7 @@ export async function createGateway({
     async close() {
       usageLog.close();
       for (const controller of controllers) controller.abort();
+      await codex.close();
       if (server.listening)
         await new Promise((resolve) => {
           server.closeAllConnections();

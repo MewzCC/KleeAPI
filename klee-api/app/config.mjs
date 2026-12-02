@@ -1,6 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {dirname,join} from 'node:path';
+import {dirname,join,isAbsolute} from 'node:path';
 export const root=dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 export const defaultChatRequestMaxMiB=32;
 
@@ -24,5 +24,7 @@ export function loadConfig(base=root){
   }
   const checkinAt=input.trae?.checkinAt??null;
   if(checkinAt!==null&&(typeof checkinAt!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(checkinAt)))throw Error('trae.checkinAt 必须为北京时间 HH:MM 或 null');
-  return {ports,callbackPort:18080,chatRequestMaxBytes:chatRequestMaxMiB*1024*1024,gateway:{aliases},trae:{checkinAt}};
+  const codex=input.codex??{};
+  if(!codex||Array.isArray(codex)||typeof codex!=='object'||Object.keys(codex).some(key=>key!=='executable')||(codex.executable!==undefined&&(typeof codex.executable!=='string'||!isAbsolute(codex.executable)||codex.executable.length>4096)))throw Error('codex.executable 必须为官方 Codex 可执行文件的绝对路径');
+  return {ports,callbackPort:18080,chatRequestMaxBytes:chatRequestMaxMiB*1024*1024,gateway:{aliases},trae:{checkinAt},codex:{executable:codex.executable}};
 }

@@ -1,0 +1,76 @@
+import {spawn} from 'node:child_process';
+import {ApiError} from '../app/http.mjs';
+
+export const canceled = () => new ApiError('Codex 请求已取消',499,'request_canceled');
+
+/** 只传递结构化结果；运行时 stderr 和原始 RPC 错误不进入页面或日志。 */
+export function createCodexRpc({executable,args=['app-server','--stdio'],env,cwd,timeoutMs=30000,maxFrameBytes=64*1024*1024}={}) {
+  let child,starting,sequence=0,buffer='',closed=false;
+  const pending=new Map(),listeners=new Set(),lifetimes=new Map();
+  const notify=message=>{for(const listener of listeners)listener(message);};
+  const error=(message,code)=>new ApiError(message,503,code);
+  function fail(reason,process=child) {
+    if(process!==child)return;
+    child=null;starting=null;buffer='';
+    for(const entry of pending.values())entry.reject(reason);
+    pending.clear();process?.stdin.destroy();process?.kill();
+    notify({method:'runtime/exit',params:{code:reason.code}});
+  }
+  function send(message) {
+    if(!child?.stdin.writable)throw error('Codex 运行时未连接','codex_runtime_exit');
+    child.stdin.write(JSON.stringify(message)+'\n');
+  }
+  function call(method,params={}, {signal,timeout=timeoutMs}={}) {
+    if(signal?.aborted)return Promise.reject(canceled());
+    if(pending.size>=256)return Promise.reject(error('Codex 管理请求过多','codex_rpc_busy'));
+    return new Promise((resolve,reject)=>{
+      const id=++sequence;
+      const finish=(callback,value)=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);pending.delete(id);callback(value);};
+      const abort=()=>finish(reject,canceled());
+      const timer=setTimeout(()=>finish(reject,error('Codex 运行时响应超时','codex_rpc_timeout')),timeout);
+      pending.set(id,{resolve:value=>finish(resolve,value),reject:reason=>finish(reject,reason)});
+      signal?.addEventListener('abort',abort,{once:true});
+      try{send({id,method,params});}catch(reason){pending.get(id)?.reject(reason);}
+    });
+  }
+  async function start() {
+    if(closed)throw error('Codex 接入已关闭','codex_runtime_closed');
+    if(starting)return starting;
+    starting=(async()=>{
+      const process=spawn(executable,args,{env,cwd,windowsHide:true,stdio:['pipe','pipe','pipe']});
+      lifetimes.set(process,new Promise(resolve=>process.once('close',()=>{lifetimes.delete(process);resolve();})));
+      child=process;process.stderr.resume();process.stdin.on('error',()=>{});
+      process.on('error',()=>fail(error('找不到或无法启动 Codex，请安装官方 CLI 并设置 codex.executable','codex_runtime_unavailable'),process));
+      process.on('exit',()=>fail(error('Codex 运行时已退出，请重新连接','codex_runtime_exit'),process));
+      process.stdout.setEncoding('utf8');
+      process.stdout.on('data',chunk=>{
+        if(child!==process)return;
+        buffer+=chunk;
+        if(Buffer.byteLength(buffer)>maxFrameBytes)return fail(error('Codex 返回的数据过大','codex_protocol_error'),process);
+        let index;
+        while((index=buffer.indexOf('\n'))!==-1) {
+          const line=buffer.slice(0,index).trim();buffer=buffer.slice(index+1);if(!line)continue;
+          let message;try{message=JSON.parse(line);}catch{return fail(error('Codex 返回了无效协议数据','codex_protocol_error'),process);}
+          if(!message||typeof message!=='object')return fail(error('Codex 返回了无效协议数据','codex_protocol_error'),process);
+          if(message.method&&message.id!==undefined) {
+            // 此桥接不执行审批、动态工具或来自运行时的任意客户端请求。
+            try{send({id:message.id,error:{code:-32601,message:'Client method disabled'}});}catch{}
+          }else if(message.id!==undefined) {
+            const entry=pending.get(message.id);
+            if(message.error)entry?.reject(error('Codex 请求失败，请检查登录、权限及运行时版本','codex_rpc_error'));
+            else entry?.resolve(message.result);
+          }else if(typeof message.method==='string')notify(message);
+        }
+      });
+      const result=await call('initialize',{clientInfo:{name:'klee_api',title:'KleeAPI',version:'1.0.3'},capabilities:{experimentalApi:true}});
+      send({method:'initialized',params:{}});return result;
+    })();
+    try{return await starting;}catch(reason){fail(reason);throw reason;}
+  }
+  return {
+    start,
+    async request(method,params,options){await start();return call(method,params,options);},
+    subscribe(listener){listeners.add(listener);return()=>listeners.delete(listener);},
+    async close(){closed=true;if(child)fail(error('Codex 接入已关闭','codex_runtime_closed'));await Promise.all(lifetimes.values());},
+  };
+}

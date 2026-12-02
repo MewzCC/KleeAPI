@@ -1,3 +1,4 @@
+import { disconnectedCodex } from './fixtures/codex-disconnected.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -21,7 +22,7 @@ function localRequest(server, body, key, host, path = '/api/checkin') {
 }
 
 async function gateway(t, bridge, options = {}) {
-  const service = await createGateway({ apiKey: 'klee-test-only', bridge, ...options });
+  const service = await createGateway({ codexProvider: disconnectedCodex(), apiKey: 'klee-test-only', bridge, ...options });
   await new Promise(resolve => service.server.listen(0, '127.0.0.1', resolve));
   t.after(() => service.close());
   return (body, key = 'klee-test-only') => localRequest(service.server, body, key, '127.0.0.1:18887');

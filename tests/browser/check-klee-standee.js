@@ -10,7 +10,7 @@ async (page) => {
   await page.reload();
   await page.locator('.workspace-top').waitFor();
   assert(await page.locator('.klee-standee').count() === 0, 'Standee belongs to the Klee theme');
-  await page.getByRole('button', { name: '开启可莉主题', exact: true }).click();
+  await page.getByRole('button', { name: '切换主题', exact: true }).click();
   assert(await page.locator('.klee-standee').count() === 1, 'Klee theme must show the standee');
   assert(await page.locator('.standee-figure image').evaluate(node => node.getAttribute('href').includes('klee-splash')), 'Use the official Klee character artwork');
   const tap = page.getByRole('button', { name: '戳戳可莉，弹一下', exact: true });
@@ -61,7 +61,7 @@ async (page) => {
   await checkFit();
   await tap.click();
   await bubble.waitFor({ state: 'hidden', timeout: 4000 });
-  await page.getByRole('button', { name: '可莉主题已开启', exact: true }).click();
+  await page.getByRole('button', { name: '切换主题', exact: true }).click();
   assert(await page.locator('.klee-standee').count() === 0, 'Theme-off must remove the standee');
   assert(!writes.length, 'Playing must not write to any API');
   assert(!errors.length, errors.join('; '));

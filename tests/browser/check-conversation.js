@@ -29,7 +29,7 @@ async (page) => {
   await page.screenshot({ path: 'output/playwright/conversation-dark.png', animations: 'disabled' });
   await page.keyboard.press('Escape');
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
-  await page.getByRole('button', { name: '开启可莉主题', exact: true }).click();
+  await page.getByRole('button', { name: '切换主题', exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await open('new-dialog');
   await content.getByText('模型回复\n第二行内容', { exact: true }).waitFor();

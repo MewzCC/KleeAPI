@@ -19,7 +19,7 @@ export async function feedback(task: () => Promise<unknown>) { try { await task(
 /** 工作空间保存最近一次成功快照，查询失败仅更新错误；签到读取与领取严格分开。 */
 export function useWorkspace(p: Platform) {
   const route = useRoute(), router = useRouter()
-  const validTabs = p === 'gateway' ? ['overview', 'pool', 'models', 'auto-models', 'usage', 'checkin', 'guide', 'settings'] : ['overview', 'accounts', 'models', 'checkin', 'quota', 'guide', 'settings']
+  const validTabs = p === 'gateway' ? ['overview', 'pool', 'codex', 'models', 'auto-models', 'usage', 'checkin', 'guide', 'settings'] : ['overview', 'accounts', 'models', 'checkin', 'quota', 'guide', 'settings']
   const initialTab = typeof route.query.tab === 'string' && validTabs.includes(route.query.tab) ? route.query.tab : 'overview'
   const accounts = ref<Account[]>([]), catalog = ref<Catalog>(), pool = ref<Snapshot>(), quota = ref<Snapshot>(), checkins = ref<Snapshot>()
   const credential = ref(''), login = ref<Login>(), region = ref('cn'), tab = ref(initialTab), auto = ref(false)
@@ -72,10 +72,12 @@ export function useWorkspace(p: Platform) {
   async function query(kind: 'quota' | 'checkins', target?: boolean | Account, platform?: Platform) {
     if (busy.claim || (target !== undefined && (busy.checkins || busy.quota))) return
     await load(target === undefined ? kind : 'claim', async () => {
+      const targetPlatform = typeof target === 'object' ? target.platform : platform
+      if (targetPlatform === 'codex') throw new Error('ChatGPT / Codex 不提供平台签到，请到对应入口查看额度。')
       const key = session.keys[p]
       const desktopOnly = p === 'trae' && target === true
       const body = typeof target === 'object'
-        ? { uid: target.uid, ...(p === 'gateway' ? { platform: target.platform } : {}) }
+        ? { uid: target.uid, ...(p === 'gateway' ? { platform: targetPlatform } : {}) }
         : { all: target, ...(platform ? { platform } : {}) }
       const data = target === undefined
         ? await request<Snapshot>(p, kind === 'quota' ? '/api/monitor' : '/api/checkin')
