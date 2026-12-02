@@ -366,3 +366,38 @@ npm start
 成品只收集程序、静态页面、教程和组件许可；配置使用全新默认值，不读取本机账号和运行数据。包内 `release.json` 记录各文件校验值，启动时验证；`klee-config.json` 允许用户修改。`licenses/frontend/` 保存前端生产依赖许可证，`runtime/Node-SOURCE.json` 和 `runtime/qoder/source.json` 记录运行时来源。
 
 GitHub Actions 的「Windows portable release」支持手动执行或推送与版本号一致的 `v版本号` 标签，构建后在无系统 Node/npm 的 PATH 下检查解压启动，再提供 ZIP 与 SHA-256 附件。工作流只上传干净成品，不上传测试启动后生成的目录，也不会自动发布 GitHub Release；发布者可将正式 ZIP 和校验文件作为 Release 附件上传。
+
+
+## ChatGPT / Codex 接入
+
+1. 安装或使用现有的[官方 Codex 运行时](https://github.com/openai/codex)。本功能的工具隔离针对 **0.171.0-alpha.13.2** 验证，其他版本会在模型请求前明确拒绝；运行 `codex --version` 可查看版本。Windows 便携包不会捆绑你的 Codex 程序或 ChatGPT 登录。
+2. 重启 KleeAPI，点击左侧「切换平台 → ChatGPT / Codex」，确认已保存网关 Key。
+3. 点击「ChatGPT 网页登录」，会直接打开官方授权网页（新窗口被拦截时可使用页面上的官方链接），在浏览器选择自己的账号完成授权。页面会自动检查结果。授权由官方运行时管理，不需要把桌面端令牌粘贴给 KleeAPI。
+4. 登录后刷新状态，查看套餐、额度窗口和可用模型。文本客户端继续使用网关 Base URL 与网关 Key，模型使用页面复制的 `codex/` 完整 ID。
+5. 文生图使用该页的 PowerShell 示例或 `POST /v1/images/generations`；模型固定为桥接 ID `codex/image-generation`。返回 Base64 图片，并保留本地文件。首次建议只生成一张简单图片确认账号权限。
+
+Windows 已安装官方 Codex 桌面应用时，KleeAPI 会通过系统应用注册信息自动定位运行时，不要求双击启动的服务继承 Codex 的 PATH。自定义安装位置或自动定位不可用时，可在 `klee-config.json` 的现有配置中添加以下字段，再重启服务：
+
+```json
+{
+  "codex": {
+    "executable": "C:\\完整路径\\codex.exe"
+  }
+}
+```
+
+这里必须填写本机**实际可执行文件**的绝对路径，不是安装目录或 npm 的 `.cmd` 启动脚本。已经能够自动找到官方 `codex.exe` 时无需填写；不要覆盖自己配置中的其他字段。
+
+ChatGPT 登录与本功能数据位于 `Gateway-Chat/data/Gateway/codex/`，生成图片在其 `output/` 子目录。此目录包含私人登录状态，分享或打包时不要包含它。更新时随现有 `Gateway-Chat/data` 一起保留；换电脑或用户后按官方运行时要求重新授权。退出登录不会删除本地图片。
+
+Codex 内置生图计入 Codex 使用限额，与普通文本回合的消耗不同；这里不表示 ChatGPT 网页版全部模型或功能都能被调用。本地文本接口禁用图片工具；图片接口只开放内置图片能力。任务外本地图片引用、系统命令和任意客户端 RPC 都不会通过此中转执行。
+
+本次代码验证包含模拟接口测试、真实运行时配合本地伪上游的协议与工具隔离检查。若尚未在此入口登录，不能据此认定真实账号已能调用或已经消耗额度。接口字段与错误码见 [API 接入指南](API-GUIDE.md#chatgpt--codex)。
+
+开发时可额外执行离线真实运行时检查（不访问真实账号或官方推理服务）：
+
+```powershell
+$env:KLEE_CODEX_PROTOCOL_TEST = '1'
+node --test tests/codex-protocol.test.mjs
+Remove-Item Env:KLEE_CODEX_PROTOCOL_TEST
+```

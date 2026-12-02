@@ -67,6 +67,7 @@ h1, h2, h3 { text-wrap: balance; }
 .platform-switcher a.current { color: var(--el-text-color-primary); background: color-mix(in srgb, var(--muted) 10%, transparent); }
 .platform-dot { width: 7px; height: 7px; border-radius: 2px; background: #a5ddc5; flex: none; }
 .platform-dot.workbuddy { background: #99bce0; }.platform-dot.trae { background: #dca893; }.platform-dot.qoder { background: #c5b6de; }
+.platform-dot.codex { background: #d9c48f; }
 .switch-current { margin-left: auto; color: var(--muted); font-size: 9px; }
 .console-workspace .sidebar nav { gap: 5px; }
 .console-workspace .sidebar nav button { gap: 11px; padding: 11px 13px; border: 0; color: var(--muted); font-size: 13px; border-radius: 7px; min-height: 42px; }
