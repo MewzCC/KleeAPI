@@ -14,5 +14,8 @@
     "port": 18887,
     "aliases": {},
     "lanAccess": true
+  },
+  "codex": {
+    "executable": "C:\\Users\\Windows\\AppData\\Local\\KleeAPI\\codex-cli\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe"
   }
 }
