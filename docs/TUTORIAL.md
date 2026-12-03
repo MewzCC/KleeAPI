@@ -370,7 +370,7 @@ GitHub Actions 的「Windows portable release」支持手动执行或推送与�
 
 ## ChatGPT / Codex 接入
 
-1. 安装或使用现有的[官方 Codex 运行时](https://github.com/openai/codex)。本功能的工具隔离针对 **0.171.0-alpha.13.2** 验证，其他版本会在模型请求前明确拒绝；运行 `codex --version` 可查看版本。Windows 便携包不会捆绑你的 Codex 程序或 ChatGPT 登录。
+1. 安装或使用现有的[官方 Codex 运行时](https://github.com/openai/codex)。不要求精确版本号；运行时需支持所用 app-server 协议和工具隔离配置，模型调用前会检查实际生效配置。运行 `codex --version` 可查看版本；协议不兼容的版本仍可能无法接入。Windows 便携包不会捆绑你的 Codex 程序或 ChatGPT 登录。
 2. 重启 KleeAPI，点击左侧「切换平台 → ChatGPT / Codex」，确认已保存网关 Key。
 3. 点击「ChatGPT 网页登录」，会直接打开官方授权网页（新窗口被拦截时可使用页面上的官方链接），在浏览器选择自己的账号完成授权。页面会自动检查结果。授权由官方运行时管理，不需要把桌面端令牌粘贴给 KleeAPI。
 4. 登录后刷新状态，查看套餐、额度窗口和可用模型；「跨平台号池」也会展示该账号的套餐、5 小时额度、周额度及各自重置时间。文本客户端继续使用网关 Base URL 与网关 Key，模型使用页面复制的 `codex/` 完整 ID。

@@ -245,7 +245,7 @@ $result = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:18887/v1/images/
 | 错误码 | 处理方式 |
 | --- | --- |
 | `codex_runtime_unavailable` | 安装官方 Codex，或配置其实际可执行文件路径 |
-| `codex_safety_unverified` | 使用已验证的 `0.171.0-alpha.13.2`；登录后刷新目录，确保完整模型元数据已取得 |
+| `codex_safety_unverified` | 登录后刷新模型目录；确认运行时支持所需协议，并能禁用系统命令、MCP 等工具。无精确版本限制，配置无法确认时仍会拒绝调用 |
 | `codex_login_required` / `codex_login_pending` | 在网关的 ChatGPT / Codex 标签完成或取消授权 |
 | `codex_model_unavailable` | 刷新当前账号模型目录，使用完整 ID |
 | `codex_quota_exhausted` | 检查官方账号额度和重置时间 |
