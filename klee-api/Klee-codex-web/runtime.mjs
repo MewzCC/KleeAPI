@@ -40,7 +40,7 @@ export async function resolveCodexExecutable({configured,env=process.env,platfor
 export function createCodexRuntime({base,executable,rpcFactory=createCodexRpc}={}) {
   const home=join(base,'Gateway-Chat','data','Gateway','codex'),workspace=join(home,'workspace');
   const catalogFile=join(home,'safe-models.json');
-  const listeners=new Set();let rpc,creating,unsubscribe,prepared=false,closed=false;
+  const listeners=new Set();let rpc,creating,preparing,unsubscribe,prepared=null,closed=false;
   async function make() {
     if(closed)throw new ApiError('Codex 接入已关闭',503,'codex_runtime_closed');
     if(rpc)return rpc;
@@ -52,7 +52,11 @@ export function createCodexRuntime({base,executable,rpcFactory=createCodexRpc}={
     const args=['app-server','--stdio','--strict-config','-c','model_provider="openai"','-c','analytics.enabled=false','-c','project_doc_max_bytes=0','-c','mcp_servers={}','-c','notify=[]','-c','web_search="disabled"','-c','approval_policy="never"','-c','sandbox_mode="read-only"'];
     for(const flag of ['shell_tool','unified_exec','shell_snapshot','code_mode_host','apps','plugins','remote_plugin','browser_use','browser_use_external','in_app_browser','computer_use','multi_agent','multi_agent_v2','skill_search','skill_mcp_dependency_install','hooks','memories','goals','workspace_dependencies','view_image','sleep_tool','tool_suggest'])args.push('--disable',flag);
     args.push('--enable','skip_host_skill_discovery','--enable','image_generation');
-    if(prepared)args.push('-c','model_catalog_json='+JSON.stringify(catalogFile));
+    if(prepared){
+      const text=JSON.stringify(prepared);
+      if(!existsSync(catalogFile)||readFileSync(catalogFile,'utf8')!==text)atomicWrite(catalogFile,text);
+      args.push('-c','model_catalog_json='+JSON.stringify(catalogFile));
+    }
     rpc=rpcFactory({executable:file,args,env:codexEnvironment(process.env,home),cwd:workspace});
     unsubscribe=rpc.subscribe(message=>{for(const listener of listeners)listener(message);});return rpc;
     })();
@@ -65,20 +69,23 @@ export function createCodexRuntime({base,executable,rpcFactory=createCodexRpc}={
     async start(){return (await make()).start();},
     async request(...args){return (await make()).request(...args);},
     subscribe(listener){listeners.add(listener);return()=>listeners.delete(listener);},
-    async reset(){await creating?.catch(()=>{});unsubscribe?.();const previous=rpc;rpc=null;await previous?.close();},
+    async reset({catalog=false}={}){await preparing?.catch(()=>{});await creating?.catch(()=>{});unsubscribe?.();const previous=rpc;rpc=null;await previous?.close();if(catalog)prepared=null;},
     async prepare(model,signal) {
       const check=()=>{if(signal?.aborted)throw signal.reason instanceof ApiError?signal.reason:canceled();};check();
-      await (await make()).start();check();
-      const cache=join(home,'models_cache.json');let input;
-      try{if(statSync(cache).size>8*1024*1024)throw Error();input=JSON.parse(readFileSync(cache,'utf8'));}
-      catch{throw new ApiError('尚未取得此账号的完整模型目录，请登录后刷新；为保证工具隔离，暂不提交模型请求',503,'codex_safety_unverified');}
-      const catalog=safeCatalog(input,model),text=JSON.stringify(catalog);
-      if(!prepared||!existsSync(catalogFile)||readFileSync(catalogFile,'utf8')!==text) {
-        atomicWrite(catalogFile,text);prepared=true;unsubscribe?.();const previous=rpc;rpc=null;await previous.close();
-      }
+      if(!prepared&&!preparing)preparing=(async()=>{
+        await (await make()).start();check();
+        const cache=join(home,'models_cache.json');let input;
+        try{if(statSync(cache).size>8*1024*1024)throw Error();input=JSON.parse(readFileSync(cache,'utf8'));}
+        catch{throw new ApiError('尚未取得此账号的完整模型目录，请登录后刷新；为保证工具隔离，暂不提交模型请求',503,'codex_safety_unverified');}
+        prepared=safeCatalog(input,model);atomicWrite(catalogFile,JSON.stringify(prepared));
+        unsubscribe?.();const previous=rpc;rpc=null;await previous.close();
+      })().finally(()=>{preparing=null});
+      await preparing;check();
+      // 一次运行时固定使用同一份安全目录，刷新元数据不能重启其他正在生成的线程。
+      safeCatalog(prepared,model);
       check();await (await make()).start();check();
       assertIsolatedConfig((await (await make()).request('config/read',{includeLayers:false},{signal})).config);check();
     },
-    async close(){closed=true;await creating?.catch(()=>{});unsubscribe?.();await rpc?.close();rpc=null;},
+    async close(){closed=true;await preparing?.catch(()=>{});await creating?.catch(()=>{});unsubscribe?.();await rpc?.close();rpc=null;},
   };
 }

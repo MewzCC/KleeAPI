@@ -1,19 +1,20 @@
+import {modelConcurrency} from './concurrency.mjs';
 import {ApiError} from './http.mjs';
 import {createCreditEstimator} from './credit-estimate.mjs';
 
 /** 平台进程独占账号状态；号池只缓存无凭据的模型、额度，并保留请求生命周期内的槽位。 */
 export function createPool({platform,store,adapter,fresh,clock=Date.now}){
-  const cache=new Map(),loading=new Map(),versions=new Map(),busy=new Set();
+  const cache=new Map(),loading=new Map(),versions=new Map(),busy=new Map();
   const unit=region=>platform==='qoder'?(region==='cn'?'Qoder CN Credits':'Qoder Global Credits'):platform+' credits';
   const safeError=(error,fallback)=>error instanceof ApiError?error.message:fallback;
   const unavailable=message=>Object.assign(new ApiError(message,503,'no_available_account'),{retryable:true});
 
   /** 账号修改清空全部元数据；对话完成只失效额度，不使其他账号的目录失效。 */
   function invalidate(uid,all=true){
-    versions.set(uid,(versions.get(uid)||0)+1);
+    if(all)versions.set(uid,(versions.get(uid)||0)+1);
     if(all)cache.delete(uid);else if(cache.has(uid))cache.get(uid).quotaAt=0;
   }
-  function empty(summary){return {uid:summary.uid,nickname:summary.nickname||summary.uid,region:summary.region||'cn',enabled:summary.enabled!==false,status:'unknown',remaining:null,limit:null,used:null,unlimited:false,unit:unit(summary.region),quotaAt:0,modelsAt:0,models:[],quotaError:null,modelsError:null,inFlight:busy.has(summary.uid)?1:0};}
+  function empty(summary){return {uid:summary.uid,nickname:summary.nickname||summary.uid,region:summary.region||'cn',enabled:summary.enabled!==false,status:'unknown',remaining:null,limit:null,used:null,unlimited:false,unit:unit(summary.region),quotaAt:0,modelsAt:0,models:[],quotaError:null,modelsError:null,inFlight:busy.get(summary.uid)?.size||0};}
 
   function applyQuota(row,quota){
     row.remaining=Number.isFinite(quota.remaining)?quota.remaining:null;
@@ -42,7 +43,7 @@ export function createPool({platform,store,adapter,fresh,clock=Date.now}){
     if(loading.has(uid))return loading.get(uid);
     const version=versions.get(uid)||0;
     const task=(async()=>{
-      let row={...empty(summary),...cache.get(uid),inFlight:busy.has(uid)?1:0},account;
+      let row={...empty(summary),...cache.get(uid),inFlight:busy.get(uid)?.size||0},account;
       try{
         account=await fresh(store.get(uid));
         if(account.expiresAt&&account.expiresAt<=clock())throw new ApiError('账号授权已过期，请重新登录',401);
@@ -61,7 +62,7 @@ export function createPool({platform,store,adapter,fresh,clock=Date.now}){
       ]);
       if((versions.get(uid)||0)!==version)return {...empty(summary),quotaError:'账号状态已变化，请刷新号池'};
       row.status=row.quotaError||row.modelsError?'unknown':row.unlimited||row.remaining>0?'ready':'no_credits';
-      cache.set(uid,row);return {...row,inFlight:busy.has(uid)?1:0};
+      cache.set(uid,row);return {...row,inFlight:busy.get(uid)?.size||0};
     })();
     loading.set(uid,task);
     try{return await task;}finally{if(loading.get(uid)===task)loading.delete(uid);}
@@ -79,17 +80,22 @@ export function createPool({platform,store,adapter,fresh,clock=Date.now}){
   /** 按指定账号调用，不改 activeUid；返回的 release 必须由流/JSON 响应的 finally 调用。 */
   async function chat(uid,request,{signal}={}){
     if(signal?.aborted)throw new ApiError('请求已取消',499,'request_canceled');
-    if(busy.has(uid))throw Object.assign(new ApiError('该账号正在处理号池请求',429,'account_busy'),{retryable:true});
-    busy.add(uid);let released=false,dispatched=false;
+    const requests=busy.get(uid)||new Set();
+    if(requests.size>=modelConcurrency)throw Object.assign(new ApiError('该账号已有 3 个并行请求',429,'account_busy'),{retryable:true});
+    const token={overlap:requests.size>0};
+    for(const current of requests)current.overlap=true;
+    requests.add(token);busy.set(uid,requests);let released=false,dispatched=false;
     const version=versions.get(uid)||0;
-    const release=()=>{if(released)return;released=true;busy.delete(uid);invalidate(uid,false);};
+    const release=()=>{if(released)return;released=true;requests.delete(token);if(!requests.size)busy.delete(uid);invalidate(uid,false);};
     try{
       const row=await metadata(uid),account=await fresh(store.get(uid));
       if((versions.get(uid)||0)!==version||account.expiresAt&&account.expiresAt<=clock())throw unavailable('账号授权或状态已变化，请刷新号池');
       if(store.get(uid).enabled===false)throw unavailable('账号已停用');
       if(!row.enabled||row.quotaError||row.modelsError||(!row.unlimited&&!(row.remaining>0))||!row.models.some(m=>m.id===request.model))throw unavailable('账号缺少所选模型的可确认通用额度或模型权限');
       if(signal?.aborted)throw new ApiError('请求已取消',499,'request_canceled');
-      const finalizeUsage=await createCreditEstimator({readQuota:()=>adapter.quota(account),unit:row.unit,signal});
+      const estimateUsage=await createCreditEstimator({readQuota:()=>adapter.quota(account),unit:row.unit,signal});
+      // 并发期间的余额差不能归属于单条请求；仅保留上游明确返回的用量。
+      const finalizeUsage=async usage=>{if(token.overlap)return usage;const measured=await estimateUsage(usage);return token.overlap?usage:measured;};
       if(signal?.aborted)throw new ApiError('请求已取消',499,'request_canceled');
       if((versions.get(uid)||0)!==version||store.get(uid).enabled===false)throw unavailable('账号状态已变化，请刷新号池');
       dispatched=true;const response=await adapter.chat(account,request,{signal});

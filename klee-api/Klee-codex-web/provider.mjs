@@ -5,6 +5,7 @@ import {createCodexRuntime} from './runtime.mjs';
 import {canceled} from './rpc.mjs';
 import {ApiError} from '../app/http.mjs';
 import {codexPoolAccount,codexQuotaWindows,selectCodexRateLimits} from './quota.mjs';
+import {createConcurrencyLimiter,modelConcurrency} from '../app/concurrency.mjs';
 
 const imageModel='codex/image-generation',maxImageBytes=32*1024*1024;
 const bad=message=>new ApiError(message,400,'codex_invalid_request');
@@ -33,10 +34,11 @@ function checkedImage(value){
 }
 function within(root,file){const target=realpathSync(file),parent=realpathSync(root),path=relative(parent,target);if(!path||path.startsWith('..')||isAbsolute(path)||!statSync(target).isFile()||statSync(target).size>maxImageBytes)throw Error();return target;}
 
-export function createCodexProvider({base,executable,runtime=createCodexRuntime({base,executable}),maxQueueSize=8,timeoutMs=300000}={}) {
-  let loginState=null,active=false,authChanging=false,closed=false,startingLogin=false;
+export function createCodexProvider({base,executable,runtime=createCodexRuntime({base,executable}),timeoutMs=300000}={}) {
+  let loginState=null,authChanging=false,closed=false,startingLogin=false,warmup=null;
+  const slots=createConcurrencyLimiter({code:'codex_concurrency_limit',message:'GPT 对话与生图最多同时执行 3 个请求，请稍后重试'});
   const earlyLogins=new Map();
-  const queue=[],controllers=new Set();
+  const controllers=new Set();
   const unsubscribe=runtime.subscribe(message=>{
     if(message.method==='account/login/completed'&&startingLogin&&earlyLogins.size<16)earlyLogins.set(message.params?.loginId,message.params);
     if(message.method==='account/login/completed'&&loginState?.status==='pending'&&message.params?.loginId===loginState.id){
@@ -70,16 +72,17 @@ export function createCodexProvider({base,executable,runtime=createCodexRuntime(
         if(capabilities.status==='fulfilled'&&capabilities.value?.imageGeneration===true){result.imageGeneration=true;result.models.push({id:imageModel,name:'Codex 内置生图',object:'model',owned_by:'codex',availableAccounts:1,canonicalIds:[imageModel]});}
       }
       if(result.account&&typeof result.rateLimits?.planType==='string'&&result.rateLimits.planType&&result.rateLimits.planType!=='unknown')result.account.plan=result.rateLimits.planType;
-      result.quotaWindows=codexQuotaWindows(result.rateLimits);
+      result.quotaWindows=codexQuotaWindows(result.rateLimits);result.inFlight=slots.active;result.concurrencyLimit=modelConcurrency;
       return result;
-    }catch(error){return {available:false,connected:false,account:null,login:loginState,models:[],rateLimits:null,imageGeneration:false,error:{code:error instanceof ApiError?error.code:'codex_unavailable',message:error instanceof ApiError?error.message:'Codex 暂不可用'}};}
+    }catch(error){return {available:false,connected:false,inFlight:slots.active,concurrencyLimit:modelConcurrency,account:null,login:loginState,models:[],rateLimits:null,imageGeneration:false,error:{code:error instanceof ApiError?error.code:'codex_unavailable',message:error instanceof ApiError?error.message:'Codex 暂不可用'}};}
   }
   async function changeAuth(operation){
-    if(active||queue.length||authChanging)throw new ApiError('Codex 请求正在执行，请完成或取消后再更改登录',409,'codex_busy');
+    if(slots.active||authChanging)throw new ApiError('Codex 请求正在执行，请完成或取消后再更改登录',409,'codex_busy');
     authChanging=true;try{return await operation();}finally{authChanging=false;}
   }
   async function login(){return changeAuth(async()=>{
     if(loginState?.status==='pending')return loginState;
+    await runtime.reset?.({catalog:true});
     runtime.enable();earlyLogins.clear();startingLogin=true;
     let result;try{result=await runtime.request('account/login/start',{type:'chatgpt'});}finally{startingLogin=false;}
     let url;try{url=new URL(result.authUrl);}catch{throw new ApiError('Codex 未返回有效登录地址',502,'codex_login_error');}
@@ -90,31 +93,33 @@ export function createCodexProvider({base,executable,runtime=createCodexRuntime(
     return loginState;
   });}
   async function cancelLogin(){return changeAuth(async()=>{if(loginState?.status==='pending'){await runtime.request('account/login/cancel',{loginId:loginState.id});loginState={...loginState,status:'canceled'};}return {ok:true};});}
-  async function logout(){return changeAuth(async()=>{if(loginState?.status==='pending')await runtime.request('account/login/cancel',{loginId:loginState.id});await runtime.request('account/logout',{});loginState=null;return {ok:true};});}
+  async function logout(){return changeAuth(async()=>{if(loginState?.status==='pending')await runtime.request('account/login/cancel',{loginId:loginState.id});await runtime.request('account/logout',{});await runtime.reset?.({catalog:true});loginState=null;return {ok:true};});}
 
-  async function drain(){
-    if(active||closed)return;
-    const entry=queue.shift();if(!entry)return;
-    active=true;entry.started=true;
-    try{if(entry.signal.aborted)throw abortError(entry.signal);entry.resolve(await entry.operation(entry.signal));}catch(error){entry.reject(entry.signal.aborted?abortError(entry.signal):error);}finally{active=false;entry.cleanup();void drain();}
+  async function initialize(signal){
+    if(!warmup){
+      const controller=new AbortController();
+      const promise=(async()=>{
+        if(!await account(controller.signal))throw new ApiError('请先完成 ChatGPT 官方登录',401,'codex_login_required');
+        const models=await listModels(controller.signal),selected=models.find(model=>model.default)||models[0];
+        if(!selected)throw new ApiError('此账号没有可用的 Codex 模型',404,'codex_model_unavailable');
+        await waitFor(runtime.prepare(selected.id.slice(6),controller.signal),controller.signal);return models;
+      })();
+      promise.catch(()=>{});warmup={controller,promise};
+    }
+    return waitFor(warmup.promise,signal);
   }
-  function enqueue(operation,external){
-    if(closed)return Promise.reject(new ApiError('Codex 接入已关闭',503,'codex_runtime_closed'));
-    if(external?.aborted)return Promise.reject(abortError(external));
-    if(authChanging||loginState?.status==='pending')return Promise.reject(new ApiError('请先完成或取消 ChatGPT 登录',409,'codex_login_pending'));
-    if(active&&queue.length>=maxQueueSize)return Promise.reject(new ApiError('Codex 等待队列已满',429,'codex_queue_full'));
-    return new Promise((resolve,reject)=>{
-      const controller=new AbortController();controllers.add(controller);
-      const timeout=setTimeout(()=>controller.abort(new ApiError('Codex 请求超时，未自动重试',504,'codex_timeout')),timeoutMs);
-      const abort=()=>controller.abort(abortError(external));external?.addEventListener('abort',abort,{once:true});
-      const entry={operation,signal:controller.signal,resolve,reject,started:false,cleanup(){clearTimeout(timeout);external?.removeEventListener('abort',abort);controller.signal.removeEventListener('abort',remove);controllers.delete(controller);}};
-      const remove=()=>{if(entry.started)return;const index=queue.indexOf(entry);if(index>=0)queue.splice(index,1);entry.cleanup();reject(abortError(controller.signal));};
-      controller.signal.addEventListener('abort',remove,{once:true});queue.push(entry);void drain();
-    });
+  async function execute(operation,external){
+    if(closed)throw new ApiError('Codex 接入已关闭',503,'codex_runtime_closed');
+    if(external?.aborted)throw abortError(external);
+    if(authChanging||loginState?.status==='pending')throw new ApiError('请先完成或取消 ChatGPT 登录',409,'codex_login_pending');
+    const release=slots.acquire(),controller=new AbortController();controllers.add(controller);
+    const timer=setTimeout(()=>controller.abort(new ApiError('Codex 请求超时，未自动重试',504,'codex_timeout')),timeoutMs);
+    const abort=()=>controller.abort(abortError(external));external?.addEventListener('abort',abort,{once:true});
+    try{return await operation(controller.signal);}catch(error){throw controller.signal.aborted?abortError(controller.signal):error;}
+    finally{clearTimeout(timer);external?.removeEventListener('abort',abort);controllers.delete(controller);release();if(!slots.active){warmup?.controller.abort();warmup=null;}}
   }
   async function runTurn({model,history=[],text,signal,onDelta,image=false,outputDir}){
-    if(!await account(signal))throw new ApiError('请先在网关的 ChatGPT / Codex 页面完成官方登录',401,'codex_login_required');
-    const models=await listModels(signal),selected=model||models.find(m=>m.default)?.id.slice(6)||models[0]?.id.slice(6);
+    const models=await initialize(signal),selected=model||models.find(m=>m.default)?.id.slice(6)||models[0]?.id.slice(6);
     if(!selected||!models.some(m=>m.id==='codex/'+selected))throw new ApiError('此账号没有该 Codex 模型',404,'codex_model_unavailable');
     await waitFor(runtime.prepare(selected,signal),signal);
     if(signal.aborted)throw abortError(signal);
@@ -129,6 +134,7 @@ export function createCodexProvider({base,executable,runtime=createCodexRuntime(
       const params=message.params||{};
       if(message.method==='runtime/exit')return fail(new ApiError('Codex 运行时已断开',503,'codex_runtime_exit'));
       if(params.threadId!==threadId||finished)return;
+      if(message.method==='turn/started')turnId=params.turn?.id||turnId;
       if(message.method==='item/agentMessage/delta'&&typeof params.delta==='string'){
         reply+=params.delta;if(reply.length>4*1024*1024)return fail(new ApiError('Codex 回复过长',502,'codex_output_limit'));
         try{onDelta?.(params.delta);}catch(error){fail(error);}
@@ -149,14 +155,15 @@ export function createCodexProvider({base,executable,runtime=createCodexRuntime(
     result.catch(()=>{});
     try{
       if(history.length)await runtime.request('thread/inject_items',{threadId,items:history},{signal});
-      const started=await runtime.request('turn/start',{threadId,input:[{type:'text',text}]},{signal});turnId=started?.turn?.id||turnId;
+      if(signal.aborted)throw abortError(signal);
+      const started=await runtime.request('turn/start',{threadId,input:[{type:'text',text}]},{timeout:5000});turnId=started?.turn?.id||turnId;
       await result;if(signal.aborted)throw abortError(signal);
       if(!image&&!reply)throw new ApiError('Codex 未返回文本',502,'codex_empty_response');
       success=true;return {text:reply,usage,pictures:[...pictures.values()],threadId,release:()=>runtime.request('thread/unsubscribe',{threadId},{timeout:5000}).catch(()=>{})};
     }catch(error){
-      if(!finished){if(turnId)await runtime.request('turn/interrupt',{threadId,turnId},{timeout:5000}).catch(()=>{});stop();await runtime.reset?.();}
+      if(!finished&&turnId)await runtime.request('turn/interrupt',{threadId,turnId},{timeout:5000}).catch(()=>{});
       throw signal.aborted?abortError(signal):error;
-    }finally{stop();signal.removeEventListener('abort',abort);if(finished&&(!image||!success))await runtime.request('thread/unsubscribe',{threadId},{timeout:5000}).catch(()=>{});}
+    }finally{stop();signal.removeEventListener('abort',abort);if(!image||!success)await runtime.request('thread/unsubscribe',{threadId},{timeout:5000}).catch(()=>{});}
   }
   async function chat({body,signal,onDelta}={}){
     fields(body,['model','messages','stream','stream_options']);
@@ -166,12 +173,13 @@ export function createCodexProvider({base,executable,runtime=createCodexRuntime(
       fields(message,['role','content']);if(!['system','developer','user','assistant'].includes(message.role)||typeof message.content!=='string'||!message.content.trim())throw bad('首版仅支持 system、developer、user、assistant 的非空文本内容');
       const role=message.role==='system'?'developer':message.role;return {type:'message',role,content:[{type:role==='assistant'?'output_text':'input_text',text:message.content}]};
     });
-    return enqueue(current=>runTurn({model:body.model.slice(6),history:messages.slice(0,-1),text:body.messages.at(-1).content,signal:current,onDelta}),signal);
+    return execute(current=>runTurn({model:body.model.slice(6),history:messages.slice(0,-1),text:body.messages.at(-1).content,signal:current,onDelta}),signal);
   }
   async function image({body,signal}={}){
     fields(body,['model','prompt','n','response_format']);
     if(body.model!==imageModel||typeof body.prompt!=='string'||!body.prompt.trim()||body.prompt.length>64000||(body.n!==undefined&&body.n!==1)||(body.response_format!==undefined&&body.response_format!=='b64_json'))throw bad('生图需要 model=codex/image-generation、非空 prompt、n=1 和 b64_json 格式');
-    return enqueue(async current=>{
+    return execute(async current=>{
+      await initialize(current);
       if((await rpc('modelProvider/capabilities/read',{},current)).imageGeneration!==true)throw new ApiError('当前运行时不支持 Codex 内置生图',503,'codex_image_unavailable');
       const outputDir=join(base,'Gateway-Chat','data','Gateway','codex','output',randomUUID());mkdirSync(outputDir,{recursive:true,mode:0o700});
       const result=await runTurn({text:body.prompt,signal:current,image:true,outputDir});
@@ -201,7 +209,7 @@ export function createCodexProvider({base,executable,runtime=createCodexRuntime(
   }
   async function snapshot(){
     if(!runtime.enabled())return {accounts:[],models:[],error:null};
-    const state=await status(),account=codexPoolAccount(state,active);
+    const state=await status(),account=codexPoolAccount(state,slots.active);
     const available=account?.status==='ready'&&!account.quotaError&&!account.modelsError;
     return {accounts:account?[account]:[],models:account?state.models.map(model=>({...model,availableAccounts:available?1:0})):[],error:state.error?.message||null};
   }

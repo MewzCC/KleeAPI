@@ -1,3 +1,4 @@
+import {createConcurrencyLimiter,modelConcurrency} from './concurrency.mjs';
 import { serveFrontend } from "./web.mjs";
 import { localKey } from './local-key.mjs';
 import { readOnboarding, saveOnboarding } from './onboarding.mjs';
@@ -254,13 +255,10 @@ export async function createGateway({
   bridge,
   apiKey,
   requestTimeoutMs = 300000,
-  maxQueueSize = 128,
   codexProvider,
 } = {}) {
   if (!Number.isFinite(requestTimeoutMs) || requestTimeoutMs <= 0)
     throw new ApiError("Invalid request timeout", 500, "invalid_config");
-  if (!Number.isInteger(maxQueueSize) || maxQueueSize < 1)
-    throw new ApiError("Invalid queue capacity", 500, "invalid_config");
   const config = loadConfig(base),
     port = config.ports.gateway;
   const network = gatewayNetwork(config);
@@ -312,16 +310,12 @@ export async function createGateway({
     origins.add(process.env.KLEE_DEV_ORIGIN);
   const snapshots = new Map(),
     busy = new Map(),
-    turns = new Map(),
-    cooldowns = new Map();
+    turns = new Map();
   let sequence = 0;
   let checking = false;
   const controllers = new Set();
   const codex = createCodexRoutes({base,executable:config.codex.executable,provider:codexProvider,usageLog,controllers,timeoutMs:requestTimeoutMs,maxRequestBytes:config.chatRequestMaxBytes});
-  const queue = [];
-  let draining = false,
-    drainAgain = false,
-    queueTimer = null;
+  const requests = createConcurrencyLimiter();
 
   async function call(platform, path, init = {}) {
     if (init.signal?.aborted) throw abortError(init.signal);
@@ -452,7 +446,7 @@ export async function createGateway({
             nickname: typeof a.nickname === "string" ? a.nickname : "",
             region: a.region,
             enabled: a.enabled === true,
-            inFlight: a.inFlight === 1 ? 1 : 0,
+            inFlight: Number.isInteger(a.inFlight) && a.inFlight > 0 ? a.inFlight : 0,
             status: typeof a.status === "string" ? a.status : "unknown",
             remaining: Number.isFinite(a.remaining) ? a.remaining : null,
             limit: Number.isFinite(a.limit) && a.limit >= 0 ? a.limit : null,
@@ -604,158 +598,32 @@ export async function createGateway({
     return group.targets.flatMap((target, priority) => target.enabled ? (logical.get(target.model)?.candidates ?? []).map(c => ({ ...c, priority })) : []);
   }
 
-  /** 移除等待者并撤销取消监听，避免已结束请求占据队列或被再次唤醒。 */
-  function removeWaiter(waiter) {
-    const index = queue.indexOf(waiter);
-    if (index !== -1) queue.splice(index, 1);
-    waiter.signal.removeEventListener("abort", waiter.abort);
-    if (!queue.length && queueTimer) {
-      clearTimeout(queueTimer);
-      queueTimer = null;
+  /** 元数据查询可以合并；模型请求不入队，槽位在选择账号时同步保留。 */
+  async function reserve(modelId, tried, signal, lastError, autoGroup, modelTries) {
+    if(signal.aborted)throw abortError(signal);
+    const data=await abortable(catalog(),signal);
+    const model=autoGroup?{candidates:autoCandidates(autoGroup,data.logical)}:data.logical.get(modelId);
+    if(!model)throw new ApiError('Model is unknown or ambiguous; use its canonical ID',404,'model_not_found');
+    if(!model.candidates.length)throw new ApiError('No eligible account is available for this model',503,'no_available_account');
+    const remaining=model.candidates.filter(c=>!tried.has(autoGroup?candidateId(c):accountId(c.account)));
+    if(!remaining.length)throw (autoGroup?new ApiError('自动模型组的所有可用候选均调用失败',503,'auto_models_exhausted'):lastError)||new ApiError('No eligible account is available',503,'no_available_account');
+    const now=Date.now();
+    if(!autoGroup){
+      const firstReadyAt=Math.min(...remaining.map(c=>qoderModelCooldowns.get(c.canonicalId)??0));
+      if(firstReadyAt>now){const error=qoderResourceLimitError();error.retryAfterSeconds=Math.ceil((firstReadyAt-now)/1000);throw error;}
     }
-  }
-
-  /**
-   * 按入队顺序分配当前空闲账号；独立模型不被无可用槽位的队首阻塞。
-   * 槽位在唤醒请求前同步占用，重新读取快照后才判断模型、额度和账号资格。
-   */
-  async function drainQueue() {
-    if (draining) {
-      drainAgain = true;
-      return;
-    }
-    draining = true;
-    try {
-      do {
-        drainAgain = false;
-        if (!queue.length) break;
-        let data;
-        try {
-          data = await catalog();
-        } catch (error) {
-          for (const waiter of [...queue]) {
-            removeWaiter(waiter);
-            waiter.reject(error);
-          }
-          break;
-        }
-        for (const waiter of [...queue]) {
-          if (waiter.signal.aborted) {
-            removeWaiter(waiter);
-            waiter.reject(abortError(waiter.signal));
-            continue;
-          }
-          const model = waiter.autoGroup ? { candidates: autoCandidates(waiter.autoGroup, data.logical) } : data.logical.get(waiter.model);
-          let error;
-          if (!model)
-            error = new ApiError(
-              "Model is unknown or ambiguous; use its canonical ID",
-              404,
-              "model_not_found",
-            );
-          else if (!model.candidates.length)
-            error = new ApiError(
-              "No eligible account is available for this model",
-              503,
-              "no_available_account",
-            );
-          const remaining =
-            model?.candidates.filter(
-              (c) => !waiter.tried.has(waiter.autoGroup ? candidateId(c) : accountId(c.account)),
-            ) || [];
-          const now = Date.now();
-          if (!error && !remaining.length)
-            error =
-              (waiter.autoGroup ? new ApiError('自动模型组的所有可用候选均调用失败', 503, 'auto_models_exhausted') : waiter.lastError) ||
-              new ApiError(
-                "No eligible account is available",
-                503,
-                "no_available_account",
-              );
-          if (!error && !waiter.autoGroup) {
-            const firstReadyAt = Math.min(...remaining.map(c => qoderModelCooldowns.get(c.canonicalId) ?? 0));
-            if (firstReadyAt > now) {
-              error = qoderResourceLimitError();
-              error.retryAfterSeconds = Math.ceil((firstReadyAt - now) / 1000);
-            }
-          }
-          if (error) {
-            removeWaiter(waiter);
-            waiter.reject(error);
-            continue;
-          }
-          const candidate = remaining
-            .filter(
-              (c) =>
-                !c.account.inFlight &&
-                !busy.get(accountId(c.account)) &&
-                (cooldowns.get(accountId(c.account)) || 0) <= now &&
-                (qoderModelCooldowns.get(c.canonicalId) ?? 0) <= now &&
-                (!waiter.autoGroup || (autoHealth.get(candidateId(c))?.cooldownUntil ?? 0) <= now),
-            )
-            .sort(
-              (a, b) => (waiter.autoGroup ?
-                (waiter.modelTries.get(a.canonicalId) || 0) - (waiter.modelTries.get(b.canonicalId) || 0) || a.priority - b.priority : 0) ||
-                (turns.get(accountId(a.account)) || 0) -
-                (turns.get(accountId(b.account)) || 0),
-            )[0];
-          if (!candidate) continue;
-          const id = accountId(candidate.account);
-          cooldowns.delete(id);
-          busy.set(id, 1);
-          turns.set(id, ++sequence);
-          removeWaiter(waiter);
-          if (waiter.autoGroup) {
-            const pendingModels = new Set(remaining.filter(c => !waiter.modelTries.has(c.canonicalId) &&
-              (qoderModelCooldowns.get(c.canonicalId) ?? 0) <= now).map(c => c.canonicalId));
-            pendingModels.add(candidate.canonicalId);
-            waiter.resolve({ ...candidate, remainingModelCount: pendingModels.size });
-          } else waiter.resolve(candidate);
-        }
-      } while (drainAgain);
-    } finally {
-      draining = false;
-      if (queue.length && !queueTimer)
-        queueTimer = setTimeout(() => {
-          queueTimer = null;
-          // 其他调用方也可能占用平台账号；只重读本机快照，不强制刷新平台额度或模型。
-          for (const entry of snapshots.values())
-            if (
-              entry.accounts.some((a) => a.inFlight && !busy.get(accountId(a)))
-            )
-              entry.at = 0;
-          void drainQueue();
-        }, 1000);
-    }
-  }
-
-  /** 等待计入原请求超时；取消后立即出队，队列达到容量上限时明确拒绝新增等待。 */
-  function reserve(model, tried, signal, lastError, autoGroup, modelTries) {
-    if (signal.aborted) return Promise.reject(abortError(signal));
-    if (queue.length >= maxQueueSize)
-      return Promise.reject(
-        new ApiError("Gateway request queue is full", 429, "queue_full"),
-      );
-    return new Promise((resolve, reject) => {
-      const waiter = {
-        model,
-        tried,
-        signal,
-        lastError,
-        autoGroup,
-        modelTries,
-        resolve,
-        reject,
-        abort: null,
-      };
-      waiter.abort = () => {
-        removeWaiter(waiter);
-        reject(abortError(signal));
-      };
-      signal.addEventListener("abort", waiter.abort, { once: true });
-      queue.push(waiter);
-      void drainQueue();
-    });
+    const candidate=remaining.filter(c=>Math.max(c.account.inFlight,busy.get(accountId(c.account))||0)<modelConcurrency &&
+      (qoderModelCooldowns.get(c.canonicalId)??0)<=now &&
+      (!autoGroup||(autoHealth.get(candidateId(c))?.cooldownUntil??0)<=now))
+      .sort((a,b)=>(autoGroup?(modelTries.get(a.canonicalId)||0)-(modelTries.get(b.canonicalId)||0)||a.priority-b.priority:0)||
+        (turns.get(accountId(a.account))||0)-(turns.get(accountId(b.account))||0))[0];
+    if(!candidate)throw new ApiError('账号并发名额已满或暂时不可用，请稍后重试',429,'account_busy');
+    const id=accountId(candidate.account);
+    busy.set(id,(busy.get(id)||0)+1);turns.set(id,++sequence);
+    if(!autoGroup)return candidate;
+    const pendingModels=new Set(remaining.filter(c=>!modelTries.has(c.canonicalId)&&(qoderModelCooldowns.get(c.canonicalId)??0)<=now).map(c=>c.canonicalId));
+    pendingModels.add(candidate.canonicalId);
+    return {...candidate,remainingModelCount:pendingModels.size};
   }
 
   /** 槽位持续占用到响应结束；只有平台明确确认未生成的拒绝才允许换号。 */
@@ -865,17 +733,6 @@ export async function createGateway({
             const status = response.status >= 400 && response.status <= 599 ? response.status : 502;
             lastError = new ApiError('Platform rejected the completion (HTTP ' + response.status + ')', status, code);
             if (autoGroup) throw lastError;
-            // 平台明确因账号竞争拒绝且尚未生成时重新排队；短暂冷却避免快照竞争导致紧密重试。
-            if (
-              response.status === 429 &&
-              code === "account_busy" &&
-              data?.error?.retryable === true
-            ) {
-              cooldowns.set(id, Date.now() + 1000);
-              tried.delete(id);
-              attempt--;
-              continue;
-            }
             if (data?.error?.retryable === true && !controller.signal.aborted)
               continue;
             throw lastError;
@@ -917,10 +774,10 @@ export async function createGateway({
           if (attemptTimer) clearTimeout(attemptTimer);
           attemptController?.abort();
           if (attemptRecord) Object.assign(attemptRecord, { durationMs: Math.round(performance.now() - attemptStarted), ...usageFields(usage) });
-          busy.delete(id);
+          const count=(busy.get(id)||1)-1;
+          if(count)busy.set(id,count);else busy.delete(id);
           const entry = snapshots.get(candidate.account.platform);
           if (entry) entry.at = 0;
-          void drainQueue();
         }
       }
       throw (
@@ -953,6 +810,7 @@ export async function createGateway({
   const server = createServer(async (req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
+    let releaseRequest;
     try {
       const url = new URL(req.url, "http://127.0.0.1:" + port),
         path = url.pathname;
@@ -1022,13 +880,13 @@ export async function createGateway({
       });
       if (!authorized(token(req)))
         throw new ApiError("Invalid API key", 401, "invalid_api_key");
+      if(req.method==='POST'&&['/v1/chat/completions','/v1/images/generations','/codex/v1/chat/completions','/codex/v1/images/generations'].includes(path))releaseRequest=requests.acquire();
       if (await codex.handle(req,res,path)) return;
       if (path === '/api/gateway/auto-models' && req.method === 'GET') return json(res, 200, await autoModelSnapshot());
       if (path === '/api/gateway/auto-models' && req.method === 'POST') {
         const body = await readBody(req, 65536);
         if (Object.hasOwn(config.gateway.aliases, body?.id ?? '')) throw new ApiError('此模型 ID 已被旧模型别名使用', 409, 'auto_model_exists');
         autoModels.create(body);
-        void drainQueue();
         return json(res, 201, await autoModelSnapshot());
       }
       const autoModelPath = path.match(/^\/api\/gateway\/auto-models\/([^/]+)$/);
@@ -1037,7 +895,6 @@ export async function createGateway({
         try { id = decodeURIComponent(autoModelPath[1]); } catch { throw new ApiError('自动模型 ID 无效', 400, 'invalid_auto_model'); }
         if (req.method === 'PATCH') autoModels.update(id, await readBody(req, 65536));
         else autoModels.remove(id);
-        void drainQueue();
         return json(res, 200, await autoModelSnapshot());
       }
       if (req.method === 'POST' && path === '/api/onboarding')
@@ -1148,7 +1005,7 @@ export async function createGateway({
             }) +
             "\n\n",
         );
-    }
+    } finally { releaseRequest?.(); }
   });
   server.requestTimeout = 120000;
   server.headersTimeout = 15000;

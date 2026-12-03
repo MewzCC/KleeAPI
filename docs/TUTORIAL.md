@@ -403,3 +403,5 @@ $env:KLEE_CODEX_PROTOCOL_TEST = '1'
 node --test tests/codex-protocol.test.mjs
 Remove-Item Env:KLEE_CODEX_PROTOCOL_TEST
 ```
+
+网关对话与生图最多同时执行 3 个请求，含 ChatGPT 专属 `/codex/v1` 接口。可以在多个客户端或对话中同时使用；第 4 个请求返回 HTTP 429 `concurrency_limit`，请等一个请求完成后重试。取消一个请求不会停止其他并行请求；上游账号仍可能独立限流。

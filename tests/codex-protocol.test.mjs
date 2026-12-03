@@ -3,7 +3,7 @@ import {mkdtemp,rm,mkdir,writeFile} from 'node:fs/promises';import {join} from '
 import {createCodexRuntime} from '../klee-api/Klee-codex-web/runtime.mjs';import {createCodexProvider} from '../klee-api/Klee-codex-web/provider.mjs';
 import {codexUpstream,offlineModel} from './fixtures/codex-upstream.mjs';import {png} from './fixtures/codex-provider.mjs';
 
-test('official Codex runtime: text/image tools, image bytes, local path rejection and unavailable command handler',{skip:process.env.KLEE_CODEX_PROTOCOL_TEST!=='1',timeout:30000},async t=>{
+test('official Codex runtime: text/image tools, image bytes, local path rejection and unavailable command handler',{skip:process.env.KLEE_CODEX_PROTOCOL_TEST!=='1',timeout:60000},async t=>{
  const base=await mkdtemp(join(tmpdir(),'klee-codex-protocol-'));const upstream=await codexUpstream(base);
  const runtime=createCodexRuntime({base,rpcFactory:upstream.rpcFactory});const provider=createCodexProvider({base,runtime,timeoutMs:15000});
  t.after(async()=>{await provider.close();await upstream.close();await rm(base,{recursive:true,force:true});});
@@ -28,5 +28,17 @@ test('official Codex runtime: text/image tools, image bytes, local path rejectio
  upstream.state.mode='command';
  assert.equal((await provider.chat({body})).text,'Hello');
  assert.ok(upstream.state.outputs.some(output=>String(output).includes('unsupported call: exec_command')));
+ upstream.state.mode='parallel';upstream.state.holdResponses=true;
+ const cancel=new AbortController();
+ const first=provider.chat({body,signal:cancel.signal});const canceled=assert.rejects(first,error=>error.code==='request_canceled');
+ const peers=Promise.all([provider.chat({body}),provider.image({body:{model:'codex/image-generation',prompt:'A red dot'}})]);peers.catch(()=>{});
+ const deadline=Date.now()+10000;
+ while(upstream.state.pending.length<3){if(Date.now()>deadline)throw Error('Native runtime serialized parallel turns');await new Promise(resolve=>setTimeout(resolve,10));}
+ assert.equal((await provider.status()).inFlight,3);
+ await assert.rejects(provider.chat({body}),error=>error.status===429&&error.code==='codex_concurrency_limit');
+ cancel.abort();await canceled;
+ upstream.state.holdResponses=false;for(const release of upstream.state.pending.splice(0))release();
+ const [text,image]=await peers;assert.equal(text.text,'Hello');assert.equal(image.data[0].b64_json,png);
+ assert.equal((await provider.status()).inFlight,0);
  assert.deepEqual(upstream.state.externalConnections,[]);
 });

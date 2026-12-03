@@ -79,7 +79,7 @@ for (const stream of [false, true]) test(`pool ${stream ? 'streaming' : 'JSON'} 
   const res = { headersSent: false, destroyed: false, writeHead() { this.headersSent = true; }, write(value) { output += value; return true; }, end(value = '') { output += value; } };
   const completion = relayCompletion(result.response, res, { stream, model: 'demo', finalizeUsage: result.finalizeUsage });
   await arrived;
-  await assert.rejects(pool.chat('test', { model: 'demo' }), error => error.code === 'account_busy');
+  assert.equal((await pool.snapshot()).accounts[0].inFlight, 1);
   releaseRead();
   await completion;
   result.release();

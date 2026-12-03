@@ -72,7 +72,7 @@ defineExpose({state,error,reading,refresh})
       <div class="codex-account" aria-live="polite">
         <el-tag :type="state?.connected ? 'success' : 'info'">{{ state?.connected ? '已连接 ChatGPT' : '尚未登录' }}</el-tag>
         <p v-if="state?.account"><strong>{{ state.account.email || 'ChatGPT 账号' }}</strong><span class="muted"> · {{ state.account.plan }}</span></p>
-        <p class="muted">登录保存在 KleeAPI 的专用本地目录，与桌面 Codex 分开管理。号池会显示此账号的套餐、5 小时和周额度；模型调用按 Codex 限额处理。</p>
+        <p class="muted">登录保存在 KleeAPI 的专用本地目录，与桌面 Codex 分开管理。号池会显示此账号的套餐、5 小时和周额度；模型调用按 Codex 限额处理。对话和生图共享最多 3 个并发名额，超出立即提示繁忙。</p>
       </div>
       <div class="actions">
         <el-button type="primary" :disabled="!session.keys.gateway || pending || !!busy || imageBusy" :loading="busy === 'login'" @click="action('login')">{{ state?.connected ? '更换 ChatGPT 账号' : 'ChatGPT 网页登录' }}</el-button>

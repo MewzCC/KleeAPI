@@ -29,6 +29,6 @@ export function codexPoolAccount(state,inFlight=0){
     ordinaryUsageAllowed:state.ordinaryUsageAllowed??null,spendControlReached:state.rateLimits?.spendControlReached??null,rateLimitReachedType:state.rateLimits?.rateLimitReachedType??null,
     quotaError:restriction||state.quotaError||(!windows.length?'尚未取得可确认的额度窗口':null),
     modelsError:state.modelsError||null,models:(state.models||[]).map(model=>({id:model.id,name:model.name})),
-    inFlight:inFlight?1:0,source:'codex',quotaAt:Date.now(),
+    inFlight:Number.isInteger(inFlight)&&inFlight>0?inFlight:0,source:'codex',quotaAt:Date.now(),
   };
 }

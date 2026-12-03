@@ -336,7 +336,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
           const old=store.get(uid),binding=await adapter.syncDevice(old);
           if(typeof binding?.deviceId!=='string'||!binding.deviceId||![1,2].includes(binding.reqSource))throw new ApiError('官方设备信息无效',502);
           const changes=Object.fromEntries(deviceFields.filter(key=>binding[key]!==undefined).map(key=>[key,binding[key]]));
-          await store.saveRefreshed(old,{...changes,uid,...(platform==='trae'?{desktopBound:true}:{})});pool.invalidate(uid,false);
+          await store.saveRefreshed(old,{...changes,uid,...(platform==='trae'?{desktopBound:true}:{})});pool.invalidate(uid);
           if(platform==='trae'){
             const context=deviceContext(binding);
             if(!context)throw new ApiError('本机设备信息无效',502);

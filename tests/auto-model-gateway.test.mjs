@@ -186,7 +186,8 @@ test('per-attempt timeout falls back when enabled and does not retry when disabl
   assert.equal((await request('/v1/chat/completions', message)).status, 200);
   assert.deepEqual(dispatched, ['a', 'b']);
   await request('/api/gateway/auto-models/auto%2Ftest', { retryOnTimeout: false }, 'PATCH');
-  // Use the untouched third candidate to avoid the first attempt's cooldown.
+  // Changing retry settings does not wait through an existing cooldown.
+  await new Promise(resolve=>setTimeout(resolve,1050));
   await request('/api/gateway/auto-models/auto%2Ftest', { targets: [{ model: 'trae/cn/a', enabled: true }] }, 'PATCH');
   const before = dispatched.length;
   const response = await request('/v1/chat/completions', message);
@@ -208,13 +209,13 @@ test('bad request is not retried and exhausted groups report bounded attempts wi
   assert.ok(!result.text.includes('SECRET-UPSTREAM'));
 });
 
-test('total timeout while all accounts are busy leaves the queue without dispatching', async t => {
-  const poolAccounts = [{ uid: 'busy-account', region: 'cn', enabled: true, status: 'ready', remaining: 100, inFlight: 1, models: ['a', 'b', 'c'].map(id => ({ id })) }];
+test('full accounts reject immediately without dispatching', async t => {
+  const poolAccounts = [{ uid: 'busy-account', region: 'cn', enabled: true, status: 'ready', remaining: 100, inFlight: 3, models: ['a', 'b', 'c'].map(id => ({ id })) }];
   const { request, dispatched } = await setup(t, () => new Promise(() => {}), { requestTimeoutMs: 100, poolAccounts });
   await request('/api/gateway/auto-models', group());
-  assert.equal((await request('/v1/chat/completions', message)).status, 504);
+  assert.equal((await request('/v1/chat/completions', message)).status, 429);
   assert.deepEqual(dispatched, []);
-  assert.equal((await request('/api/gateway/usage')).data.records[0].errorCode, 'upstream_timeout');
+  assert.equal((await request('/api/gateway/usage')).data.records[0].errorCode, 'account_busy');
   assert.equal((await request('/api/gateway/usage')).data.records[0].routeAttempts.length, 0);
 });
 
@@ -245,18 +246,18 @@ test('editing a group changes new requests without changing an in-flight configu
   assert.deepEqual(dispatched, ['a', 'b', 'c']);
 });
 
-test('concurrent automatic requests never use the same account at once', async t => {
+test('concurrent automatic requests can share one account', async t => {
   let active = 0, maximum = 0;
   const { request } = await setup(t, async () => {
     maximum = Math.max(maximum, ++active);
     await new Promise(resolve => setTimeout(resolve, 15));
     active--;
-    return completion('serialized');
+    return completion('parallel');
   });
   await request('/api/gateway/auto-models', group());
   const responses = await Promise.all([request('/v1/chat/completions', message), request('/v1/chat/completions', message)]);
   assert.ok(responses.every(response => response.status === 200));
-  assert.equal(maximum, 1);
+  assert.equal(maximum, 2);
 });
 
 test('client disconnect aborts the active attempt without dispatching fallback', async t => {
