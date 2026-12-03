@@ -18,7 +18,7 @@ test('LAN admits private IPv4 clients only on model API routes and actual interf
  const network=gatewayNetwork({ports:{gateway:18887},gateway:{lanAccess:true}},{interfaces});
  assert.equal(network.host,'0.0.0.0');assert.deepEqual(network.baseURLs,['http://192.168.31.187:18887/v1']);
  for(const path of ['/v1/models','/v1/chat/completions','/v1/images/generations','/codex/v1/models','/codex/v1/chat/completions','/codex/v1/images/generations'])assert.doesNotThrow(()=>network.check(request(path),path));
- for(const path of ['/admin','/admin/codex','/api/key/local','/api/config','/api/codex/login','/api/gateway/usage','/api/key','/codex/api/key/local'])assert.throws(()=>network.check(request(path),path),e=>e.code==='local_console_required');
+ for(const path of ['/admin','/admin/codex','/api/key/local','/api/config','/api/codex/login','/api/codex/accounts/legacy','/api/gateway/usage','/api/key','/codex/api/key/local'])assert.throws(()=>network.check(request(path),path),e=>e.code==='local_console_required');
  for(const host of ['evil.example:18887','192.168.31.200:18887','8.8.8.8:18887'])assert.throws(()=>network.check(request('/v1/models',{host}),'/v1/models'),e=>e.code==='invalid_host');
  for(const peer of ['8.8.8.8','198.18.0.2','::1'])assert.throws(()=>network.check(request('/v1/models',{peer}),'/v1/models'));
  assert.doesNotThrow(()=>network.check(request('/v1/models',{peer:'::ffff:192.168.31.20'}),'/v1/models'));
@@ -56,6 +56,7 @@ test('LAN mode preserves API authentication, streaming, images and local managem
  if(lan){
   assert.equal((await send('/api/key/local',{})).status,403);
   assert.equal((await send('/api/codex/login',{})).status,403);
+  assert.equal((await send('/api/codex/accounts/legacy',{enabled:false},'klee-lan-test-key',address,undefined,'PATCH')).status,403);
   assert.equal((await send('/v1/models',null,'klee-lan-test-key',address,'https://evil.example')).status,403);
   const browser=await send('/v1/models',null,'klee-lan-test-key',address,'http://192.168.31.20:3000');assert.equal(browser.status,200);assert.equal(browser.headers.get('access-control-allow-origin'),'http://192.168.31.20:3000');
   const preflight=await send('/v1/chat/completions',null,'',''+address,'http://192.168.31.20:3000','OPTIONS');assert.equal(preflight.status,204);assert.match(preflight.headers.get('access-control-allow-headers'),/Authorization/);

@@ -1,5 +1,5 @@
-import {randomUUID} from 'node:crypto';
-import {mkdirSync,writeFileSync,realpathSync,statSync} from 'node:fs';
+import {createHash,randomUUID} from 'node:crypto';
+import {mkdirSync,readFileSync,writeFileSync,realpathSync,statSync} from 'node:fs';
 import {join,relative,isAbsolute} from 'node:path';
 import {createCodexRuntime} from './runtime.mjs';
 import {canceled} from './rpc.mjs';
@@ -34,7 +34,7 @@ function checkedImage(value){
 }
 function within(root,file){const target=realpathSync(file),parent=realpathSync(root),path=relative(parent,target);if(!path||path.startsWith('..')||isAbsolute(path)||!statSync(target).isFile()||statSync(target).size>maxImageBytes)throw Error();return target;}
 
-export function createCodexProvider({base,executable,runtime=createCodexRuntime({base,executable}),timeoutMs=300000}={}) {
+export function createCodexProvider({base,executable,home,runtime=createCodexRuntime({base,executable,home}),timeoutMs=300000}={}) {
   let loginState=null,authChanging=false,closed=false,startingLogin=false,warmup=null;
   const slots=createConcurrencyLimiter({code:'codex_concurrency_limit',message:'GPT 对话与生图最多同时执行 3 个请求，请稍后重试'});
   const earlyLogins=new Map();
@@ -214,6 +214,10 @@ export function createCodexProvider({base,executable,runtime=createCodexRuntime(
     return {accounts:account?[account]:[],models:account?state.models.map(model=>({...model,availableAccounts:available?1:0})):[],error:state.error?.message||null};
   }
   return {status,login,cancelLogin,logout,chat,image,snapshot,
+    identity(){
+      try{const file=join(runtime.home,'auth.json');if(statSync(file).size>1024*1024)return null;const auth=JSON.parse(readFileSync(file,'utf8')),id=auth.tokens?.account_id;if(typeof id==='string'&&id)return createHash('sha256').update(id).digest('hex');}catch{}
+      return null;
+    },
     async models(){return (await snapshot()).models;},
     async close(){closed=true;unsubscribe();for(const controller of controllers)controller.abort(canceled());await runtime.close();},
   };

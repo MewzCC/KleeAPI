@@ -25,9 +25,11 @@ for(const method of ['exit','malformed','large'])test(`Codex RPC rejects pending
   await assert.rejects(rpc.request(method,{}),error=>['codex_runtime_exit','codex_protocol_error'].includes(error.code));
 });
 test('Codex RPC rejects server requests and supports cancellation',async t=>{
-  const rpc=client(t),events=[];rpc.subscribe(message=>events.push(message));
-  const abort=new AbortController();const task=rpc.request('server-request',{}, {signal:abort.signal});
-  await new Promise(resolve=>setTimeout(resolve,100));abort.abort();
-  await assert.rejects(task,error=>error.code==='request_canceled');
+  const rpc=client(t),events=[];let acknowledge;
+  const rejected=new Promise(resolve=>{acknowledge=resolve});
+  rpc.subscribe(message=>{events.push(message);if(message.method==='rejected')acknowledge();});
+  const abort=new AbortController();const task=rpc.request('server-request',{}, {signal:abort.signal});task.catch(()=>{});
+  let timer;try{await Promise.race([rejected,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Missing rejection acknowledgement')),2000);})]);}finally{clearTimeout(timer);}
+  abort.abort();await assert.rejects(task,error=>error.code==='request_canceled');
   assert.equal(events.find(event=>event.method==='rejected')?.params.code,-32601);
 });

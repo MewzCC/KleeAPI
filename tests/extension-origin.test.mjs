@@ -11,7 +11,7 @@ test('extension model origins work in both local and LAN modes, with strict sche
   const network=gatewayNetwork({ports:{gateway:18887},gateway:{lanAccess}},{interfaces:{}});
   for(const origin of extensions){
    for(const path of ['/v1/models','/v1/chat/completions','/v1/images/generations','/codex/v1/models','/codex/v1/chat/completions','/codex/v1/images/generations'])assert.equal(network.allowsOrigin(origin,path),true);
-   for(const path of ['/api/key/local','/api/key','/api/accounts','/api/codex/login','/admin','/admin/codex','/codex/api/key/local'])assert.equal(network.allowsOrigin(origin,path),false);
+   for(const path of ['/api/key/local','/api/key','/api/accounts','/api/codex/login','/api/codex/accounts/legacy','/admin','/admin/codex','/codex/api/key/local'])assert.equal(network.allowsOrigin(origin,path),false);
   }
  }
  for(const origin of ['null','chrome-extension://invalid','chrome-extension://abcdefghijklmnopabcdefghijklmnop/','chrome-extension://user@abcdefghijklmnopabcdefghijklmnop','chrome-extension://abcdefghijklmnopabcdefghijklmnop.evil.example','moz-extension://not-a-uuid','https://abcdefghijklmnopabcdefghijklmnop','https://evil.example'])assert.equal(allowsExtensionOrigin(origin,'/v1/models'),false);

@@ -4,15 +4,20 @@ import {request,post} from '../api/client'
 import {codexBaseURL,date,safe,session} from '../modules/session'
 import {copy} from '../modules/workspace'
 import CodexImageTest from './CodexImageTest.vue'
+import CodexQuotaSummary from './CodexQuotaSummary.vue'
+import ConsoleIcon from './ConsoleIcon.vue'
+import {codexPlanName} from '../modules/codex-quota'
 import type {CodexState as State} from '../modules/codex'
 
-interface Login {id:string;url:string;status:string;expiresAt:number;message?:string}
+interface Login {uid?:string;id:string;url:string;status:string;expiresAt:number;message?:string}
 const props=withDefaults(defineProps<{section?:'all'|'accounts'|'quota'|'image'|'none'}>(),{section:'all'})
 const state=ref<State>(),error=ref(''),busy=ref(''),reading=ref(false)
-const imageBusy=ref(false)
 let timer:ReturnType<typeof setTimeout>|undefined,disposed=false,active=true
 const pending=computed(()=>state.value?.login?.status==='pending')
-const windows=computed(()=>(['primary','secondary'] as const).flatMap(key=>{const value=state.value?.rateLimits?.[key];return value?[{key,...value}]:[]}))
+const preparingLogin=computed(()=>busy.value==='login'||busy.value.startsWith('login:'))
+const loginAccount=computed(()=>accounts.value.find(account=>account.uid===(preparingLogin.value?busy.value.slice(6):state.value?.login?.uid))?.account?.email)
+const accounts=computed(()=>state.value?.accounts||[])
+const connected=computed(()=>accounts.value.filter(row=>row.connected&&!row.duplicateOf))
 const url=computed(codexBaseURL)
 const example=computed(()=>[
   '$body = @{',
@@ -26,31 +31,31 @@ const example=computed(()=>[
   "  -ContentType 'application/json' -Body $body",
   "[IO.File]::WriteAllBytes((Join-Path (Get-Location) 'image.png'), [Convert]::FromBase64String($result.data[0].b64_json))",
 ].join('\n'))
-function percent(value?:number){return typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=100?value:null}
 async function refresh(){
   clearTimeout(timer)
   if(reading.value||!session.keys.gateway)return
   const key=session.keys.gateway
   reading.value=true
   try{const result=await request<State>('gateway','/api/codex/status');if(!disposed&&key===session.keys.gateway){state.value=result;error.value=''}}catch(e){if(!disposed&&key===session.keys.gateway)error.value=safe(e)}
-  finally{reading.value=false;if(!disposed&&active){if(key!==session.keys.gateway)void refresh();else if(pending.value)timer=setTimeout(()=>void refresh(),2500)}}
+  finally{reading.value=false;if(!disposed&&active){if(key!==session.keys.gateway)void refresh();else if(pending.value||(state.value?.inFlight||0)>0)timer=setTimeout(()=>void refresh(),2500)}}
 }
-async function action(kind:'login'|'cancel'|'logout'){
-  if(busy.value||imageBusy.value)return
+async function action(kind:'login'|'cancel'|'logout'|'enable',uid?:string,enabled?:boolean){
+  if(busy.value)return
   let popup:Window|null=null
   // 在点击事件内预留窗口，避免等待授权接口后被浏览器拦截。
   if(kind==='login')try{popup=window.open('about:blank','_blank');if(popup)popup.opener=null}catch{ /* 保留页面内的官方链接作为后备。 */ }
-  busy.value=kind;error.value=''
+  busy.value=kind+(uid?':'+uid:'');error.value=''
   try{
     if(kind==='login'){
-      const login=await post<Login>('gateway','/api/codex/login',{})
+      const login=await post<Login>('gateway','/api/codex/login',uid?{uid}:{})
       if(disposed){popup?.close();return}
       const official=new URL(login.url)
       if(official.protocol!=='https:'||!['auth.openai.com','chatgpt.com'].includes(official.hostname)||official.username||official.password)throw new Error('官方网页登录地址无效。')
       if(state.value)state.value={...state.value,login}
       if(popup)popup.location.href=official.href
     }else if(kind==='cancel')await request('gateway','/api/codex/login',{method:'DELETE'})
-    else await post('gateway','/api/codex/logout',{})
+    else if(kind==='enable')await request('gateway','/api/codex/accounts/'+encodeURIComponent(uid!),{method:'PATCH',body:JSON.stringify({enabled})})
+    else await post('gateway','/api/codex/logout',{uid})
     await refresh()
   }catch(e){popup?.close();if(!disposed)error.value=safe(e)}finally{busy.value=''}
 }
@@ -69,36 +74,42 @@ defineExpose({state,error,reading,refresh})
       <el-alert v-if="!session.keys.gateway" title="先在连接设置中保存网关 API Key，再登录 ChatGPT。" type="info" :closable="false" />
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <el-alert v-if="state?.error && safe(state.error.message) !== error" :title="safe(state.error.message)" type="warning" :closable="false" />
-      <div class="codex-account" aria-live="polite">
-        <el-tag :type="state?.connected ? 'success' : 'info'">{{ state?.connected ? '已连接 ChatGPT' : '尚未登录' }}</el-tag>
-        <p v-if="state?.account"><strong>{{ state.account.email || 'ChatGPT 账号' }}</strong><span class="muted"> · {{ state.account.plan }}</span></p>
-        <p class="muted">登录保存在 KleeAPI 的专用本地目录，与桌面 Codex 分开管理。号池会显示此账号的套餐、5 小时和周额度；模型调用按 Codex 限额处理。对话和生图共享最多 3 个并发名额，超出立即提示繁忙。</p>
+      <p class="muted codex-account-intro">每个账号独立保存授权、套餐和额度。对话与生图共享 3 个并发名额。</p>
+      <div class="codex-account-toolbar"><el-button type="primary" :disabled="!session.keys.gateway || pending || !!busy" :loading="busy==='login'" @click="action('login')"><ConsoleIcon v-if="busy!=='login'" name="add" :size="16" />添加 ChatGPT 账号</el-button><span class="muted">已连接 {{ connected.length }} 个账号</span></div>
+      <section v-if="preparingLogin || pending" class="codex-auth-status" role="status" aria-live="polite" aria-label="ChatGPT 网页授权状态">
+        <div class="codex-auth-heading"><div class="codex-auth-title"><ConsoleIcon name="key" :size="20" /><h3>{{ pending ? '等待完成网页授权' : '正在准备网页登录' }}</h3></div><el-tag :type="pending ? 'warning' : 'info'" effect="plain">{{ pending ? '等待授权' : '准备中' }}</el-tag></div>
+        <p v-if="loginAccount" class="muted">正在重新授权 {{ loginAccount }}</p>
+        <template v-if="pending && state?.login">
+          <p>请在已打开的 ChatGPT 官方网页完成登录，此处会自动更新授权结果。</p>
+          <div class="codex-auth-actions"><el-button tag="a" type="primary" :href="state.login.url" target="_blank" rel="noopener noreferrer">打开官方登录页<ConsoleIcon name="arrow" :size="16" /></el-button><el-button @click="copy(state!.login!.url)">复制登录链接</el-button><el-button class="codex-auth-cancel" :loading="busy==='cancel'" :disabled="!!busy && busy!=='cancel'" @click="action('cancel')">取消登录</el-button></div>
+          <p class="muted codex-auth-note">有效期至 {{ date(state.login.expiresAt) }}。新窗口未打开时，可使用上方入口继续授权。</p>
+        </template>
+        <p v-else class="muted">正在获取官方授权链接，准备完成后会打开登录窗口。</p>
+      </section>
+      <el-alert v-else-if="state?.login?.status==='failed'" :title="state.login.message || '登录未完成，请重试。'" type="error" :closable="false" />
+      <div v-if="accounts.length" class="codex-accounts">
+        <article v-for="account in accounts" :key="account.uid" class="codex-account-card">
+          <div class="codex-account-heading"><div><h3>{{ account.account?.email || '等待登录的账号' }}</h3><p class="muted">处理中 {{ account.inFlight || 0 }} 个请求</p></div><div class="codex-account-badges"><el-tag effect="plain" aria-label="ChatGPT 套餐">{{ codexPlanName(account.account?.plan) }}</el-tag><el-tag :type="account.connected && account.enabled && !account.duplicateOf ? 'success' : 'info'">{{ account.duplicateOf ? '重复账号' : !account.enabled ? '已暂停调度' : account.connected ? '已连接' : '尚未连接' }}</el-tag></div></div>
+          <CodexQuotaSummary v-if="account.connected" :show-plan="false" :windows="account.quotaWindows || undefined" />
+          <el-alert v-if="account.error || account.quotaError || account.modelsError || account.duplicateOf" :title="account.duplicateOf ? '此身份已在号池中，重复登录不会增加额度。' : safe(account.error?.message || account.quotaError || account.modelsError)" type="warning" :closable="false" />
+          <div class="codex-account-actions">
+            <el-button :disabled="pending || !!busy || !!account.inFlight" :loading="busy==='login:'+account.uid" @click="action('login',account.uid)">{{ account.connected ? '重新登录此账号' : '网页登录' }}</el-button>
+            <el-button :disabled="!!busy || !!account.duplicateOf" @click="action('enable',account.uid,!account.enabled)">{{ account.enabled ? '暂停调度' : '启用调度' }}</el-button>
+            <el-popconfirm title="退出此账号并移出号池？其他账号不受影响。" confirm-button-text="退出" cancel-button-text="取消" @confirm="action('logout',account.uid)"><template #reference><el-button class="codex-account-remove" type="danger" plain :disabled="!!busy || !!account.inFlight">退出并移出号池</el-button></template></el-popconfirm>
+          </div>
+        </article>
       </div>
-      <div class="actions">
-        <el-button type="primary" :disabled="!session.keys.gateway || pending || !!busy || imageBusy" :loading="busy === 'login'" @click="action('login')">{{ state?.connected ? '更换 ChatGPT 账号' : 'ChatGPT 网页登录' }}</el-button>
-        <el-button v-if="state?.connected" :disabled="pending || !!busy || imageBusy" :loading="busy === 'logout'" @click="action('logout')">退出此接入</el-button>
-      </div>
-      <div v-if="pending && state?.login" class="login-status" role="status">
-        <p>请在已打开的官方网页完成登录，此页会自动检查结果。如浏览器拦截了新窗口，可使用下方链接打开。</p>
-        <div class="actions"><a class="text-link" :href="state.login.url" target="_blank" rel="noopener noreferrer">打开官方 ChatGPT 登录页面 ↗</a><el-button @click="copy(state!.login!.url)">复制登录链接</el-button><el-button :loading="busy === 'cancel'" @click="action('cancel')">取消登录</el-button></div>
-        <p class="muted">有效期至 {{ date(state.login.expiresAt) }}。更换账号时可把链接粘贴到对应账号的浏览器中。</p>
-      </div>
-      <el-alert v-else-if="state?.login?.status === 'failed'" :title="state.login.message || '登录未完成，请重试。'" type="error" :closable="false" />
+      <el-empty v-else description="添加 ChatGPT 账号后，各账号将在这里独立显示。" />
+
     </section>
 
-    <CodexImageTest v-if="props.section==='all'||props.section==='image'" scope="codex" :connected="!!state?.connected" :supported="!!state?.imageGeneration" :pending="pending || !!busy" @busy="imageBusy = $event" @generated="refresh" />
+    <CodexImageTest v-if="props.section==='all'||props.section==='image'" scope="codex" :connected="!!state?.connected" :supported="!!state?.imageGeneration" :pending="false" @generated="refresh" />
 
     <section v-if="props.section==='all'||props.section==='quota'" class="panel">
       <div class="section-heading"><div><h2>账号使用额度</h2><p class="muted">官方返回的 Codex 使用窗口。未返回的额度保持未知。</p></div></div>
-      <div v-if="windows.length" class="codex-limits">
-        <article v-for="window in windows" :key="window.key" class="codex-limit">
-          <h3>{{ window.windowDurationMins===300?'5 小时额度':window.windowDurationMins===10080?'周额度':window.key === 'primary' ? '主要窗口' : '长期窗口' }}<span v-if="window.windowDurationMins" class="muted"> · {{ window.windowDurationMins }} 分钟</span></h3>
-          <p>{{ percent(window.usedPercent) === null ? '使用比例未知' : '已使用 ' + percent(window.usedPercent) + '%' }}</p>
-          <el-progress v-if="percent(window.usedPercent) !== null" :percentage="percent(window.usedPercent)!" :show-text="false" />
-          <p class="muted">{{ window.resetsAt ? '重置时间：' + date(window.resetsAt * 1000) : '重置时间未知' }}</p>
-        </article>
-      </div>
-      <el-empty v-else :description="state?.connected ? '暂未返回额度窗口，可稍后刷新。' : '登录后查看账号额度。'" />
+      <p class="muted">额度按账号分别记录和消耗，不相加为一个余额。</p>
+      <div v-if="connected.length" class="codex-accounts"><article v-for="account in connected" :key="account.uid" class="codex-account-card"><h3>{{ account.account?.email || account.uid }}</h3><CodexQuotaSummary :plan="account.account?.plan" :windows="account.quotaWindows || undefined" /><p v-if="account.quotaError" class="error-text">{{ account.quotaError }}</p></article></div>
+      <el-empty v-else description="登录后逐账号查看套餐和额度。" />
       <p class="muted">Codex 内置生图计入 Codex 使用额度。这里的额度不是 ChatGPT 网页端全部功能的通用余额，也不会换算成积分。</p>
     </section>
 
@@ -118,5 +129,32 @@ defineExpose({state,error,reading,refresh})
 </template>
 
 <style scoped>
-.codex-panel{display:grid;gap:20px;min-width:0}.codex-account{margin:20px 0}.codex-account p{overflow-wrap:anywhere;line-height:1.7}.codex-limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:20px}.codex-limit{border:1px solid var(--border);padding:18px;border-radius:12px}.codex-limit h3{font-size:16px}.codex-limit p{line-height:1.6}.codex-models{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}.codex-models :deep(.el-button){margin-left:0;max-width:100%;height:auto;min-height:36px;white-space:normal}.codex-example{padding:16px;overflow:auto;max-width:100%;border:1px solid var(--border);border-radius:12px;line-height:1.7}.codex-panel code{overflow-wrap:anywhere}.codex-panel .actions{flex-wrap:wrap}.codex-panel .el-alert{margin:12px 0}
+.codex-panel{display:grid;gap:20px;min-width:0}
+.codex-account-intro{line-height:1.7;margin:20px 0 14px}
+.codex-account-toolbar,.codex-account-actions,.codex-auth-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.codex-account-toolbar{gap:16px}
+.codex-account-toolbar :deep(.el-button),.codex-account-actions :deep(.el-button),.codex-auth-actions :deep(.el-button){margin-left:0}
+.codex-auth-status{margin-top:20px;padding:20px;border:1px solid var(--accent);border-left-width:3px;border-radius:12px;background:var(--surface)}
+.codex-auth-heading,.codex-account-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.codex-auth-title,.codex-account-badges{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.codex-auth-title{color:var(--accent)}
+.codex-auth-title h3{font-size:16px;margin:0}
+.codex-auth-status p{line-height:1.7;margin:14px 0;overflow-wrap:anywhere}
+.codex-auth-actions{margin-top:18px}
+.codex-auth-actions :deep(.codex-auth-cancel){margin-left:auto}
+.codex-auth-status .codex-auth-note{font-size:12px;margin:14px 0 0}
+.codex-accounts{display:grid;gap:18px;margin-top:24px}
+.codex-account-card{border:1px solid var(--border);border-radius:12px;padding:20px;min-width:0}
+.codex-account-card h3{margin:0;font-size:16px;overflow-wrap:anywhere}
+.codex-account-heading>div:first-child{min-width:0}
+.codex-account-heading p{margin:8px 0 0;font-size:12px;line-height:1.6}
+.codex-account-badges{justify-content:flex-end;flex-shrink:0}
+.codex-account-card :deep(.codex-quota-summary){max-width:none;margin:20px 0}
+.codex-account-actions{border-top:1px solid var(--border);padding-top:16px;margin-top:18px}
+.codex-account-actions :deep(.codex-account-remove){margin-left:auto}
+.codex-models{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+.codex-models :deep(.el-button){margin-left:0;max-width:100%;height:auto;min-height:36px;white-space:normal}
+.codex-example{padding:16px;overflow:auto;max-width:100%;border:1px solid var(--border);border-radius:12px;line-height:1.7}
+.codex-panel code{overflow-wrap:anywhere}.codex-panel .actions{flex-wrap:wrap}.codex-panel .el-alert{margin:12px 0}
+@media(max-width:600px){.codex-auth-status,.codex-account-card{padding:16px}.codex-account-heading{flex-direction:column;gap:12px}.codex-account-badges{justify-content:flex-start}.codex-auth-actions :deep(.codex-auth-cancel),.codex-account-actions :deep(.codex-account-remove){margin-left:0}}
 </style>

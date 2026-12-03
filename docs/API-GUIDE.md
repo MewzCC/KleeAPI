@@ -227,11 +227,12 @@ curl 'http://127.0.0.1:18887/v1/chat/completions' \
 
 | 接口 | 用途 |
 | --- | --- |
-| `GET /api/codex/status` | 登录状态、账号套餐、模型和官方额度窗口；不会返回 OAuth 凭据 |
-| `POST /api/codex/login`，请求体 `{}` | 发起官方浏览器授权，返回 `id`、`url`、`status`、`expiresAt` |
+| `GET /api/codex/status` | 所有账号的独立套餐、模型、额度与进行中数量；不会返回 OAuth 凭据 |
+| `POST /api/codex/login`，请求体 `{}` | 新增账号并发起官方浏览器授权，返回 `uid`、`id`、`url`、`status`、`expiresAt`；传入 `{"uid":"账号ID"}` 重新登录指定账号 |
 | `DELETE /api/codex/login` | 取消当前待完成授权 |
-| `POST /api/codex/logout`，请求体 `{}` | 退出 KleeAPI 专用登录，保留本地图片 |
-| `GET /codex/v1/models` | 仅列出当前 ChatGPT 账号的文本模型与生图桥接模型 |
+| `POST /api/codex/logout`，请求体 `{"uid":"账号ID"}` | 退出指定账号并移出号池，保留其他账号与本地图片 |
+| `PATCH /api/codex/accounts/:uid`，请求体 `{"enabled":true}` | 启用或暂停指定账号调度，不中断已开始的请求 |
+| `GET /codex/v1/models` | 各已启用 ChatGPT 账号的模型合集，`availableAccounts` 为具备权限和可用额度的账号数 |
 | `POST /codex/v1/chat/completions` | 仅接受显式 `codex/` 文本模型，支持流式与非流式 |
 | `POST /codex/v1/images/generations` | ChatGPT 专属单张文生图 |
 | `GET /v1/models` | 登录后加入 `codex/<真实模型ID>` 与生图桥接模型 |
@@ -259,7 +260,7 @@ $result = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:18887/v1/images/
 
 网关返回的图片也保留在 `Gateway-Chat/data/Gateway/codex/output/<任务ID>/`。Codex 调用统计只保存模型、结果和已确认的 Token 等元数据，不保存提示词、图片 Base64 或 OAuth 凭据。限额窗口不换算为平台积分。
 
-GPT 文本与生图可在独立临时线程并行，合计最多 3 个同时运行；`/v1` 和 `/codex/v1` 与其他网关模型共享这 3 个名额。超出立即返回 429 `concurrency_limit`，不排队；直接调用桥接提供方时对应错误码为 `codex_concurrency_limit`。取消和超时只停止对应回合，不影响其他线程，不由桥接自动重试。登录更换或退出时若有任务正在执行，返回 `codex_busy`，请先完成或取消任务。
+GPT 文本与生图可在独立临时线程并行，合计最多 3 个同时运行；`/v1` 和 `/codex/v1` 与其他网关模型共享这 3 个名额。超出立即返回 429 `concurrency_limit`，不排队；直接调用桥接提供方时对应错误码为 `codex_concurrency_limit`。取消和超时只停止对应回合，不影响其他线程，不由桥接自动重试。更换登录或退出指定账号时若该账号有任务正在执行，返回 `codex_busy`；其他账号的任务不受影响。网页登录因共用官方回调端口同一时间只发起一个，新增账号时已有账号仍可对话。
 
 | 错误码 | 处理方式 |
 | --- | --- |
@@ -276,3 +277,10 @@ GPT 文本与生图可在独立临时线程并行，合计最多 3 个同时运�
 验证工具隔离使用本机官方二进制和回环伪上游，真实账号授权、官方服务出图及额度消费仍须在用户完成专用登录后验证。
 
 号池快照中的 Codex 账号包含 `plan`、`quotaWindows.fiveHour` 与 `quotaWindows.weekly`。窗口包含 `usedPercent`、`remainingPercent`、毫秒时间戳 `resetAt`；缺失窗口为 `null`。窗口按官方时长 300 / 10080 分钟识别，Free 账号可能只提供周窗口，不推断另一窗口为满额。`remaining`、`limit` 等积分字段对 Codex 保持 `null`。套餐优先使用本次额度读取返回的 `planType`，缺失时才沿用官方登录信息。官方的套餐内额度许可、消费上限和限额拒绝会保留并显示，不因窗口比例看似充足而宣称可用。
+
+
+多账号号池：每个账号使用独立的原生授权目录。升级会原地接管原先的单账号登录（`legacy`），无需再次登录；新账号在 `codex/accounts/<uid>/` 下保存，索引 `codex/accounts.json` 只含 ID 与启停状态。索引损坏不会被自动覆盖。退出多账号时必须指定 uid，不支持无目标批量退出。
+
+`GET /api/codex/status` 的 `accounts` 数组逐账号返回安全状态；顶层 `account`、`rateLimits`、`quotaWindows` 保持 null，避免将多个账号混成一个余额。账号行中的 `account.plan`、`quotaWindows.fiveHour`、`quotaWindows.weekly` 与重置时间均属于该账号；重复身份标记 `duplicateOf` 并排除调度。未知额度不会当作满额。
+
+文本和生图由 GPT 号池选择已启用、支持所选模型且额度可确认的账号，优先分配给当前负载少、近期较少使用的账号。调用开始后不因失败、取消、超时或限流自动换号重试；日志中的 `account` 记录实际处理请求的账号，全部账号仍共享网关总计 3 个并行名额。`codex_no_available_account` 表示没有满足条件的账号，请逐项检查授权、启停、模型权限和独立额度。

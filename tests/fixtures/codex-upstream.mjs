@@ -9,7 +9,7 @@ function frame(socket,value){const bytes=Buffer.from(JSON.stringify(value)),head
 function names(tools,prefix=''){return (tools||[]).flatMap(tool=>tool.type==='namespace'?names(tool.tools,prefix+tool.name+'.'):[prefix+tool.name]);}
 
 /** 伪造账号和推理端点，仅测试官方本机二进制的协议；不访问真实账号或上游。 */
-export async function codexUpstream(base){
+export async function codexUpstream(base,{email='offline@example.com',accountId='klee-offline-test',rateLimits}={}){
   const state={holdResponses:false,pending:[],mode:'text',tools:[],outputs:[],imageRequests:0,externalConnections:[],sentinel:join(base,'outside-sentinel.png')};
   writeFileSync(state.sentinel,Buffer.from(png,'base64'));
   const sockets=new Set(),called=new WeakSet(),held=new WeakSet();let sequence=0;
@@ -76,13 +76,14 @@ export async function codexUpstream(base){
       let started;
       const start=()=>started??=(async()=>{
         const info=await rpc.start();
-        const token='eyJhbGciOiJub25lIn0.'+Buffer.from(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600,'https://api.openai.com/auth':{chatgpt_account_id:'klee-offline-test',chatgpt_plan_type:'plus'}})).toString('base64url')+'.local';
-        await rpc.request('account/login/start',{type:'chatgptAuthTokens',accessToken:token,chatgptAccountId:'klee-offline-test',chatgptPlanType:'plus'});return info;
+        const token='eyJhbGciOiJub25lIn0.'+Buffer.from(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600,'https://api.openai.com/auth':{chatgpt_account_id:accountId,chatgpt_plan_type:'plus'}})).toString('base64url')+'.local';
+        await rpc.request('account/login/start',{type:'chatgptAuthTokens',accessToken:token,chatgptAccountId:accountId,chatgptPlanType:'plus'});return info;
       })();
       return {...rpc,start,async request(...params){
         await start();
         // 虚构令牌没有真实工作区路由，账号身份在此边界模拟；模型回合和工具均走真实运行时。
-        if(params[0]==='account/read')return {account:{type:'chatgpt',email:'offline@example.com',planType:'plus'}};
+        if(params[0]==='account/rateLimits/read'&&rateLimits)return {rateLimits};
+        if(params[0]==='account/read')return {account:{type:'chatgpt',email,planType:'plus'}};
         try{return await rpc.request(...params);}catch(error){error.message+=' ['+params[0]+']';throw error;}
       }};
     },

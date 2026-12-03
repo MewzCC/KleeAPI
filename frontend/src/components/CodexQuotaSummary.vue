@@ -3,13 +3,13 @@ import {computed} from 'vue'
 import type {CodexQuotaWindows} from '../types'
 import {codexPlanName} from '../modules/codex-quota'
 import {date} from '../modules/session'
-const props=defineProps<{plan?:string;windows?:CodexQuotaWindows}>()
+const props=withDefaults(defineProps<{plan?:string;windows?:CodexQuotaWindows;showPlan?:boolean}>(),{showPlan:true})
 const rows=computed(()=>[{key:'fiveHour',label:'5 小时额度',value:props.windows?.fiveHour},{key:'weekly',label:'周额度',value:props.windows?.weekly}])
 const percent=(value:number)=>value.toLocaleString('zh-CN',{maximumFractionDigits:2})+'%'
 </script>
 <template>
   <div class="codex-quota-summary">
-    <p class="codex-plan" aria-label="ChatGPT 套餐">套餐 <el-tag effect="plain">{{ codexPlanName(plan) }}</el-tag></p>
+    <p v-if="showPlan" class="codex-plan" aria-label="ChatGPT 套餐">套餐 <el-tag effect="plain">{{ codexPlanName(plan) }}</el-tag></p>
     <div class="codex-quota-windows">
       <section v-for="window in rows" :key="window.key" class="codex-quota-window" :aria-label="window.label">
         <div class="codex-quota-heading"><h4>{{ window.label }}</h4><strong>{{ window.value ? '剩余 ' + percent(window.value.remainingPercent) : '额度未知' }}</strong></div>

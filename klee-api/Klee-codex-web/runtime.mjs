@@ -37,8 +37,8 @@ export async function resolveCodexExecutable({configured,env=process.env,platfor
   }
   throw new ApiError('未检测到可用的 Codex 运行时，请安装官方 Codex 应用后刷新重试',503,'codex_runtime_unavailable');
 }
-export function createCodexRuntime({base,executable,rpcFactory=createCodexRpc}={}) {
-  const home=join(base,'Gateway-Chat','data','Gateway','codex'),workspace=join(home,'workspace');
+export function createCodexRuntime({base,executable,home:accountHome,rpcFactory=createCodexRpc}={}) {
+  const home=accountHome||join(base,'Gateway-Chat','data','Gateway','codex'),workspace=join(home,'workspace');
   const catalogFile=join(home,'safe-models.json');
   const listeners=new Set();let rpc,creating,preparing,unsubscribe,prepared=null,closed=false;
   async function make() {
