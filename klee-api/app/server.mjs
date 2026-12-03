@@ -1,5 +1,6 @@
 import {serveFrontend} from './web.mjs';
 import {localKey} from './local-key.mjs';
+import {gatewayNetwork} from './network.mjs';
 import {readOnboarding,saveOnboarding} from './onboarding.mjs';
 import {createServer} from 'node:http';
 import {readFileSync,existsSync} from 'node:fs';
@@ -313,7 +314,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
         if(target!==platform){res.writeHead(302,{Location:'http://127.0.0.1:'+config.ports[target]+path,'Cache-Control':'no-store'});res.end();return;}
       }
       if(serveFrontend(req,res,path,base))return;
-      if(req.method==='GET'&&path==='/api/config')return json(res,200,{name:'KleeAPI',platform,ports:config.ports,onboarding:readOnboarding(base)});
+      if(req.method==='GET'&&path==='/api/config')return json(res,200,{name:'KleeAPI',platform,ports:config.ports,gatewayLanAccess:config.gateway.lanAccess,gatewayLanBaseURLs:gatewayNetwork(config).baseURLs,onboarding:readOnboarding(base)});
       if(req.method==='GET'&&path==='/health')return json(res,200,{ok:true,name:'KleeAPI',platform});
       if(req.method==='POST'&&path==='/api/key/local')return await localKey(req,res,origins,()=>store.apiKey,value=>store.replaceKey(value,store.apiKey));
       if(!store.authorized(token(req)))throw new ApiError('API Key 无效',401,'invalid_api_key');

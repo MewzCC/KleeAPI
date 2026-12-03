@@ -4,7 +4,7 @@ import {dirname,join,isAbsolute} from 'node:path';
 export const root=dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 export const defaultChatRequestMaxMiB=32;
 
-/** 统一端口配置仅控制回环监听，不能把管理接口绑定到任意网络地址。 */
+/** 单平台服务保持回环监听；网关可以显式开启局域网模型接口。 */
 export function loadConfig(base=root){
   let input={};try{input=JSON.parse(readFileSync(join(base,'klee-config.json'),'utf8').replace(/^\uFEFF/,''));}catch(e){if(e.code!=='ENOENT')throw Error('klee-config.json 格式无效');}
   if(!input||Array.isArray(input)||typeof input!=='object')throw Error('配置必须是 JSON 对象');
@@ -17,6 +17,8 @@ export function loadConfig(base=root){
   const chatRequestMaxMiB=Object.hasOwn(input,'chatRequestMaxMiB')?input.chatRequestMaxMiB:defaultChatRequestMaxMiB;
   if(!Number.isInteger(chatRequestMaxMiB)||chatRequestMaxMiB<1||chatRequestMaxMiB>128)throw Error('chatRequestMaxMiB 须为 1–128 的整数（MiB）');
   const aliases=Object.create(null),configured=input.gateway?.aliases??{};
+  const lanAccess=input.gateway?.lanAccess===undefined?false:input.gateway.lanAccess;
+  if(typeof lanAccess!=='boolean')throw Error('gateway.lanAccess 必须为布尔值');
   if(!configured||Array.isArray(configured)||typeof configured!=='object')throw Error('gateway.aliases 必须是模型别名对象');
   for(const [name,targets]of Object.entries(configured)){
     if(!name.trim()||name.length>256||!Array.isArray(targets)||!targets.length||targets.some(target=>typeof target!=='string'||!target.trim()||target.length>1024))throw Error('gateway.aliases 的每个别名必须指向非空模型 ID 数组');
@@ -26,5 +28,5 @@ export function loadConfig(base=root){
   if(checkinAt!==null&&(typeof checkinAt!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(checkinAt)))throw Error('trae.checkinAt 必须为北京时间 HH:MM 或 null');
   const codex=input.codex??{};
   if(!codex||Array.isArray(codex)||typeof codex!=='object'||Object.keys(codex).some(key=>key!=='executable')||(codex.executable!==undefined&&(typeof codex.executable!=='string'||!isAbsolute(codex.executable)||codex.executable.length>4096)))throw Error('codex.executable 必须为官方 Codex 可执行文件的绝对路径');
-  return {ports,callbackPort:18080,chatRequestMaxBytes:chatRequestMaxMiB*1024*1024,gateway:{aliases},trae:{checkinAt},codex:{executable:codex.executable}};
+  return {ports,callbackPort:18080,chatRequestMaxBytes:chatRequestMaxMiB*1024*1024,gateway:{aliases,lanAccess},trae:{checkinAt},codex:{executable:codex.executable}};
 }

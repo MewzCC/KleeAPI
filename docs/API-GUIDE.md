@@ -40,7 +40,15 @@ Trae 签到状态与领取请求携带 `req_source`：本项目 SOLO 网页登�
 
 端口可在 `klee-config.json` 中修改，修改后重新启动；页面指南显示实际配置。同一平台的国内版和国际版使用同一接入地址，通过管理页的当前账号决定调用区域。
 
-客户端选择 **OpenAI / Chat Completions** 类型。要求 Base URL 的客户端填写以 `/v1` 结尾的地址；要求完整请求地址的客户端填写 `/v1/chat/completions`，避免重复拼接路径。服务监听本机回环地址，以上地址供同一台电脑上的客户端使用。
+客户端选择 **OpenAI / Chat Completions** 类型。要求 Base URL 的客户端填写以 `/v1` 结尾的地址；要求完整请求地址的客户端填写 `/v1/chat/completions`，避免重复拼接路径。以上回环地址供同一台电脑上的客户端使用。
+
+### 局域网客户端
+
+在 `klee-config.json` 的现有 `gateway` 对象中设置 `"lanAccess": true`，然后重启服务；不配置时仍只监听本机。开启后统一网关监听 IPv4 全部网卡，接受来自私有 IPv4 网络、Host 为本机局域网 IP 的模型 API 请求。其他平台与登录回调继续监听本机。
+
+在本机「统一网关 → 连接设置」复制局域网 Base URL，例如 `http://192.168.1.100:18887/v1`，局域网客户端填写该地址及同一个网关 API Key。支持 `GET /v1/models`、`POST /v1/chat/completions`（含流式）和 `POST /v1/images/generations`。客户端不能填写它自己的 `127.0.0.1`。
+
+局域网不能访问控制台、账号、登录、调用记录或密钥管理接口。浏览器调用模型 API 时允许来自私有 IPv4 地址或 localhost 的 HTTP/HTTPS Origin，仍需 Bearer Key；任意公网网站 Origin 不会获准。若系统防火墙开启，需允许当前网关 TCP 端口的本地子网入站；无需开放各平台端口。IP 地址变化后重启服务并重新复制地址，路由器的访客网络或客户端隔离也可能阻止设备互访。
 
 网关使用独立网关 Key，调用客户端无需配置三个平台的 Key。平台直连仍使用对应平台 Key。请求头认证方式一致：
 
