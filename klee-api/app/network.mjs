@@ -4,6 +4,13 @@ import {ApiError} from './http.mjs';
 
 const loopback=new Set(['127.0.0.1','::1','::ffff:127.0.0.1']);
 const apiPaths=new Set(['/v1/models','/v1/chat/completions','/v1/images/generations']);
+/** 扩展来源不属于 HTTP Origin；只接受浏览器生成的完整扩展 ID，且只放行模型接口。 */
+export function allowsExtensionOrigin(origin,path){
+  return apiPaths.has(path)&&typeof origin==='string'&&(
+    /^chrome-extension:\/\/[a-p]{32}$/.test(origin)||
+    /^moz-extension:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(origin)
+  );
+}
 export function isPrivateIPv4(address){
   if(isIP(address)!==4)return false;
   const [a,b]=address.split('.').map(Number);
@@ -27,6 +34,7 @@ export function gatewayNetwork(config,{interfaces=networkInterfaces()}={}){
       if(!apiPaths.has(path))throw new ApiError('账号、登录和密钥管理请在服务端电脑的本机控制台操作',403,'local_console_required');
     },
     allowsOrigin(origin,path){
+      if(allowsExtensionOrigin(origin,path))return true;
       if(!enabled||!apiPaths.has(path))return false;
       try{
         const url=new URL(origin);

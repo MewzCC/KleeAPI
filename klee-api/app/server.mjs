@@ -1,6 +1,6 @@
 import {serveFrontend} from './web.mjs';
 import {localKey} from './local-key.mjs';
-import {gatewayNetwork} from './network.mjs';
+import {gatewayNetwork,allowsExtensionOrigin} from './network.mjs';
 import {readOnboarding,saveOnboarding} from './onboarding.mjs';
 import {createServer} from 'node:http';
 import {readFileSync,existsSync} from 'node:fs';
@@ -304,9 +304,9 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
     try{
       const validHost=['127.0.0.1:'+port,'localhost:'+port];if(!validHost.includes(req.headers.host))throw new ApiError('无效的本机 Host',400);
-      if(req.headers.origin){if(!origins.has(req.headers.origin))throw new ApiError('不允许的跨站请求',403);res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Vary','Origin');}
-      if(req.method==='OPTIONS'){res.writeHead(204,{'Access-Control-Allow-Methods':'GET,POST,PATCH,DELETE,OPTIONS','Access-Control-Allow-Headers':'Authorization,Content-Type','Access-Control-Max-Age':'300'});res.end();return;}
       const url=new URL(req.url,'http://127.0.0.1:'+port),path=url.pathname;
+      if(req.headers.origin){if(!origins.has(req.headers.origin)&&!allowsExtensionOrigin(req.headers.origin,path))throw new ApiError('不允许的跨站请求',403);res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Vary','Origin');}
+      if(req.method==='OPTIONS'){res.writeHead(204,{'Access-Control-Allow-Methods':'GET,POST,PATCH,DELETE,OPTIONS','Access-Control-Allow-Headers':'Authorization,Content-Type','Access-Control-Max-Age':'300'});res.end();return;}
       if(req.method==='GET'&&path==='/'){res.writeHead(302,{Location:'/admin'});res.end();return;}
       // 平台页面始终由对应服务提供，避免路径名称和实际操作的账号平台不一致。
       if(req.method==='GET'&&/^\/admin\/(gateway|workbuddy|trae|qoder)(?:\/.*)?$/.test(path)){
