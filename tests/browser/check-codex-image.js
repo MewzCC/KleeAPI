@@ -15,10 +15,10 @@ async (page) => {
   await page.context().route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url());
     if(!['127.0.0.1','localhost'].includes(url.hostname))return route.abort();
-    if(!url.pathname.startsWith('/api/')&&!url.pathname.startsWith('/v1/'))return route.continue();
+    if(!url.pathname.startsWith('/api/')&&!url.pathname.includes('/v1/'))return route.continue();
     if(url.pathname==='/api/config')return route.fulfill({json:{platform:'gateway',ports:{gateway:18887,workbuddy:18791,trae:17864,qoder:17865},onboarding:{completed:true}}});
     if(url.pathname==='/api/codex/status')return route.fulfill({json:{available:true,connected,account:connected?{email:'image-fixture@example.com',plan:'plus'}:null,login:null,models:[],rateLimits:null,imageGeneration:connected}});
-    if(url.pathname==='/v1/images/generations'){
+    if(url.pathname==='/codex/v1/images/generations'){
       calls++;body=req.postDataJSON();
       assert(req.headers().authorization==='Bearer klee-image-fixture','Image uses gateway authentication');
       if(mode==='slow')await new Promise(resolve=>{release=resolve});
@@ -29,7 +29,7 @@ async (page) => {
     return route.fulfill({json:{accounts:[],models:[],platforms:[],fetchedAt:Date.now()}});
   });
   await page.setViewportSize({width:1440,height:1000});
-  await page.goto('about:blank');await page.goto(origin+'/admin/gateway?tab=codex');
+  await page.goto('about:blank');await page.goto(origin+'/admin/codex?tab=image');
   const panel=page.locator('.codex-image-test'),submit=panel.getByRole('button',{name:'生成测试图片',exact:true});
   await panel.getByRole('heading',{name:'出图测试',exact:true}).waitFor();
   const prompt=panel.getByLabel('图片提示词');
@@ -47,7 +47,7 @@ async (page) => {
   mode='invalid';await submit.click();await panel.getByText('返回的图片格式不受支持。',{exact:true}).waitFor();
   mode='slow';await submit.click();await panel.getByRole('button',{name:'取消生成',exact:true}).waitFor();
   assert(await submit.isDisabled(),'Duplicate submissions are disabled');
-  assert(await page.getByRole('button',{name:'更换 ChatGPT 账号',exact:true}).isDisabled(),'Cannot switch account during generation');
+  assert(await prompt.isDisabled(),'Cannot change prompt during generation');
   await panel.locator('form').dispatchEvent('submit');
   assert(calls===4,'Programmatic repeated submission is also ignored');
   await panel.getByRole('button',{name:'取消生成',exact:true}).click();

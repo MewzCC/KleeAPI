@@ -309,9 +309,9 @@ export async function createService({platform,base=root,adapter=adapters[platfor
       if(req.method==='OPTIONS'){res.writeHead(204,{'Access-Control-Allow-Methods':'GET,POST,PATCH,DELETE,OPTIONS','Access-Control-Allow-Headers':'Authorization,Content-Type','Access-Control-Max-Age':'300'});res.end();return;}
       if(req.method==='GET'&&path==='/'){res.writeHead(302,{Location:'/admin'});res.end();return;}
       // 平台页面始终由对应服务提供，避免路径名称和实际操作的账号平台不一致。
-      if(req.method==='GET'&&/^\/admin\/(gateway|workbuddy|trae|qoder)(?:\/.*)?$/.test(path)){
+      if(req.method==='GET'&&/^\/admin\/(gateway|workbuddy|trae|qoder|codex)(?:\/.*)?$/.test(path)){
         const target=path.split('/')[2];
-        if(target!==platform){res.writeHead(302,{Location:'http://127.0.0.1:'+config.ports[target]+path,'Cache-Control':'no-store'});res.end();return;}
+        if(target!==platform){res.writeHead(302,{Location:'http://127.0.0.1:'+config.ports[target==='codex'?'gateway':target]+path+url.search,'Cache-Control':'no-store'});res.end();return;}
       }
       if(serveFrontend(req,res,path,base))return;
       if(req.method==='GET'&&path==='/api/config')return json(res,200,{name:'KleeAPI',platform,ports:config.ports,gatewayLanAccess:config.gateway.lanAccess,gatewayLanBaseURLs:gatewayNetwork(config).baseURLs,onboarding:readOnboarding(base)});

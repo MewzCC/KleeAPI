@@ -10,7 +10,7 @@ const types={'.js':'text/javascript; charset=utf-8','.css':'text/css; charset=ut
  */
 export function serveFrontend(req,res,path,base){
   if(!['GET','HEAD'].includes(req.method))return false;
-  const page=/^\/admin(?:\/(?:gateway|workbuddy|trae|qoder)(?:\/[^?]*)?)?\/?$/.test(path);
+  const page=/^\/admin(?:\/(?:gateway|workbuddy|trae|qoder|codex)(?:\/[^?]*)?)?\/?$/.test(path);
   if(!page&&!path.startsWith('/assets/')&&path!=='/favicon.svg')return false;
   const dist=resolve(base,'frontend','dist');
   let decoded;

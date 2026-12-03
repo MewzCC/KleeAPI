@@ -5,12 +5,12 @@ import { readStream } from './chat'
 import type { Delta } from './chat'
 import type { Model, Platform } from '../types'
 /** 构造占位密钥示例并管理手动聊天会话、取消和成功上下文。 */
-export function useGuide(props: { platform: Platform; models: Model[]; selected: string; testRevision: number }, report: (model: string, revision: number, success: boolean) => void) {
+export function useGuide(props: { platform: Platform; scope?: 'codex'; models: Model[]; selected: string; testRevision: number }, report: (model: string, revision: number, success: boolean) => void) {
 const model = ref(props.selected), prompt = ref('你好，请简要介绍你自己。'), stream = ref(true), maxTokens = ref<number>(), open = ref(false), input = ref(''), loading = ref(false), message = ref('填写消息后点击发送。测试会实际调用模型并可能消耗额度。')
 const bubbles = ref<{ role: string; content: string }[]>([])
 let history: { role: string; content: string }[] = [], controller: AbortController | undefined
-const base = computed(() => baseURL(props.platform) + '/v1')
-const body = computed(() => ({ model: model.value.trim() || 'YOUR_MODEL_ID', messages: [{ role: 'user', content: prompt.value || 'Hello' }], stream: stream.value, ...(maxTokens.value && Number.isInteger(maxTokens.value) && maxTokens.value > 0 ? { max_tokens: maxTokens.value } : {}) }))
+const base = computed(() => baseURL(props.platform) + (props.scope === 'codex' ? '/codex/v1' : '/v1'))
+const body = computed(() => ({ model: model.value.trim() || 'YOUR_MODEL_ID', messages: [{ role: 'user', content: prompt.value || 'Hello' }], stream: stream.value, ...(props.scope !== 'codex' && maxTokens.value && Number.isInteger(maxTokens.value) && maxTokens.value > 0 ? { max_tokens: maxTokens.value } : {}) }))
 const quote = (text: string) => "'" + text.replace(/'/g, "'\"'\"'") + "'"
 const json = computed(() => JSON.stringify(body.value, null, 2))
 const curl = computed(() => `curl ${stream.value ? '-N ' : ''}${quote(base.value + '/chat/completions')} \\\n  -H 'Content-Type: application/json' \\\n  -H 'Authorization: Bearer klee-YOUR_API_KEY' \\\n  --data-raw ${quote(json.value)}`)

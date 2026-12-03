@@ -10,6 +10,8 @@ const paths: Record<string, string> = {
   usage: 'M4 19h16 M4 14l5-5 4 3 7-8 M16 4h4v4',
   'auto-models': 'M4 5h5v5H4z M15 14h5v5h-5z M6.5 10v7h8.5 M9 7.5h8.5V14 M14 5l3.5 2.5L14 10',
   guide: 'm8 7-5 5 5 5 M16 7l5 5-5 5 M14 4l-4 16',
+  chat: 'M21 11.5a8.5 8.5 0 0 1-8.5 8.5H5l-3 2v-7.5A8.5 8.5 0 1 1 21 11.5 M7 10h10 M7 14h6',
+  image: 'M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1 M3 16l5-5 5 5 3-3 5 5 M17 7h.01',
   settings: 'M4 7h16 M4 17h16 M8 4v6 M16 14v6',
   arrow: 'M5 12h14 M13 6l6 6-6 6',
   back: 'M19 12H5 M11 6l-6 6 6 6',

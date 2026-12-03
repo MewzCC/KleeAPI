@@ -1,19 +1,19 @@
 <script setup lang="ts">
-import {computed,onMounted,onUnmounted,ref,watch} from 'vue'
+import {computed,onActivated,onDeactivated,onMounted,onUnmounted,ref,watch} from 'vue'
 import {request,post} from '../api/client'
-import {baseURL,date,safe,session} from '../modules/session'
+import {codexBaseURL,date,safe,session} from '../modules/session'
 import {copy} from '../modules/workspace'
 import CodexImageTest from './CodexImageTest.vue'
+import type {CodexState as State} from '../modules/codex'
 
-interface Limit {usedPercent?:number;windowDurationMins?:number;resetsAt?:number}
 interface Login {id:string;url:string;status:string;expiresAt:number;message?:string}
-interface State {available:boolean;connected:boolean;version?:string;account:{email:string;plan:string}|null;login:Login|null;rateLimits:{primary?:Limit;secondary?:Limit}|null;models:{id:string;name?:string}[];imageGeneration:boolean;modelsError?:string;error?:{code:string;message:string}}
+const props=withDefaults(defineProps<{section?:'all'|'accounts'|'quota'|'image'|'none'}>(),{section:'all'})
 const state=ref<State>(),error=ref(''),busy=ref(''),reading=ref(false)
 const imageBusy=ref(false)
-let timer:ReturnType<typeof setTimeout>|undefined,disposed=false
+let timer:ReturnType<typeof setTimeout>|undefined,disposed=false,active=true
 const pending=computed(()=>state.value?.login?.status==='pending')
 const windows=computed(()=>(['primary','secondary'] as const).flatMap(key=>{const value=state.value?.rateLimits?.[key];return value?[{key,...value}]:[]}))
-const url=computed(()=>baseURL('gateway')+'/v1')
+const url=computed(codexBaseURL)
 const example=computed(()=>[
   '$body = @{',
   "  model = 'codex/image-generation'",
@@ -30,9 +30,10 @@ function percent(value?:number){return typeof value==='number'&&Number.isFinite(
 async function refresh(){
   clearTimeout(timer)
   if(reading.value||!session.keys.gateway)return
+  const key=session.keys.gateway
   reading.value=true
-  try{const result=await request<State>('gateway','/api/codex/status');if(!disposed){state.value=result;error.value=''}}catch(e){if(!disposed)error.value=safe(e)}
-  finally{reading.value=false;if(!disposed&&pending.value)timer=setTimeout(()=>void refresh(),2500)}
+  try{const result=await request<State>('gateway','/api/codex/status');if(!disposed&&key===session.keys.gateway){state.value=result;error.value=''}}catch(e){if(!disposed&&key===session.keys.gateway)error.value=safe(e)}
+  finally{reading.value=false;if(!disposed&&active){if(key!==session.keys.gateway)void refresh();else if(pending.value)timer=setTimeout(()=>void refresh(),2500)}}
 }
 async function action(kind:'login'|'cancel'|'logout'){
   if(busy.value||imageBusy.value)return
@@ -55,12 +56,15 @@ async function action(kind:'login'|'cancel'|'logout'){
 }
 watch(()=>session.keys.gateway,()=>{state.value=undefined;void refresh()})
 onMounted(()=>void refresh())
+onActivated(()=>{active=true;void refresh()})
+onDeactivated(()=>{active=false;clearTimeout(timer)})
 onUnmounted(()=>{disposed=true;clearTimeout(timer)})
+defineExpose({state,error,reading,refresh})
 </script>
 
 <template>
   <div class="codex-panel">
-    <section class="panel">
+    <section v-if="props.section==='all'||props.section==='accounts'" class="panel">
       <div class="section-heading"><div><h2>ChatGPT / Codex</h2><p class="muted">使用自己的 ChatGPT 账号，通过本地 Codex 运行时接入。</p></div><el-button :disabled="!session.keys.gateway || !!busy" :loading="reading" @click="refresh">刷新状态</el-button></div>
       <el-alert v-if="!session.keys.gateway" title="先在连接设置中保存网关 API Key，再登录 ChatGPT。" type="info" :closable="false" />
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
@@ -82,13 +86,13 @@ onUnmounted(()=>{disposed=true;clearTimeout(timer)})
       <el-alert v-else-if="state?.login?.status === 'failed'" :title="state.login.message || '登录未完成，请重试。'" type="error" :closable="false" />
     </section>
 
-    <CodexImageTest :connected="!!state?.connected" :supported="!!state?.imageGeneration" :pending="pending || !!busy" @busy="imageBusy = $event" @generated="refresh" />
+    <CodexImageTest v-if="props.section==='all'||props.section==='image'" scope="codex" :connected="!!state?.connected" :supported="!!state?.imageGeneration" :pending="pending || !!busy" @busy="imageBusy = $event" @generated="refresh" />
 
-    <section class="panel">
+    <section v-if="props.section==='all'||props.section==='quota'" class="panel">
       <div class="section-heading"><div><h2>账号使用额度</h2><p class="muted">官方返回的 Codex 使用窗口。未返回的额度保持未知。</p></div></div>
       <div v-if="windows.length" class="codex-limits">
         <article v-for="window in windows" :key="window.key" class="codex-limit">
-          <h3>{{ window.key === 'primary' ? '主要窗口' : '长期窗口' }}<span v-if="window.windowDurationMins" class="muted"> · {{ window.windowDurationMins }} 分钟</span></h3>
+          <h3>{{ window.windowDurationMins===300?'5 小时额度':window.windowDurationMins===10080?'周额度':window.key === 'primary' ? '主要窗口' : '长期窗口' }}<span v-if="window.windowDurationMins" class="muted"> · {{ window.windowDurationMins }} 分钟</span></h3>
           <p>{{ percent(window.usedPercent) === null ? '使用比例未知' : '已使用 ' + percent(window.usedPercent) + '%' }}</p>
           <el-progress v-if="percent(window.usedPercent) !== null" :percentage="percent(window.usedPercent)!" :show-text="false" />
           <p class="muted">{{ window.resetsAt ? '重置时间：' + date(window.resetsAt * 1000) : '重置时间未知' }}</p>
@@ -98,7 +102,7 @@ onUnmounted(()=>{disposed=true;clearTimeout(timer)})
       <p class="muted">Codex 内置生图计入 Codex 使用额度。这里的额度不是 ChatGPT 网页端全部功能的通用余额，也不会换算成积分。</p>
     </section>
 
-    <section class="panel">
+    <section v-if="props.section==='all'||props.section==='image'" class="panel">
       <div class="section-heading"><div><h2>接入本地客户端</h2><p class="muted">沿用网关地址与网关 API Key。</p></div><el-button @click="copy(url)">复制 Base URL</el-button></div>
       <code class="endpoint">{{ url }}</code>
       <p><strong>文本聊天：</strong><code>/chat/completions</code>，模型填写 <code>codex/模型ID</code>。</p>

@@ -219,7 +219,11 @@ curl 'http://127.0.0.1:18887/v1/chat/completions' \
 
 ## ChatGPT / Codex
 
-此接入使用官方 Codex app-server 与自己的 ChatGPT 账号，使用账号可用的 Codex 额度。地址和 Key 均沿用统一网关。号池展示 ChatGPT 账号的套餐、5 小时和周额度；Codex 模型不加入自动模型候选。
+此接入使用官方 Codex app-server 与自己的 ChatGPT 账号。首页和侧栏的 ChatGPT / Codex 进入独立工作区 `/admin/codex`，包含账号管理、模型目录、额度监控、对话测试、出图测试、API 接入及连接设置。工作区仅查询 ChatGPT 状态，不要求其他平台已登录或可用。
+
+**单平台 Base URL：** `http://127.0.0.1:18887/codex/v1`，Key 与统一网关共用；在任一入口修改网关 Key 后，两个入口都使用新值。模型 ID 继续填写 `codex/<真实模型ID>`。专属接口不查询或回退到其他平台；只使用 ChatGPT 时也可单独启动网关进程 `node klee-api/app/gateway.mjs`。统一网关原有 `/v1` 接口保持可用，旧页面 `/admin/gateway?tab=codex` 会转到独立工作区。
+
+局域网客户端将地址换成 `http://服务端局域网IP:18887/codex/v1`，仍需开启 `gateway.lanAccess`。专属模型接口沿用局域网及浏览器扩展的来源校验，管理接口仍只允许本机。号池继续展示 ChatGPT 账号的套餐、5 小时和周额度；Codex 模型不加入自动模型候选。
 
 | 接口 | 用途 |
 | --- | --- |
@@ -227,6 +231,9 @@ curl 'http://127.0.0.1:18887/v1/chat/completions' \
 | `POST /api/codex/login`，请求体 `{}` | 发起官方浏览器授权，返回 `id`、`url`、`status`、`expiresAt` |
 | `DELETE /api/codex/login` | 取消当前待完成授权 |
 | `POST /api/codex/logout`，请求体 `{}` | 退出 KleeAPI 专用登录，保留本地图片 |
+| `GET /codex/v1/models` | 仅列出当前 ChatGPT 账号的文本模型与生图桥接模型 |
+| `POST /codex/v1/chat/completions` | 仅接受显式 `codex/` 文本模型，支持流式与非流式 |
+| `POST /codex/v1/images/generations` | ChatGPT 专属单张文生图 |
 | `GET /v1/models` | 登录后加入 `codex/<真实模型ID>` 与生图桥接模型 |
 | `POST /v1/chat/completions` | 使用显式 `codex/` 文本模型 |
 | `POST /v1/images/generations` | 单张文生图，返回 `data[0].b64_json` |
@@ -258,8 +265,9 @@ $result = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:18887/v1/images/
 | --- | --- |
 | `codex_runtime_unavailable` | 安装官方 Codex，或配置其实际可执行文件路径 |
 | `codex_safety_unverified` | 登录后刷新模型目录；确认运行时支持所需协议，并能禁用系统命令、MCP 等工具。无精确版本限制，配置无法确认时仍会拒绝调用 |
-| `codex_login_required` / `codex_login_pending` | 在网关的 ChatGPT / Codex 标签完成或取消授权 |
+| `codex_login_required` / `codex_login_pending` | 在 ChatGPT 独立工作区的「账号管理」完成或取消授权 |
 | `codex_model_unavailable` | 刷新当前账号模型目录，使用完整 ID |
+| `codex_model_catalog_unavailable` | 当前目录读取失败，保留登录后稍后刷新；专属目录接口不会把该错误伪装为空目录成功 |
 | `codex_quota_exhausted` | 检查官方账号额度和重置时间 |
 | `codex_queue_full` / `codex_timeout` | 等待任务完成后按需重新提交 |
 | `codex_image_unavailable` / `codex_image_missing` / `codex_image_failed` | 当前能力缺失或未生成有效图片；不会将文字“已生成”当作图片返回 |

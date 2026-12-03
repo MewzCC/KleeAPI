@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 import type { Platform, AccountPlatform } from '../types'
 export const platforms: Platform[] = ['gateway', 'workbuddy', 'trae', 'qoder']
+export const workspacePlatforms: AccountPlatform[] = [...platforms, 'codex']
 export const names: Record<AccountPlatform, string> = { gateway: '统一网关', workbuddy: 'WorkBuddy', trae: 'Trae', qoder: 'Qoder', codex: 'ChatGPT / Codex' }
 export const session = reactive({ ready: false, error: '', platform: 'gateway' as Platform, ports: { gateway: 18887, workbuddy: 18791, trae: 17864, qoder: 17865 }, gatewayLanAccess:false, gatewayLanBaseURLs:[] as string[], keys: {} as Record<Platform, string>, onboarding: { completed: false } as { completed: boolean; platform?: Platform } })
 export function storedKey(p: Platform) { try { return sessionStorage.getItem(`klee.${p}`) || localStorage.getItem(`klee.${p}`) || '' } catch { return '' } }
@@ -27,14 +28,15 @@ export async function initialize() {
     session.gatewayLanBaseURLs = Array.isArray(config.gatewayLanBaseURLs) ? config.gatewayLanBaseURLs.filter((url:unknown) => typeof url === 'string') : []
     if (typeof config.onboarding?.completed === 'boolean') session.onboarding = config.onboarding
     const routePlatform = location.pathname.split('/')[2] as Platform
-    const current = platforms.includes(routePlatform) ? routePlatform : config.platform
+    const codexRoute = location.pathname === '/admin/codex'
+    const current = codexRoute ? 'gateway' : platforms.includes(routePlatform) ? routePlatform : config.platform
     for (const p of platforms) {
       const candidate = incoming.get(p)
       if (!candidate) continue
       let accept = true
       if (p === current && session.keys[p] && session.keys[p] !== candidate) {
         try {
-          const check = await fetch(baseURL(p) + (p === 'gateway' ? '/api/gateway/status' : '/api/accounts'), { headers: { Authorization: `Bearer ${session.keys[p]}` }, signal: AbortSignal.timeout(30000) })
+          const check = await fetch(baseURL(p) + (codexRoute && p === 'gateway' ? '/api/codex/status' : p === 'gateway' ? '/api/gateway/status' : '/api/accounts'), { headers: { Authorization: `Bearer ${session.keys[p]}` }, signal: AbortSignal.timeout(30000) })
           accept = check.status === 401 || check.status === 403
         } catch { accept = false }
       }
@@ -45,8 +47,9 @@ export async function initialize() {
   } catch (e) { session.error = safe(e) }
 }
 export function baseURL(p: Platform) { return !import.meta.env.DEV && p === session.platform ? location.origin : `${location.protocol}//${location.hostname}:${session.ports[p]}` }
+export function codexBaseURL() { return baseURL('gateway') + '/codex/v1' }
 export function platformLink(p: AccountPlatform, tab?: string) {
-  if (p === 'codex') return '/admin/gateway?tab=codex'
+  if (p === 'gateway' && tab === 'codex') return '/admin/codex'
   return '/admin/' + p + (tab ? '?tab=' + encodeURIComponent(tab) : '')
 }
 export function portalLink() { return '/admin' }

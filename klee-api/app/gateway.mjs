@@ -317,7 +317,7 @@ export async function createGateway({
   let sequence = 0;
   let checking = false;
   const controllers = new Set();
-  const codex = createCodexRoutes({base,executable:config.codex.executable,provider:codexProvider,usageLog,controllers,timeoutMs:requestTimeoutMs});
+  const codex = createCodexRoutes({base,executable:config.codex.executable,provider:codexProvider,usageLog,controllers,timeoutMs:requestTimeoutMs,maxRequestBytes:config.chatRequestMaxBytes});
   const queue = [];
   let draining = false,
     drainAgain = false,

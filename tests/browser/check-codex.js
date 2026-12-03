@@ -34,8 +34,11 @@ async (page) => {
   await page.goto(origin + '/admin/gateway#theme=default');
   const shortcut = page.locator('.platform-switcher').getByRole('link', { name: 'ChatGPT / Codex', exact: true });
   await shortcut.click();
+  await page.locator('.console-workspace.codex').waitFor();
   assert(await shortcut.getAttribute('aria-current') === 'page', 'The platform shortcut is highlighted');
   assert(await page.locator('.platform-switcher').getByRole('link', { name: '统一网关', exact: true }).getAttribute('aria-current') === null, 'Only one platform shortcut is current');
+  const nav = page.getByRole('navigation', { name: '工作空间导航' });
+  await nav.getByRole('button', { name: '账号管理', exact: true }).click();
   const panel = page.locator('.codex-panel');
   await panel.getByRole('heading', { name: 'ChatGPT / Codex', exact: true }).waitFor();
   const popupPromise = page.waitForEvent('popup');
@@ -54,7 +57,9 @@ async (page) => {
   await panel.getByRole('link', { name: '打开官方 ChatGPT 登录页面' }).waitFor();
   connected = true; login = { ...login, status: 'completed' };
   await panel.getByText('browser-fixture@example.com', { exact: true }).waitFor();
+  await nav.getByRole('button', { name: '额度监控', exact: true }).click();
   await panel.getByText('已使用 25%', { exact: true }).waitFor();
+  await nav.getByRole('button', { name: '出图测试', exact: true }).click();
   assert((await panel.textContent()).includes('codex/image-generation'), 'Image endpoint and bridge model are documented');
   assert((await panel.textContent()).includes('klee-your-key'), 'Examples use a placeholder key');
   assert((await panel.locator('.codex-example').textContent()).includes('Invoke-RestMethod'), 'The copyable example runs in PowerShell');
@@ -66,6 +71,7 @@ async (page) => {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'No horizontal overflow at mobile width');
     await page.screenshot({ path: `output/playwright/codex-mobile-${theme}.png`, fullPage: true });
   }
+  await nav.getByRole('button', { name: '账号管理', exact: true }).click();
   await panel.getByRole('button', { name: '退出此接入', exact: true }).click();
   await panel.getByRole('button', { name: 'ChatGPT 网页登录' }).waitFor();
   unavailable = true;

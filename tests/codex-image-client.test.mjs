@@ -30,6 +30,12 @@ test('gateway image errors stay visible and requests are never retried',async t=
   await assert.rejects(generateCodexImage({baseURL:'',apiKey:'test',prompt:'cat'}),/账号额度不足/);
   assert.equal(calls,1);
 });
+test('ChatGPT workspace image tests use the exclusive API namespace',async t=>{
+  let endpoint;
+  t.mock.method(globalThis,'fetch',async url=>{endpoint=url;return Response.json({data:[{b64_json:png}]});});
+  await generateCodexImage({baseURL:'http://127.0.0.1:18887',apiKey:'test-key',prompt:'cat',scope:'codex'});
+  assert.equal(endpoint,'http://127.0.0.1:18887/codex/v1/images/generations');
+});
 test('cancel and timeout abort image requests',async t=>{
   t.mock.method(globalThis,'fetch',async(_url,{signal})=>new Promise((resolve,reject)=>{
     if(signal.aborted)return reject(signal.reason);

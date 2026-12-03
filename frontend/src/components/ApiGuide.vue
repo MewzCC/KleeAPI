@@ -4,7 +4,7 @@ import { names, session } from '../modules/session'
 import { copy } from '../modules/workspace'
 import { useGuide } from '../modules/guide'
 import type { Model, Platform } from '../types'
-const props = defineProps<{ platform: Platform; models: Model[]; selected: string; testRevision: number; canConfirm: boolean; clientConfirmed: boolean; guided: boolean }>()
+const props = defineProps<{ platform: Platform; scope?: 'codex'; models: Model[]; selected: string; testRevision: number; canConfirm: boolean; clientConfirmed: boolean; guided: boolean }>()
 const emit = defineEmits<{ testResult: [model: string, revision: number, success: boolean]; modelChanged: [model: string]; confirmClient: [confirmed: boolean]; configCopied: []; chatClosed: [] }>()
 const { model, prompt, stream, maxTokens, open, input, loading, message, bubbles, base, json, curl, send, stop, clear } = useGuide(props, (id, revision, success) => emit('testResult', id, revision, success))
 const clientHeading = ref<HTMLElement>()
@@ -24,10 +24,10 @@ async function copyConfig(includeStream = false) {
 }
 </script>
 <template>
-  <section class="panel"><div class="section-heading"><div><h2>API 接入指南</h2><p class="muted">OpenAI 兼容格式 · 示例使用占位 Key</p></div><el-button @click="copy(base)">复制 Base URL</el-button></div><code class="endpoint">{{ base }}</code><p class="muted">{{ platform === 'gateway' ? '应用只需配置此网关地址与网关 API Key，即可统一调用已接入的各平台模型。' : '此地址仅用于 ' + names[platform] + '，请搭配 ' + names[platform] + ' API Key。其他平台需分别配置地址与 Key，也可使用网关统一接入。' }}</p><p class="muted">模型目录：{{ base }}/models<br>对话接口：{{ base }}/chat/completions</p>
+  <section class="panel"><div class="section-heading"><div><h2>API 接入指南</h2><p class="muted">OpenAI 兼容格式 · 示例使用占位 Key</p></div><el-button @click="copy(base)">复制 Base URL</el-button></div><code class="endpoint">{{ base }}</code><p class="muted">{{ scope === 'codex' ? '此地址仅调用 ChatGPT / Codex 账号，使用当前网关 API Key。' : platform === 'gateway' ? '应用只需配置此网关地址与网关 API Key，即可统一调用已接入的各平台模型。' : '此地址仅用于 ' + names[platform] + '，请搭配 ' + names[platform] + ' API Key。其他平台需分别配置地址与 Key，也可使用网关统一接入。' }}</p><p class="muted">模型目录：{{ base }}/models<br>对话接口：{{ base }}/chat/completions</p>
     <el-alert v-if="platform === 'qoder'" title="Qoder 支持工具、图片与推理参数；temperature 和 top_p 当前不映射到上游。" type="info" :closable="false" />
     <el-alert v-else-if="platform !== 'gateway'" title="请求参数的实际支持范围和行为取决于平台上游与所选模型。" type="info" :closable="false" />
-    <el-form label-position="top" class="guide-form"><el-form-item label="模型 ID"><el-select v-model="model" filterable allow-create default-first-option placeholder="输入模型 ID" :disabled="loading" @change="emit('modelChanged', $event)"><el-option v-for="m in models" :key="m.id" :label="m.id" :value="m.id" /></el-select></el-form-item><el-form-item label="max_tokens（可选）"><el-input-number v-model="maxTokens" :min="1" :precision="0" :disabled="loading" /></el-form-item><el-form-item label="流式响应"><el-switch v-model="stream" :disabled="loading" /></el-form-item><el-form-item label="示例消息" class="full"><el-input v-model="prompt" type="textarea" :rows="2" /></el-form-item></el-form>
+    <el-form label-position="top" class="guide-form"><el-form-item label="模型 ID"><el-select v-model="model" filterable allow-create default-first-option placeholder="输入模型 ID" :disabled="loading" @change="emit('modelChanged', $event)"><el-option v-for="m in models" :key="m.id" :label="m.id" :value="m.id" /></el-select></el-form-item><el-form-item v-if="scope !== 'codex'" label="max_tokens（可选）"><el-input-number v-model="maxTokens" :min="1" :precision="0" :disabled="loading" /></el-form-item><el-form-item label="流式响应"><el-switch v-model="stream" :disabled="loading" /></el-form-item><el-form-item label="示例消息" class="full"><el-input v-model="prompt" type="textarea" :rows="2" /></el-form-item></el-form>
     <el-tabs><el-tab-pane label="cURL"><div class="code-heading"><span>Bash</span><el-button @click="copy(curl)">复制命令</el-button></div><pre>{{ curl }}</pre></el-tab-pane><el-tab-pane label="请求 JSON"><el-button @click="copy(json)">复制 JSON</el-button><pre>{{ json }}</pre></el-tab-pane></el-tabs>
   </section>
   <section class="panel client-config" aria-labelledby="client-config-title">

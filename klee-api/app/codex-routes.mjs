@@ -4,7 +4,7 @@ import {ApiError,json,readBody} from './http.mjs';
 import {usageFields} from './gateway-usage.mjs';
 
 /** Codex 使用账号限额窗口，与原有积分号池独立调度。 */
-export function createCodexRoutes({base,executable,provider=createCodexProvider({base,executable}),usageLog,controllers,timeoutMs}={}) {
+export function createCodexRoutes({base,executable,provider=createCodexProvider({base,executable}),usageLog,controllers,timeoutMs,maxRequestBytes=32*1024*1024}={}) {
   async function completion(req,res,body,image=false){
     const controller=new AbortController();controllers.add(controller);
     const timer=setTimeout(()=>controller.abort(new ApiError('Codex 请求超时，未自动重试',504,'codex_timeout')),timeoutMs);
@@ -40,11 +40,23 @@ export function createCodexRoutes({base,executable,provider=createCodexProvider(
     snapshot:()=>provider.snapshot(),
     completion,
     async handle(req,res,path){
+      if(path==='/codex/v1/models'&&req.method==='GET'){
+        const state=await provider.status();
+        if(!state.available)throw new ApiError(state.error?.message||'Codex 运行时不可用',503,state.error?.code||'codex_runtime_unavailable');
+        if(!state.connected)throw new ApiError('请先在 ChatGPT 工作区完成官方登录',401,'codex_login_required');
+        if(state.modelsError)throw new ApiError(state.modelsError,502,'codex_model_catalog_unavailable');
+        json(res,200,{object:'list',data:state.models});return true;
+      }
+      if(path==='/codex/v1/chat/completions'&&req.method==='POST'){
+        const body=await readBody(req,maxRequestBytes);
+        if(typeof body?.model!=='string'||!body.model.startsWith('codex/')||body.model==='codex/image-generation')throw new ApiError('ChatGPT 专属接口需要 codex/ 文本模型 ID',400,'codex_invalid_request');
+        await completion(req,res,body);return true;
+      }
       if(path==='/api/codex/status'&&req.method==='GET'){json(res,200,await provider.status());return true;}
       if(path==='/api/codex/login'&&req.method==='POST'){await readBody(req,4096);json(res,200,await provider.login());return true;}
       if(path==='/api/codex/login'&&req.method==='DELETE'){json(res,200,await provider.cancelLogin());return true;}
       if(path==='/api/codex/logout'&&req.method==='POST'){await readBody(req,4096);json(res,200,await provider.logout());return true;}
-      if(path==='/v1/images/generations'&&req.method==='POST'){await completion(req,res,await readBody(req,1024*1024),true);return true;}
+      if(['/v1/images/generations','/codex/v1/images/generations'].includes(path)&&req.method==='POST'){await completion(req,res,await readBody(req,1024*1024),true);return true;}
       return false;
     },
     close:()=>provider.close(),

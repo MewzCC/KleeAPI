@@ -3,7 +3,7 @@ import {computed,onBeforeUnmount,onDeactivated,ref} from 'vue'
 import {generateCodexImage} from '../modules/codex-image'
 import {baseURL,safe,session} from '../modules/session'
 
-const props=defineProps<{connected:boolean;supported:boolean;pending:boolean}>()
+const props=defineProps<{connected:boolean;supported:boolean;pending:boolean;scope?:'codex'}>()
 const emit=defineEmits<{busy:[value:boolean];generated:[]}>()
 const prompt=ref('一只橘猫坐在窗台上，温暖的午后阳光，水彩插画。')
 const generating=ref(false),error=ref(''),status=ref(''),preview=ref(''),filename=ref('')
@@ -17,7 +17,7 @@ async function generate(){
   generating.value=true;emit('busy',true);error.value='';status.value='正在生成图片，请稍候…'
   let next=''
   try{
-    const result=await generateCodexImage({baseURL:baseURL('gateway'),apiKey:session.keys.gateway,prompt:prompt.value,signal:current.signal})
+    const result=await generateCodexImage({baseURL:baseURL('gateway'),apiKey:session.keys.gateway,prompt:prompt.value,signal:current.signal,scope:props.scope})
     next=URL.createObjectURL(result.blob)
     const image=new Image();image.src=next
     await image.decode().catch(()=>{throw new Error('返回的图片无法解码，请重试。')})

@@ -1,38 +1,39 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onDeactivated, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import KeyPanel from '../components/KeyPanel.vue'
 import ApiGuide from '../components/ApiGuide.vue'
 import ThemeToggle from '../components/ThemeToggle.vue'
 import ConsoleIcon from '../components/ConsoleIcon.vue'
+import WorkspaceSidebar from '../components/WorkspaceSidebar.vue'
 import WorkspaceOverview from '../components/WorkspaceOverview.vue'
 import OnboardingProgress from '../components/OnboardingProgress.vue'
 import CheckinPanel from '../components/CheckinPanel.vue'
 import BalanceProgress from '../components/BalanceProgress.vue'
 import CodexQuotaSummary from '../components/CodexQuotaSummary.vue'
 import { accountEligible as eligible } from '../modules/balance'
-import { sidebarCollapsed, toggleSidebar } from '../modules/sidebar'
-import { baseURL, date, names, number, platformLink, platforms, portalLink, safe, session, statusName } from '../modules/session'
+import { sidebarCollapsed } from '../modules/sidebar'
+import { baseURL, date, names, number, platformLink, safe, session, statusName } from '../modules/session'
 import { copy, feedback, useWorkspace } from '../modules/workspace'
 import { onboardingCompletion, saveOnboardingCompletion } from '../modules/onboarding-sync'
 import { getOnboarding, modelConnection, type OnboardingAction } from '../modules/onboarding'
 import type { Account, Platform } from '../types'
-const route = useRoute()
+const route = useRoute(), router = useRouter()
 const p = route.params.platform as Platform
 const { accounts, catalog, pool, quota, checkins, checkinRows, credential, login, region, tab, auto, errors, busy, warning, refresh, refreshPool, refreshAccounts, refreshModels, refreshQuota, refreshCheckins, claim, action, importCredential, readFile, download, startLogin, cancelLogin } = useWorkspace(p)
 const search = ref(''), selected = ref(''), accountSearch = ref(''), accountState = ref('all'), connecting = ref(false)
 const apiGuide = ref<InstanceType<typeof ApiGuide>>()
 const GatewayUsagePanel = defineAsyncComponent(() => import('../components/GatewayUsagePanel.vue'))
 const AutoModelsPanel = defineAsyncComponent(() => import('../components/AutoModelsPanel.vue'))
-const CodexPanel = defineAsyncComponent(() => import('../components/CodexPanel.vue'))
+
 const usageGroup = ref('')
 function openGroupUsage(model: string) {
   usageGroup.value = model
   tab.value = 'usage'
 }
 watch(tab, value => { if (value !== 'usage') usageGroup.value = '' })
-const tabs = computed(() => [{ id: 'overview', label: '工作台' }, ...(p === 'gateway' ? [{ id: 'pool', label: '跨平台号池' }] : [{ id: 'accounts', label: '账号管理' }]), { id: 'checkin', label: '签到中心' }, { id: 'models', label: '模型目录' }, ...(p === 'gateway' ? [{ id: 'codex', label: 'ChatGPT / Codex' }, { id: 'auto-models', label: '自动模型' }, { id: 'usage', label: '调用统计' }] : [{ id: 'quota', label: '额度监控' }]), { id: 'guide', label: 'API 接入' }, { id: 'settings', label: '连接设置' }])
+const tabs = computed(() => [{ id: 'overview', label: '工作台' }, ...(p === 'gateway' ? [{ id: 'pool', label: '跨平台号池' }] : [{ id: 'accounts', label: '账号管理' }]), { id: 'checkin', label: '签到中心' }, { id: 'models', label: '模型目录' }, ...(p === 'gateway' ? [{ id: 'auto-models', label: '自动模型' }, { id: 'usage', label: '调用统计' }] : [{ id: 'quota', label: '额度监控' }]), { id: 'guide', label: 'API 接入' }, { id: 'settings', label: '连接设置' }])
 const filteredAccounts = computed(() => accounts.value.filter(a => `${a.nickname || ''} ${a.email || ''} ${a.uid} ${a.region || ''}`.toLowerCase().includes(accountSearch.value.toLowerCase()) && (accountState.value === 'all' || accountState.value === 'enabled' && a.enabled !== false || accountState.value === 'attention' && (a.status !== 'ready' || a.enabled === false))))
 const models = computed(() => (p === 'gateway' ? pool.value?.models || [] : catalog.value?.data || []).filter(model => model.availableAccounts === undefined || model.availableAccounts > 0))
 const confirmedModel = ref(''), tested = ref(false), clientConfirmed = ref(false), testRevision = ref(0)
@@ -120,7 +121,7 @@ const pagedModels = computed(() => filtered.value.slice((modelPage.value - 1) * 
 watch([search, modelPageSize], () => { modelPage.value = 1 })
 watch(() => filtered.value.length, total => { modelPage.value = Math.min(modelPage.value, Math.max(1, Math.ceil(total / modelPageSize.value))) })
 const title = computed(() => tabs.value.find(t => t.id === tab.value)?.label || '')
-const descriptions: Record<string, string> = { codex: '使用 ChatGPT 账号连接 Codex 文本与生图能力。', overview: '账号、签到与模型接入，常用操作都在这里。', pool: '掌握各平台账号的调度资格与可用模型。', accounts: '连接账号、切换当前账号，保持授权有效。', models: '找到合适的模型，一步带入 API 示例。', 'auto-models': '为常用任务配置固定模型 ID，按候选顺序自动切换。', checkin: '集中领取奖励，清楚了解每个账号的处理结果。', quota: '按实际单位查看额度与使用情况。', usage: '查看网关调用、Token 与平台上报积分。', guide: '复制接入参数，或发送消息验证配置。', settings: '管理当前平台的 API Key 与本地连接信息。' }
+const descriptions: Record<string, string> = { overview: '账号、签到与模型接入，常用操作都在这里。', pool: '掌握各平台账号的调度资格与可用模型。', accounts: '连接账号、切换当前账号，保持授权有效。', models: '找到合适的模型，一步带入 API 示例。', 'auto-models': '为常用任务配置固定模型 ID，按候选顺序自动切换。', checkin: '集中领取奖励，清楚了解每个账号的处理结果。', quota: '按实际单位查看额度与使用情况。', usage: '查看网关调用、Token 与平台上报积分。', guide: '复制接入参数，或发送消息验证配置。', settings: '管理当前平台的 API Key 与本地连接信息。' }
 const quotaTotals = computed(() => {
   const groups = new Map<string, { sum: number; known: number; count: number }>()
   for (const account of quota.value?.accounts || []) {
@@ -133,7 +134,7 @@ const quotaTotals = computed(() => {
   return Array.from(groups, ([unit, group]) => ({ unit, ...group }))
 })
 function selectModel(id: string) {
-  if (id === 'codex/image-generation') { tab.value = 'codex'; void copy(id); return }
+  if (id === 'codex/image-generation') { void router.push(platformLink('codex', 'image')); return }
   confirmedModel.value = id
   selected.value = id
   if (guided.value) { void returnToOnboarding(); return }
@@ -149,12 +150,7 @@ function addAccount() { tab.value = 'accounts'; connecting.value = true; setTime
 <template>
   <div class="workspace console-workspace" :class="[p, { 'sidebar-collapsed': sidebarCollapsed }]">
     <a class="skip-link" href="#workspace-content">跳到主要内容</a>
-    <aside class="sidebar">
-      <div class="sidebar-heading"><RouterLink class="brand" :to="portalLink()" aria-label="KleeAPI 首页"><span class="brand-mark">K</span><span class="sidebar-text">KleeAPI<small>LOCAL CONSOLE</small></span></RouterLink><button class="sidebar-toggle" type="button" :aria-label="sidebarCollapsed ? '展开导航栏' : '折叠导航栏'" :title="sidebarCollapsed ? '展开导航栏' : '折叠导航栏'" :aria-expanded="!sidebarCollapsed" aria-controls="sidebar-navigation" @click="toggleSidebar"><ConsoleIcon :name="sidebarCollapsed ? 'expand' : 'collapse'" :size="18" /></button></div>
-      <div class="platform-switcher"><p class="nav-label">切换平台</p><RouterLink v-for="platform in platforms" :key="platform" :to="platformLink(platform)" :class="{ current: platform === p && !(p === 'gateway' && tab === 'codex') }" :aria-label="names[platform]" :title="names[platform]" :aria-current="platform === p && !(p === 'gateway' && tab === 'codex') ? 'true' : undefined"><span class="platform-dot" :class="platform" /><span class="platform-short" aria-hidden="true">{{ platform === 'gateway' ? 'K' : names[platform].slice(0, 1) }}</span><span class="sidebar-text">{{ names[platform] }}</span><span v-if="platform === p && !(p === 'gateway' && tab === 'codex')" class="switch-current">当前</span></RouterLink><RouterLink :to="platformLink('gateway', 'codex')" :class="{ current: p === 'gateway' && tab === 'codex' }" aria-label="ChatGPT / Codex" title="ChatGPT / Codex" :aria-current="p === 'gateway' && tab === 'codex' ? 'page' : undefined"><span class="platform-dot codex" /><span class="platform-short" aria-hidden="true">C</span><span class="sidebar-text">ChatGPT / Codex</span><span v-if="p === 'gateway' && tab === 'codex'" class="switch-current">当前</span></RouterLink></div>
-      <p class="nav-label">{{ p === 'gateway' && tab === 'codex' ? 'ChatGPT / Codex' : names[p] }}</p><nav id="sidebar-navigation" aria-label="工作空间导航"><button v-for="item in tabs.filter(item => item.id !== 'codex')" :key="item.id" :class="{ active: tab === item.id }" :aria-label="item.label" :title="item.label" :aria-current="tab === item.id ? 'page' : undefined" @click="tab = item.id"><ConsoleIcon :name="item.id" :size="18" /><span class="sidebar-text">{{ item.label }}</span><span v-if="item.id === 'accounts' && accounts.length" class="nav-count sidebar-text">{{ accounts.length }}</span></button></nav>
-      <div class="sidebar-bottom"><RouterLink class="sidebar-home" :to="portalLink()" aria-label="所有平台" title="所有平台"><ConsoleIcon name="back" :size="16" /><span class="sidebar-text">所有平台</span></RouterLink><span class="local-label"><i /> 本地工作空间</span><code>{{ baseURL(p) }}</code></div>
-    </aside>
+    <WorkspaceSidebar :platform="p" v-model:tab="tab" :tabs="tabs" :account-count="accounts.length" />
     <main id="workspace-content" class="workspace-main" tabindex="-1"><header class="workspace-top"><div class="breadcrumbs">{{ names[p] }}<span>/</span><strong>{{ title }}</strong></div><div class="theme-header-actions"><span class="local-label"><i /> 本地运行</span><ThemeToggle /></div>
       <section v-if="!onboardingCompletion.completed && (fromGateway || (guided && tab !== 'overview'))" class="setup-progress" aria-label="首次接入进度">
         <template v-if="fromGateway">
@@ -181,8 +177,6 @@ function addAccount() { tab.value = 'accounts'; connecting.value = true; setTime
     <template v-if="tab === 'settings'"><KeyPanel :platform="p" @saved="connectionSaved" /><section class="panel"><div class="section-heading"><h2>本地连接信息</h2><el-tag effect="plain">{{ p === 'gateway' && session.gatewayLanAccess ? '局域网 API 已开启' : '仅监听本机' }}</el-tag></div><div class="settings-row"><span>服务地址</span><code>{{ baseURL(p) }}</code><el-button text @click="copy(baseURL(p))">复制</el-button></div><div class="settings-row"><span>API Base URL</span><code>{{ baseURL(p) }}/v1</code><el-button text @click="copy(baseURL(p) + '/v1')">复制</el-button></div><div v-for="address in p === 'gateway' ? session.gatewayLanBaseURLs : []" :key="address" class="settings-row"><span>局域网 Base URL</span><code>{{ address }}</code><el-button text @click="copy(address)">复制</el-button></div><p v-if="p === 'gateway' && session.gatewayLanAccess" class="muted">同一局域网的客户端使用上述地址和网关 API Key。登录与账号管理请在本机控制台操作。</p><div class="settings-row"><span>界面外观</span><ThemeToggle /></div></section></template>
     <GatewayUsagePanel v-if="p === 'gateway' && tab === 'usage'" :initial-group="usageGroup" />
     <KeepAlive><AutoModelsPanel v-if="p === 'gateway' && tab === 'auto-models'" @changed="refreshPool()" @usage="openGroupUsage" /></KeepAlive>
-
-    <CodexPanel v-if="p === 'gateway' && tab === 'codex'" />
     <section v-if="tab === 'pool'" class="panel"><div class="section-heading"><div><h2>跨平台号池</h2><p class="muted">{{ pool ? '更新于 ' + date(pool.fetchedAt) : '保存网关 Key 后读取实际号池。' }}</p></div><el-button :disabled="!session.keys[p]" :loading="busy.pool" @click="refreshPool(true)">刷新号池</el-button></div><el-alert v-if="errors.pool" :title="errors.pool + (pool ? ' 显示上次快照，当前可用性待确认。' : '')" type="error" :closable="false" /><div class="stats"><div><span>已连接账号</span><strong>{{ pool ? pool.accounts.length : '—' }}</strong></div><div><span>可参与调度</span><strong>{{ pool ? pool.accounts.filter(eligible).length : '—' }}</strong></div><div><span>发现模型</span><strong>{{ pool ? models.length : '—' }}</strong></div></div><el-alert v-for="error in pool?.platforms?.filter(x => x.error)" :key="error.platform" :title="names[error.platform] + '：' + safe(error.error)" type="warning" :closable="false" /><div v-if="pool?.accounts.length" class="rows"><article v-for="a in pool.accounts" :key="a.platform + ':' + a.uid" class="account-row"><span class="avatar">{{ (a.nickname || names[a.platform || 'gateway']).slice(0, 1) }}</span><div class="account-info"><h3>{{ a.nickname || a.uid }} <el-tag :type="eligible(a) ? 'success' : 'warning'">{{ a.enabled === false ? '已停用' : a.status === 'expired' ? '认证失效' : eligible(a) ? (a.platform === 'codex' ? '可调用' : '可参与调度') : '暂不可调度' }}</el-tag></h3><p class="muted">{{ names[a.platform || 'gateway'] }}<template v-if="a.platform !== 'codex'"> · {{ a.region || '未知区域' }} · {{ a.uid }}</template></p><CodexQuotaSummary v-if="a.platform === 'codex'" :plan="a.plan" :windows="a.quotaWindows" /><div class="pool-account-meta"><BalanceProgress v-if="a.platform !== 'codex'" :account="a" /><span>· {{ a.models?.length ?? '未知' }} 个模型 · 处理中 {{ a.inFlight ?? 0 }}</span></div><p v-if="a.quotaError || a.modelsError" class="error-text">{{ a.quotaError ? '额度：' + safe(a.quotaError) : '' }} {{ a.modelsError ? '模型：' + safe(a.modelsError) : '' }}</p></div></article></div><el-empty v-else description="暂无账号。请在各平台管理页连接账号。" /></section>
 
     <template v-if="tab === 'accounts'">

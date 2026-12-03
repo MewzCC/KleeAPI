@@ -17,8 +17,8 @@ test('LAN is opt-in and configuration accepts only a boolean',async t=>{
 test('LAN admits private IPv4 clients only on model API routes and actual interface hosts',()=>{
  const network=gatewayNetwork({ports:{gateway:18887},gateway:{lanAccess:true}},{interfaces});
  assert.equal(network.host,'0.0.0.0');assert.deepEqual(network.baseURLs,['http://192.168.31.187:18887/v1']);
- for(const path of ['/v1/models','/v1/chat/completions','/v1/images/generations'])assert.doesNotThrow(()=>network.check(request(path),path));
- for(const path of ['/admin','/api/key/local','/api/config','/api/codex/login','/api/gateway/usage','/api/key'])assert.throws(()=>network.check(request(path),path),e=>e.code==='local_console_required');
+ for(const path of ['/v1/models','/v1/chat/completions','/v1/images/generations','/codex/v1/models','/codex/v1/chat/completions','/codex/v1/images/generations'])assert.doesNotThrow(()=>network.check(request(path),path));
+ for(const path of ['/admin','/admin/codex','/api/key/local','/api/config','/api/codex/login','/api/gateway/usage','/api/key','/codex/api/key/local'])assert.throws(()=>network.check(request(path),path),e=>e.code==='local_console_required');
  for(const host of ['evil.example:18887','192.168.31.200:18887','8.8.8.8:18887'])assert.throws(()=>network.check(request('/v1/models',{host}),'/v1/models'),e=>e.code==='invalid_host');
  for(const peer of ['8.8.8.8','198.18.0.2','::1'])assert.throws(()=>network.check(request('/v1/models',{peer}),'/v1/models'));
  assert.doesNotThrow(()=>network.check(request('/v1/models',{peer:'::ffff:192.168.31.20'}),'/v1/models'));
