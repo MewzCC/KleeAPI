@@ -17,9 +17,10 @@ const node=process.execPath;
 export async function preflightPorts(ports){
   const probes=[];
   try{
-    for(const port of ports){
+    for(const entry of ports){
+      const {port,host='127.0.0.1'}=typeof entry==='number'?{port:entry}:entry;
       const server=createNetServer();probes.push(server);
-      await new Promise((resolve,reject)=>{server.once('error',()=>reject(Error(`端口 ${port} 已占用或不可监听，请先关闭占用程序或修改 klee-config.json。`)));server.listen(port,'127.0.0.1',resolve);});
+      await new Promise((resolve,reject)=>{server.once('error',()=>reject(Error(`端口 ${port} 已占用或不可监听，请先关闭占用程序或修改 klee-config.json。`)));server.listen(port,host,resolve);});
     }
   }finally{await Promise.all(probes.filter(server=>server.listening).map(server=>new Promise(resolve=>server.close(resolve))));}
 }
@@ -27,7 +28,7 @@ export async function preflightPorts(ports){
 /** 固定所有子进程的入口，保证关闭时只处理当前管理器创建的进程。 */
 export function serviceSpecs(config,dev=false){
   const services=['workbuddy','trae','qoder'].map(name=>({name,port:config.ports[name],args:[join(root,'klee-api','app','server.mjs'),'--provider',name]}));
-  services.push({name:'gateway',port:config.ports.gateway,args:[join(root,'klee-api','app','gateway.mjs')]});
+  services.push({name:'gateway',port:config.ports.gateway,host:config.gateway.lanAccess?'0.0.0.0':'127.0.0.1',args:[join(root,'klee-api','app','gateway.mjs')]});
   if(dev)services.push({name:'frontend',port:15173,cwd:join(root,'frontend'),args:[join(root,'frontend','node_modules','vite','bin','vite.js'),'--host','127.0.0.1','--port','15173','--strictPort']});
   return services;
 }
@@ -93,7 +94,7 @@ export async function runManager({dev=false,browser=true,spawnProcess=spawn,chec
   else if(!existsSync(join(root,'frontend','dist','index.html')))throw Error('缺少 frontend/dist/index.html，请先运行 npm run setup 和 npm run build。');
   const services=serviceSpecs(config,dev);
   if(new Set(services.map(service=>service.port)).size!==services.length)throw Error('开发端口 15173 不能与配置中的服务端口重复。');
-  await preflightPorts(services.map(service=>service.port));
+  await preflightPorts(services.map(service=>({port:service.port,host:service.host})));
   mkdirSync(join(root,'runtime'),{recursive:true});mkdirSync(join(root,'runtime','logs'),{recursive:true});
   const state={root:identity,pid:process.pid,port:0,token:randomBytes(32).toString('hex'),instance:randomBytes(16).toString('hex'),mode:dev?'development':'production',status:'starting',children:[]};
   const children=[];let stopping=false;let failure;let finish;

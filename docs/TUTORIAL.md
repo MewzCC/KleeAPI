@@ -204,7 +204,7 @@ http://127.0.0.1:18887/v1/chat/completions
 | Trae | `http://127.0.0.1:17864/v1` | Trae Key |
 | Qoder | `http://127.0.0.1:17865/v1` | Qoder Key |
 
-这些地址供同一台电脑上的客户端使用。服务只监听本机，手机、其他电脑或独立容器里的 `127.0.0.1` 都不是这台电脑上的 KleeAPI。
+这些回环地址供同一台电脑上的客户端使用。手机、其他电脑或独立容器里的 `127.0.0.1` 都不是这台电脑上的 KleeAPI。局域网设备接入时，在 `klee-config.json` 的 `gateway` 中添加 `"lanAccess": true` 并重启，然后到本机「统一网关 → 连接设置」复制局域网 Base URL，客户端同时填写网关 API Key。局域网开放模型列表、文本/流式及生图转发；登录、账号和密钥管理仍需使用服务端电脑的本机控制台。若 Windows 防火墙开启，仅需放行网关 TCP 端口的本地子网入站。
 
 需要 PowerShell、curl 示例，或想了解流式响应、工具调用等参数，可以继续看 [API 接入指南](API-GUIDE.md)。页面生成的示例使用 `klee-YOUR_API_KEY` 作为占位符，复制到自己的程序后记得替换。
 
@@ -370,7 +370,7 @@ GitHub Actions 的「Windows portable release」支持手动执行或推送与�
 
 ## ChatGPT / Codex 接入
 
-1. 安装或使用现有的[官方 Codex 运行时](https://github.com/openai/codex)。本功能的工具隔离针对 **0.171.0-alpha.13.2** 验证，其他版本会在模型请求前明确拒绝；运行 `codex --version` 可查看版本。Windows 便携包不会捆绑你的 Codex 程序或 ChatGPT 登录。
+1. 安装或使用现有的[官方 Codex 运行时](https://github.com/openai/codex)。不要求精确版本号；运行时需支持所用 app-server 协议和工具隔离配置，模型调用前会检查实际生效配置。运行 `codex --version` 可查看版本；协议不兼容的版本仍可能无法接入。Windows 便携包不会捆绑你的 Codex 程序或 ChatGPT 登录。
 2. 重启 KleeAPI，点击左侧「切换平台 → ChatGPT / Codex」，确认已保存网关 Key。
 3. 点击「ChatGPT 网页登录」，会直接打开官方授权网页（新窗口被拦截时可使用页面上的官方链接），在浏览器选择自己的账号完成授权。页面会自动检查结果。授权由官方运行时管理，不需要把桌面端令牌粘贴给 KleeAPI。
 4. 登录后刷新状态，查看套餐、额度窗口和可用模型；「跨平台号池」也会展示该账号的套餐、5 小时额度、周额度及各自重置时间。文本客户端继续使用网关 Base URL 与网关 Key，模型使用页面复制的 `codex/` 完整 ID。

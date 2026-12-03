@@ -15,6 +15,7 @@ import { captureConversation } from "./conversation.mjs";
 import { checkinTarget } from "./checkin.mjs";
 import { createAutoModelStore } from './auto-models.mjs';
 import { createCodexRoutes } from './codex-routes.mjs';
+import { gatewayNetwork } from './network.mjs';
 
 const platforms = { workbuddy: "WorkBuddy", trae: "Trae", qoder: "Qoder" };
 const keyPattern = /^klee-[\x21-\x7e]{3,251}$/;
@@ -262,6 +263,7 @@ export async function createGateway({
     throw new ApiError("Invalid queue capacity", 500, "invalid_config");
   const config = loadConfig(base),
     port = config.ports.gateway;
+  const network = gatewayNetwork(config);
   const keyFile = join(base, "Gateway-Chat", "data", "Gateway", "api-key.txt");
   const memoryKey = apiKey !== undefined;
   if (!memoryKey) {
@@ -952,12 +954,11 @@ export async function createGateway({
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
     try {
-      if (
-        !["127.0.0.1:" + port, "localhost:" + port].includes(req.headers.host)
-      )
-        throw new ApiError("Invalid loopback Host", 400, "invalid_host");
+      const url = new URL(req.url, "http://127.0.0.1:" + port),
+        path = url.pathname;
+      network.check(req, path);
       if (req.headers.origin) {
-        if (!origins.has(req.headers.origin))
+        if (!origins.has(req.headers.origin) && !network.allowsOrigin(req.headers.origin, path))
           throw new ApiError("Origin is not allowed", 403, "invalid_origin");
         res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
         res.setHeader("Vary", "Origin");
@@ -971,8 +972,6 @@ export async function createGateway({
         res.end();
         return;
       }
-      const url = new URL(req.url, "http://127.0.0.1:" + port),
-        path = url.pathname;
       if (req.method === "GET" && path === "/") {
         res.writeHead(302, { Location: "/admin" });
         res.end();
@@ -1013,6 +1012,8 @@ export async function createGateway({
           name: "KleeAPI",
           platform: "gateway",
           ports: config.ports,
+          gatewayLanAccess: config.gateway.lanAccess,
+          gatewayLanBaseURLs: network.baseURLs,
           onboarding: readOnboarding(base),
         });
       if (req.method === 'POST' && path === '/api/key/local') return await localKey(req, res, origins, () => apiKey, value => {
@@ -1157,7 +1158,7 @@ export async function createGateway({
     listen() {
       return new Promise((resolve, reject) => {
         server.once("error", reject);
-        server.listen(port, "127.0.0.1", () => {
+        server.listen(port, network.host, () => {
           server.off("error", reject);
           resolve();
         });

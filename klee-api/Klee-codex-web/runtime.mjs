@@ -6,11 +6,7 @@ import {createCodexRpc,canceled} from './rpc.mjs';
 import {ApiError} from '../app/http.mjs';
 import {atomicWrite} from '../app/store.mjs';
 
-// 工具目录格式及关闭行为已用此版本的真实运行时和本地伪上游验证；升级需重新验证。
-export const verifiedVersion='0.171.0-alpha.13.2';
-export function assertVerifiedVersion(userAgent){
-  if(String(userAgent||'').match(/^[^/]+\/([^\s]+)/)?.[1]!==verifiedVersion)throw new ApiError('此 Codex 版本尚未通过本地工具隔离验证，需要 '+verifiedVersion,503,'codex_safety_unverified');
-}
+// 兼容性以实际协议、模型元数据及生效的隔离配置为准，不按版本号拒绝运行时。
 export function assertIsolatedConfig(config){
   if(!config||['shell_tool','unified_exec','code_mode_host','apps','plugins'].some(key=>config.features?.[key]!==false)||config.project_doc_max_bytes!==0||Object.values(config.mcp_servers||{}).some(server=>server.enabled!==false)||(config.notify?.length||0)>0)throw new ApiError('运行时仍有全局工具或命令配置，已停止模型请求',503,'codex_safety_unverified');
 }
@@ -72,8 +68,7 @@ export function createCodexRuntime({base,executable,rpcFactory=createCodexRpc}={
     async reset(){await creating?.catch(()=>{});unsubscribe?.();const previous=rpc;rpc=null;await previous?.close();},
     async prepare(model,signal) {
       const check=()=>{if(signal?.aborted)throw signal.reason instanceof ApiError?signal.reason:canceled();};check();
-      const info=await (await make()).start();
-      check();assertVerifiedVersion(info?.userAgent);
+      await (await make()).start();check();
       const cache=join(home,'models_cache.json');let input;
       try{if(statSync(cache).size>8*1024*1024)throw Error();input=JSON.parse(readFileSync(cache,'utf8'));}
       catch{throw new ApiError('尚未取得此账号的完整模型目录，请登录后刷新；为保证工具隔离，暂不提交模型请求',503,'codex_safety_unverified');}
