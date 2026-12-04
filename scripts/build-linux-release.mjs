@@ -7,10 +7,13 @@ import {spawnSync} from 'node:child_process';
 import {stageRelease} from './build-release.mjs';
 import {root} from '../klee-api/app/config.mjs';
 
+// Windows 自带 bsdtar；不使用 PATH 中可能缺少配套 DLL 的 Git/MSYS 版本。
+export const tarCommand=process.platform==='win32'?join(process.env.SystemRoot,'System32','tar.exe'):'tar';
+
 function run(command,args,options={}){
   const result=spawnSync(command,args,{cwd:root,encoding:'utf8',windowsHide:true,...options});
   if(result.error)throw result.error;
-  if(result.status!==0)throw Error('Linux 发布步骤失败：'+basename(command)+'\n'+(result.stderr||result.stdout||'无命令输出'));
+  if(result.status!==0)throw Error('Linux 发布步骤失败：'+basename(command)+' (exit '+result.status+', signal '+result.signal+')\n'+(result.stderr||result.stdout||'无命令输出'));
 }
 
 /** Linux 包使用目标机 Node，只从现有应用白名单取文件。 */
@@ -28,7 +31,7 @@ export async function createLinuxArchive({source=root,output=join(source,'output
     const manifest=await stageRelease({source,destination:join(staging,name),platform:'linux',arch});
     const temporary=join(staging,name+'.tar.gz');
     // Git for Windows 的 GNU tar 会把 C: 解释为远程主机；归档路径使用相对名称。
-    run('tar',['-czf',basename(temporary),name],{cwd:staging});
+    run(tarCommand,['-czf',basename(temporary),name],{cwd:staging});
     const checksum=createHash('sha256').update(await readFile(temporary)).digest('hex');
     await copyFile(temporary,archive,constants.COPYFILE_EXCL);
     await writeFile(archive+'.sha256',checksum+'  '+basename(archive)+'\n',{flag:'wx'});
