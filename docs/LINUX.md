@@ -70,7 +70,7 @@ Codex 生成图片在本机保留 14 天，服务启动时及运行期间每天�
 
 ## 制作与验证发布包
 
-在源码构建机安装 npm 依赖，执行：
+在 Linux 源码构建机安装 npm 依赖，执行（归档使用原生 Linux tar 保留 POSIX 文件权限）：
 
 ```bash
 npm run release:linux

@@ -164,14 +164,14 @@ test('Linux arm64 releases validate the matching architecture and reject unsuppo
   await assert.rejects(stageRelease({...other,platform:'linux',arch:'ia32'}),/架构|平台/);
 });
 
-test('Linux archive creation produces a verifiable clean tarball and refuses replacement',async t=>{
-  const {createLinuxArchive,tarCommand}=await import('../scripts/build-linux-release.mjs');
+test('Linux archive creation produces a verifiable clean tarball and refuses replacement',{skip:process.platform!=='linux'},async t=>{
+  const {createLinuxArchive}=await import('../scripts/build-linux-release.mjs');
   const f=await fixture(t),output=join(f.source,'..','archives');
   await f.put('Gateway-Chat/data/Gateway/api-key.txt','DO_NOT_DISTRIBUTE');
   const {archive}=await createLinuxArchive({source:f.source,output,arch:'x64'});
   const checksum=(await readFile(archive+'.sha256','utf8')).split(' ')[0];
   assert.equal(createHash('sha256').update(await readFile(archive)).digest('hex'),checksum);
-  const listing=spawnSync(tarCommand,['-tzf',basename(archive)],{cwd:dirname(archive),encoding:'utf8',windowsHide:true});
+  const listing=spawnSync('tar',['-tzf',basename(archive)],{cwd:dirname(archive),encoding:'utf8',windowsHide:true});
   assert.equal(listing.status,0,listing.stderr);
   assert.match(listing.stdout,/KleeAPI-1\.0\.0-linux-x64\/Start-Manager\.sh/);
   assert.doesNotMatch(listing.stdout,/Gateway-Chat|node\.exe|\.ps1/);
