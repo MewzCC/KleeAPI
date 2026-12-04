@@ -8,9 +8,9 @@ import {stageRelease} from './build-release.mjs';
 import {root} from '../klee-api/app/config.mjs';
 
 function run(command,args,options={}){
-  const result=spawnSync(command,args,{cwd:root,stdio:'inherit',windowsHide:true,...options});
+  const result=spawnSync(command,args,{cwd:root,encoding:'utf8',windowsHide:true,...options});
   if(result.error)throw result.error;
-  if(result.status!==0)throw Error('Linux 发布步骤失败：'+basename(command));
+  if(result.status!==0)throw Error('Linux 发布步骤失败：'+basename(command)+'\n'+(result.stderr||result.stdout||'无命令输出'));
 }
 
 /** Linux 包使用目标机 Node，只从现有应用白名单取文件。 */
