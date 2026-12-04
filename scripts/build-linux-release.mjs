@@ -27,7 +27,8 @@ export async function createLinuxArchive({source=root,output=join(source,'output
   try{
     const manifest=await stageRelease({source,destination:join(staging,name),platform:'linux',arch});
     const temporary=join(staging,name+'.tar.gz');
-    run('tar',['-czf',temporary,'-C',staging,name]);
+    // Git for Windows 的 GNU tar 会把 C: 解释为远程主机；归档路径使用相对名称。
+    run('tar',['-czf',basename(temporary),name],{cwd:staging});
     const checksum=createHash('sha256').update(await readFile(temporary)).digest('hex');
     await copyFile(temporary,archive,constants.COPYFILE_EXCL);
     await writeFile(archive+'.sha256',checksum+'  '+basename(archive)+'\n',{flag:'wx'});

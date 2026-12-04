@@ -88,7 +88,7 @@ test('manager startup is exclusive and its OS lock is released after forced term
 
 test('Windows startup retries an atomic state replacement while a reader temporarily denies delete sharing',{skip:process.platform!=='win32'},async t=>{
   const f=await fixture(t);await writeFile(f.stateFile,'{}');
-  const holder=spawn(join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe'),['-NoProfile','-NonInteractive','-Command',"$file=[IO.File]::Open($env:KLEE_TEST_STATE,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite); [Console]::WriteLine('locked'); [Console]::Out.Flush(); Start-Sleep -Milliseconds 500; $file.Dispose()"],{env:{...process.env,KLEE_TEST_STATE:f.stateFile},windowsHide:true,stdio:['ignore','pipe','pipe']});
+  const holder=spawn(join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe'),['-NoProfile','-NonInteractive','-Command',"$file=[IO.File]::Open($env:KLEE_TEST_STATE,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite); [Console]::WriteLine('locked'); [Console]::Out.Flush(); Start-Sleep -Milliseconds 2000; $file.Dispose()"],{env:{...process.env,KLEE_TEST_STATE:f.stateFile},windowsHide:true,stdio:['ignore','pipe','pipe']});
   t.after(()=>{if(holder.exitCode===null&&holder.signalCode===null)holder.kill();});
   await once(holder.stdout,'data');
   await f.ready(f.start());assert.equal(f.command('stop').status,0);

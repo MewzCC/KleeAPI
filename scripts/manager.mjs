@@ -43,11 +43,12 @@ function managerLockHeld(){
 }
 
 async function stateFileOperation(action){
-  for(let attempt=0;;attempt++){
+  const deadline=Date.now()+5000;
+  for(;;){
     try{return action();}
     catch(error){
       // Windows 的短暂读取句柄可能禁止替换/删除；仍保留原子替换，不退回覆盖写入。
-      if(process.platform!=='win32'||!['EPERM','EACCES','EBUSY'].includes(error.code)||attempt>=40)throw error;
+      if(process.platform!=='win32'||!['EPERM','EACCES','EBUSY'].includes(error.code)||Date.now()>=deadline)throw error;
       await wait(25);
     }
   }

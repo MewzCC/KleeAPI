@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, basename, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { stageRelease, verifyDownload } from '../scripts/build-release.mjs';
@@ -171,7 +171,7 @@ test('Linux archive creation produces a verifiable clean tarball and refuses rep
   const {archive}=await createLinuxArchive({source:f.source,output,arch:'x64'});
   const checksum=(await readFile(archive+'.sha256','utf8')).split(' ')[0];
   assert.equal(createHash('sha256').update(await readFile(archive)).digest('hex'),checksum);
-  const listing=spawnSync('tar',['-tzf',archive],{encoding:'utf8',windowsHide:true});
+  const listing=spawnSync('tar',['-tzf',basename(archive)],{cwd:dirname(archive),encoding:'utf8',windowsHide:true});
   assert.equal(listing.status,0,listing.stderr);
   assert.match(listing.stdout,/KleeAPI-1\.0\.0-linux-x64\/Start-Manager\.sh/);
   assert.doesNotMatch(listing.stdout,/Gateway-Chat|node\.exe|\.ps1/);
