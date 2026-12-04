@@ -6,6 +6,7 @@ const paths: Record<string, string> = {
   pool: 'M4 4h6v6H4z M14 4h6v6h-6z M9 16h6v6H9z M7 10v3h10v-3 M12 13v3',
   models: 'm12 3 9 5-9 5-9-5 9-5 M3 12l9 5 9-5 M3 16l9 5 9-5',
   checkin: 'M8 2v4 M16 2v4 M3 10h18 M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2 M8 16l3 3 5-6',
+  schedules: 'M12 8v4l3 2 M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0',
   quota: 'M3 20h18 M6 16V9 M12 16V4 M18 16v-5',
   usage: 'M4 19h16 M4 14l5-5 4 3 7-8 M16 4h4v4',
   'auto-models': 'M4 5h5v5H4z M15 14h5v5h-5z M6.5 10v7h8.5 M9 7.5h8.5V14 M14 5l3.5 2.5L14 10',

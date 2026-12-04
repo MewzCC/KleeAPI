@@ -12,7 +12,7 @@ import {AccountStore,atomicWrite} from './store.mjs';
 import {ApiError,json,readBody} from './http.mjs';
 import {relayCompletion} from './stream.mjs';
 import {createPool} from './pool.mjs';
-import {checkinTarget,checkinFailure,nextTraeCheckin} from './checkin.mjs';
+import {checkinTarget,checkinFailure} from './checkin.mjs';
 import workbuddy from '../Klee-workbuddy-web/provider.mjs';
 import trae from '../Klee-trae-web/provider.mjs';
 import qoder from '../Klee-qoder-web/provider.mjs';
@@ -264,19 +264,14 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     }finally{checking=false;}
   }
 
-  let checkinTimer,scheduledCheckin;
-  function scheduleTraeCheckin(delay){
-    const at=config.trae.checkinAt;
-    if(platform!=='trae'||at===null||!server.listening)return;
-    checkinTimer=setTimeout(()=>{
-      if(checking){scheduleTraeCheckin(60000);return;}
-      scheduledCheckin=sweepTraePool().then(({accounts,stopped})=>{
-        const claimed=accounts.filter(a=>a.status==='claimed').length;
-        const skipped=accounts.filter(a=>a.status==='skipped').length;
-        const attention=accounts.filter(a=>['failed','pending','unknown'].includes(a.status)||a.balanceError).length;
-        console.log(`Trae 定时签到检查 ${accounts.length} 个账号，确认签到 ${claimed} 个，跳过 ${skipped} 个，需核对 ${attention} 个${stopped?'，本机设备今日已领取，批次已停止':''}`);
-      }).catch(error=>console.error(error instanceof ApiError?error.message:'Trae 定时签到未完成')).finally(()=>scheduleTraeCheckin());
-    },delay??Math.max(1,nextTraeCheckin(at)-Date.now())).unref();
+  async function claimCheckins(body){
+    if(checking)throw new ApiError('签到正在进行，请等待本次结果',409);
+    if(platform==='trae')return sweepTraePool(undefined,body.all===true?undefined:body.uid||store.selected().uid);
+    checking=true;
+    try{
+      const accounts=body.all?store.state.accounts.map(a=>structuredClone(a)):[body.uid?store.get(body.uid):store.selected()];
+      return {platform,fetchedAt:Date.now(),accounts:await mapAccounts(accounts,checkinOne)};
+    }finally{checking=false;}
   }
 
   function pruneLogins(){for(const [id,entry]of pending)if(Date.now()-entry.createdAt>600000)pending.delete(id);}
@@ -306,7 +301,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
       const validHost=['127.0.0.1:'+port,'localhost:'+port];if(!validHost.includes(req.headers.host))throw new ApiError('无效的本机 Host',400);
       const url=new URL(req.url,'http://127.0.0.1:'+port),path=url.pathname;
       if(req.headers.origin){if(!origins.has(req.headers.origin)&&!allowsExtensionOrigin(req.headers.origin,path))throw new ApiError('不允许的跨站请求',403);res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Vary','Origin');}
-      if(req.method==='OPTIONS'){res.writeHead(204,{'Access-Control-Allow-Methods':'GET,POST,PATCH,DELETE,OPTIONS','Access-Control-Allow-Headers':'Authorization,Content-Type','Access-Control-Max-Age':'300'});res.end();return;}
+      if(req.method==='OPTIONS'){res.writeHead(204,{'Access-Control-Allow-Methods':'GET,POST,PUT,PATCH,DELETE,OPTIONS','Access-Control-Allow-Headers':'Authorization,Content-Type','Access-Control-Max-Age':'300'});res.end();return;}
       if(req.method==='GET'&&path==='/'){res.writeHead(302,{Location:'/admin'});res.end();return;}
       // 平台页面始终由对应服务提供，避免路径名称和实际操作的账号平台不一致。
       if(req.method==='GET'&&/^\/admin\/(gateway|workbuddy|trae|qoder|codex)(?:\/.*)?$/.test(path)){
@@ -379,16 +374,8 @@ export async function createService({platform,base=root,adapter=adapters[platfor
         return json(res,200,await sweepTraePool(body.accountId));
       }
       if(req.method==='POST'&&path==='/api/checkin'){
-        if(checking)throw new ApiError('签到正在进行，请等待本次结果',409);
         const body=checkinTarget(await readBody(req,4096));
-        if(platform==='trae')return json(res,200,await sweepTraePool(undefined,body.all===true?undefined:body.uid||store.selected().uid));
-        if(checking)throw new ApiError('签到正在进行，请等待本次结果',409);
-        checking=true;
-        try{
-          const accounts=body.all?store.state.accounts.map(a=>structuredClone(a)):[body.uid?store.get(body.uid):store.selected()];
-          const results=await mapAccounts(accounts,checkinOne);
-          return json(res,200,{platform,fetchedAt:Date.now(),accounts:results});
-        }finally{checking=false;}
+        return json(res,200,await claimCheckins(body));
       }
       if(req.method==='POST'&&path==='/api/login'){
         pruneLogins();if(platform==='trae'&&!callbackAvailable)throw new ApiError('登录回调端口 18080 被占用，请先释放该端口或手动导入 JSON',503);
@@ -414,12 +401,9 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     async listen(){
       if(callbackServer){try{await listen(callbackServer,18080);callbackAvailable=true;}catch{callbackAvailable=false;}}
       try{await listen(server,port);}catch(error){if(callbackServer?.listening)callbackServer.close();throw error;}
-      scheduleTraeCheckin();
     },
     async close(){
-      clearTimeout(checkinTimer);
       await Promise.all([server,callbackServer].filter(s=>s?.listening).map(s=>new Promise(r=>{s.closeAllConnections();s.close(r);})));
-      await scheduledCheckin;
     },
   };
 }

@@ -67,7 +67,7 @@ export async function stageRelease({ source, destination, runtimeFiles = {}, pla
     : ['Start-Manager.sh', 'Stop-Manager.sh', 'Status-Manager.sh', 'scripts/resolve-node.sh', 'deploy/linux/klee-api.service', 'deploy/nginx-api.conf'];
   for (const path of [...platformFiles, 'LICENSE', 'README.md', 'signin.sh',
     'scripts/manager.mjs', 'scripts/preflight.mjs',
-    'docs/TUTORIAL.md', 'docs/API-GUIDE.md', 'docs/NOTICE.md', 'docs/DOCKER.md', 'docs/LINUX.md']) await copy(path);
+    'docs/TUTORIAL.md', 'docs/API-GUIDE.md', 'docs/NOTICE.md', 'docs/DOCKER.md', 'docs/LINUX.md', 'docs/AGENT-DEPLOY.md']) await copy(path);
   for (const directory of ['klee-api/app', 'klee-api/Klee-workbuddy-web', 'klee-api/Klee-trae-web', 'klee-api/Klee-qoder-web', 'klee-api/Klee-codex-web']) {
     for (const path of await filesUnder(source, directory)) {
       if (extname(path) === '.mjs' || ['LICENSE', 'NOTICE.md'].includes(basename(path))) await copy(path);

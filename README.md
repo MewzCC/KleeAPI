@@ -26,6 +26,14 @@ Linux x64 / arm64 使用 Node.js >=22.12.0，适合 Debian 12/13、Ubuntu Server
 
 Windows Docker Desktop 使用 Linux containers，Linux 服务器使用 Docker Engine。项目根目录执行 `docker compose up -d --build`，打开 [http://127.0.0.1:18897/admin](http://127.0.0.1:18897/admin)。默认使用另一组本机端口，可与 Windows 原生部署共存；账号与 Key 使用独立持久化卷，需要重新授权。完整步骤、可选登录回调和备份说明见 **[Docker 部署指南](docs/DOCKER.md)**。
 
+## 让 Agent 完整部署
+
+让 agent 在 Windows Docker Desktop 或 Linux Docker Engine 上首次部署、更新、恢复或验收时，先完整阅读 **[Agent 部署执行指南](docs/AGENT-DEPLOY.md)**。指南按顺序给出环境检查、有效配置与端口核对、数据备份、构建、隔离验收、正式启动、账号接入和故障处理，并为每一步定义成功条件。
+
+可直接把这段任务交给 agent：
+
+> 请按 `docs/AGENT-DEPLOY.md` 在当前目标机完整部署 KleeAPI。先确认源码版本、Docker Linux 引擎和现有实例，保留已有数据及 Windows 原生服务；构建后完成隔离验收，再启动正式 Compose 项目并验证 healthy、管理页面和鉴权。保持本机端口绑定及网络隔离。账号授权由用户在官方流程完成，付费调用遵循用户授权。持续处理到验收通过或有明确阻塞，最后报告实际入口、镜像、数据卷、测试结果和待用户完成的步骤。
+
 ## 可以做什么
 
 | 功能 | 说明 |
@@ -54,6 +62,7 @@ WorkBuddy、Trae、Qoder 各自的页面负责管理对应平台的登录、账�
 | 你想做的事 | 看这里 |
 | --- | --- |
 | 第一次安装、启动，或者连接自己的客户端 | [使用教程](docs/TUTORIAL.md) |
+| 让 agent 完整执行 Docker 部署、升级或故障恢复 | [Agent 部署执行指南](docs/AGENT-DEPLOY.md) |
 | 找启动失败、Key 无效、模型不可用等问题的处理办法 | [教程中的常见问题](docs/TUTORIAL.md#遇到问题时) |
 | 查看地址、认证方式、请求参数和 PowerShell / curl 示例 | [API 接入指南](docs/API-GUIDE.md) |
 | 查看可莉主题的素材来源 | [第三方声明](docs/NOTICE.md) |

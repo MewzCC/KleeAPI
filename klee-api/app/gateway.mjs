@@ -14,6 +14,7 @@ import { hasModelOutput, mergeCompletionUsage, parseEvents, qoderResourceLimitEr
 import { createUsageLog, usageFields } from "./gateway-usage.mjs";
 import { captureConversation } from "./conversation.mjs";
 import { checkinTarget } from "./checkin.mjs";
+import { createCheckinSchedules } from './checkin-schedule.mjs';
 import { createAutoModelStore } from './auto-models.mjs';
 import { createCodexRoutes } from './codex-routes.mjs';
 import { gatewayNetwork } from './network.mjs';
@@ -359,8 +360,19 @@ export async function createGateway({
     });
   }
 
-  async function checkins(target) {
-    const selected = target?.platform ? [target.platform] : Object.keys(platforms);
+  async function claimCheckins(target, selected) {
+    if (checking) throw new ApiError('正在签到，请等待当前执行完成', 409, 'checkin_in_progress');
+    checking = true;
+    try { return await checkins(target, selected); }
+    finally { checking = false; }
+  }
+  const schedules = createCheckinSchedules({ base,
+    file: memoryKey ? undefined : join(base, 'Gateway-Chat', 'data', 'Gateway', 'checkin-tasks.json'),
+    traeTime: config.trae.checkinAt, isBusy: () => checking,
+    execute: selected => claimCheckins({ all: true }, selected) });
+
+  async function checkins(target, selectedPlatforms = Object.keys(platforms)) {
+    const selected = target?.platform ? [target.platform] : selectedPlatforms;
     const results = await Promise.all(selected.map(async platform => {
       let failure = '平台连接异常，请检查本地服务后刷新状态';
       const controller = new AbortController();
@@ -823,7 +835,7 @@ export async function createGateway({
       }
       if (req.method === "OPTIONS") {
         res.writeHead(204, {
-          "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
+          "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
           "Access-Control-Allow-Headers": "Authorization,Content-Type",
           "Access-Control-Max-Age": "300",
         });
@@ -900,11 +912,21 @@ export async function createGateway({
       if (req.method === 'POST' && path === '/api/onboarding')
         return json(res, 200, saveOnboarding(base, 'gateway', await readBody(req, 4096)));
       if (req.method === 'GET' && path === '/api/checkin') return json(res, 200, await checkins());
+      if (req.method === 'GET' && path === '/api/checkin/schedules') return json(res, 200, schedules.snapshot());
+      if (req.method === 'POST' && path === '/api/checkin/schedules')
+        return json(res, 201, schedules.create(await readBody(req, 4096)));
+      const schedulePath = path.match(/^\/api\/checkin\/schedules\/([a-f\d-]{36})(\/run)?$/);
+      if (schedulePath && req.method === 'POST' && schedulePath[2]) {
+        await readBody(req, 4096);
+        return json(res, 200, await schedules.run(schedulePath[1]));
+      }
+      if (schedulePath && !schedulePath[2]) {
+        if (req.method === 'PATCH') return json(res, 200, schedules.update(schedulePath[1], await readBody(req, 4096)));
+        if (req.method === 'DELETE') return json(res, 200, schedules.remove(schedulePath[1]));
+      }
       if (req.method === 'POST' && path === '/api/checkin') {
-        if (checking) throw new ApiError('签到正在进行，请等待本次结果', 409, 'checkin_in_progress');
-        checking = true;
-        try { const target = checkinTarget(await readBody(req, 4096), true); return json(res, 200, await checkins(target)); }
-        finally { checking = false; }
+        const target = checkinTarget(await readBody(req, 4096), true);
+        return json(res, 200, await claimCheckins(target));
       }
       if (req.method === "GET" && path === "/api/gateway/usage")
         return json(res, 200, usageLog.snapshot());
@@ -1009,6 +1031,7 @@ export async function createGateway({
   });
   server.requestTimeout = 120000;
   server.headersTimeout = 15000;
+  server.on('listening', () => schedules.start());
   return {
     server,
     config,
@@ -1024,6 +1047,7 @@ export async function createGateway({
     async close() {
       usageLog.close();
       for (const controller of controllers) controller.abort();
+      await schedules.close();
       await codex.close();
       if (server.listening)
         await new Promise((resolve) => {

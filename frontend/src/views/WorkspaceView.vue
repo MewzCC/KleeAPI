@@ -26,6 +26,7 @@ const search = ref(''), selected = ref(''), accountSearch = ref(''), accountStat
 const apiGuide = ref<InstanceType<typeof ApiGuide>>()
 const GatewayUsagePanel = defineAsyncComponent(() => import('../components/GatewayUsagePanel.vue'))
 const AutoModelsPanel = defineAsyncComponent(() => import('../components/AutoModelsPanel.vue'))
+const CheckinSchedulePanel = defineAsyncComponent(() => import('../components/CheckinSchedulePanel.vue'))
 
 const usageGroup = ref('')
 function openGroupUsage(model: string) {
@@ -33,7 +34,7 @@ function openGroupUsage(model: string) {
   tab.value = 'usage'
 }
 watch(tab, value => { if (value !== 'usage') usageGroup.value = '' })
-const tabs = computed(() => [{ id: 'overview', label: '工作台' }, ...(p === 'gateway' ? [{ id: 'pool', label: '跨平台号池' }] : [{ id: 'accounts', label: '账号管理' }]), { id: 'checkin', label: '签到中心' }, { id: 'models', label: '模型目录' }, ...(p === 'gateway' ? [{ id: 'auto-models', label: '自动模型' }, { id: 'usage', label: '调用统计' }] : [{ id: 'quota', label: '额度监控' }]), { id: 'guide', label: 'API 接入' }, { id: 'settings', label: '连接设置' }])
+const tabs = computed(() => [{ id: 'overview', label: '工作台' }, ...(p === 'gateway' ? [{ id: 'pool', label: '跨平台号池' }] : [{ id: 'accounts', label: '账号管理' }]), { id: 'checkin', label: '签到中心' }, { id: 'schedules', label: '定时任务' }, { id: 'models', label: '模型目录' }, ...(p === 'gateway' ? [{ id: 'auto-models', label: '自动模型' }, { id: 'usage', label: '调用统计' }] : [{ id: 'quota', label: '额度监控' }]), { id: 'guide', label: 'API 接入' }, { id: 'settings', label: '连接设置' }])
 const filteredAccounts = computed(() => accounts.value.filter(a => `${a.nickname || ''} ${a.email || ''} ${a.uid} ${a.region || ''}`.toLowerCase().includes(accountSearch.value.toLowerCase()) && (accountState.value === 'all' || accountState.value === 'enabled' && a.enabled !== false || accountState.value === 'attention' && (a.status !== 'ready' || a.enabled === false))))
 const models = computed(() => (p === 'gateway' ? pool.value?.models || [] : catalog.value?.data || []).filter(model => model.availableAccounts === undefined || model.availableAccounts > 0))
 const confirmedModel = ref(''), tested = ref(false), clientConfirmed = ref(false), testRevision = ref(0)
@@ -122,6 +123,7 @@ watch([search, modelPageSize], () => { modelPage.value = 1 })
 watch(() => filtered.value.length, total => { modelPage.value = Math.min(modelPage.value, Math.max(1, Math.ceil(total / modelPageSize.value))) })
 const title = computed(() => tabs.value.find(t => t.id === tab.value)?.label || '')
 const descriptions: Record<string, string> = { overview: '账号、签到与模型接入，常用操作都在这里。', pool: '掌握各平台账号的调度资格与可用模型。', accounts: '连接账号、切换当前账号，保持授权有效。', models: '找到合适的模型，一步带入 API 示例。', 'auto-models': '为常用任务配置固定模型 ID，按候选顺序自动切换。', checkin: '集中领取奖励，清楚了解每个账号的处理结果。', quota: '按实际单位查看额度与使用情况。', usage: '查看网关调用、Token 与平台上报积分。', guide: '复制接入参数，或发送消息验证配置。', settings: '管理当前平台的 API Key 与本地连接信息。' }
+descriptions.schedules = '设置每日签到时间，查看下次执行与最近结果。'
 const quotaTotals = computed(() => {
   const groups = new Map<string, { sum: number; known: number; count: number }>()
   for (const account of quota.value?.accounts || []) {
@@ -206,6 +208,7 @@ function addAccount() { tab.value = 'accounts'; connecting.value = true; setTime
     </section>
 
     <CheckinPanel v-if="tab === 'checkin'" :platform="p" :rows="checkinRows" :snapshot="checkins" :busy="!!busy.claim" :loading="!!busy.checkins" :blocked="!!busy.quota" :connected="!!session.keys[p]" :error="errors.checkins" @refresh="refreshCheckins" @claim="claim" />
+    <CheckinSchedulePanel v-if="tab === 'schedules'" :platform="p" />
 
     <section v-if="tab === 'quota'" class="panel"><div class="section-heading"><div><h2>额度监控</h2><p class="muted">{{ quota ? '更新于 ' + date(quota.fetchedAt) : '尚无成功刷新的数据。' }}</p></div><div class="actions"><el-checkbox v-model="auto">每 60 秒刷新</el-checkbox><el-button :loading="busy.quota" :disabled="busy.claim" @click="refreshQuota">刷新额度</el-button></div></div><el-alert v-if="errors.quota" :title="errors.quota + ' 显示上次数据，额度可能已变化。'" type="error" :closable="false" /><p class="muted">未知额度不会记作零；不同区域、单位的额度分别展示。</p><div class="quota-totals"><article v-for="group in quotaTotals" :key="group.unit"><strong>{{ group.known ? number(group.sum) : '未知' }}</strong><span>{{ group.unit }}</span><p class="muted">{{ group.known }}/{{ group.count }} 个账号有余额数据<span v-if="group.known &lt; group.count"> · 合计不含未知余额</span></p></article></div><div class="result-grid"><article v-for="a in quota?.accounts || []" :key="a.uid" class="result-card"><div class="section-heading"><h3>{{ a.nickname || a.uid }}</h3><el-tag :type="a.enabled === false ? 'info' : a.status === 'ready' ? 'success' : 'warning'">{{ a.enabled === false ? '已停用' : statusName(a.status) }}</el-tag></div><p class="muted">{{ a.region || '未知区域' }} · {{ a.uid }}<br>{{ a.plan || '套餐未知' }}</p><BalanceProgress :account="a" /><p class="muted">已用 {{ number(a.used) }} · 总量 {{ number(a.limit) }}</p><p v-if="a.quotaError" class="error-text">{{ safe(a.quotaError) }}</p><p class="muted">凭据到期 {{ date(a.expiresAt) }}</p><p v-if="a.checkin" class="muted">签到：{{ a.checkin.enabled === false ? '无签到活动' : a.checkin.checkedIn === true ? (p === 'qoder' ? '本轮已签' : '今日已签') : a.checkin.checkedIn === false ? (p === 'qoder' ? '本轮未签' : '今日未签') : '状态未知' }}<span v-if="a.checkin.reward != null"> · 奖励 {{ a.checkin.reward }}</span></p><p v-if="a.checkin?.startsAt || a.checkin?.endsAt" class="muted">{{ date(a.checkin.startsAt) }} → {{ date(a.checkin.endsAt) }}</p><p v-if="a.checkinError" class="error-text">签到：{{ safe(a.checkinError) }}</p><details v-if="a.packages?.length" class="quota-packages"><summary>额度包明细（{{ a.packages.length }}）</summary><div v-for="(pack, index) in a.packages" :key="index"><h3>{{ pack.name || pack.type || '额度包' }}</h3><p class="muted">剩余 {{ number(pack.remaining) }} / {{ number(pack.limit) }} {{ pack.unit || a.unit }}<br>已用 {{ number(pack.used) }}<span v-if="pack.expiresAt"><br>到期 {{ date(pack.expiresAt) }}</span></p></div></details></article></div><el-empty v-if="!quota?.accounts.length" description="暂无额度快照。请连接账号后刷新。" /></section>
     <ApiGuide v-if="tab === 'guide'" ref="apiGuide" :platform="p" :models="models" :selected="selected"

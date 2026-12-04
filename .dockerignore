@@ -46,6 +46,7 @@
 !docs/API-GUIDE.md
 !docs/NOTICE.md
 !docs/DOCKER.md
+!docs/AGENT-DEPLOY.md
 !deploy/
 !deploy/nginx-api.conf
 !deploy/linux/
