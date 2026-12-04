@@ -1,12 +1,13 @@
 import {spawn} from 'node:child_process';
-import {randomBytes,timingSafeEqual} from 'node:crypto';
+import {createHash,randomBytes,timingSafeEqual} from 'node:crypto';
 import {createServer as createHttpServer,request} from 'node:http';
-import {createServer as createNetServer} from 'node:net';
-import {existsSync,mkdirSync,openSync,closeSync,readFileSync,writeFileSync,unlinkSync} from 'node:fs';
+import {createServer as createNetServer,createConnection} from 'node:net';
+import {existsSync,mkdirSync,openSync,closeSync,readFileSync,unlinkSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {loadConfig,root} from '../klee-api/app/config.mjs';
 import {prepareInstallation} from './preflight.mjs';
+import {atomicWrite} from '../klee-api/app/store.mjs';
 
 const stateFile=join(root,'runtime','manager.json');
 export function installationIdentity(directory,platform=process.platform){
@@ -16,6 +17,41 @@ export function installationIdentity(directory,platform=process.platform){
 const identity=installationIdentity(root);
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const node=process.execPath;
+const lockName='klee-manager-'+createHash('sha256').update(identity).digest('hex');
+const lockPath=process.platform==='win32'?'\\\\.\\pipe\\'+lockName:'\0'+lockName;
+
+/** 锁由操作系统持有，崩溃后自动释放；不依赖可损坏或跨重启复用的 PID 文件。 */
+async function acquireManagerLock(){
+  const lock=createNetServer(socket=>socket.destroy());
+  await new Promise((resolve,reject)=>{
+    lock.once('error',error=>reject(error.code==='EADDRINUSE'?Error('本项目管理器已运行；状态文件不可用时请通过现有进程管理器停止服务。'):error));
+    lock.listen(lockPath,resolve);
+  });
+  return lock;
+}
+const releaseManagerLock=lock=>new Promise((resolve,reject)=>lock.close(error=>error?reject(error):resolve()));
+function managerLockHeld(){
+  return new Promise((resolve,reject)=>{
+    const socket=createConnection(lockPath);
+    const finish=value=>{socket.destroy();resolve(value);};
+    socket.once('connect',()=>finish(true));
+    socket.once('error',error=>{
+      socket.destroy();if(['ENOENT','ECONNREFUSED'].includes(error.code))resolve(false);else reject(error);
+    });
+    socket.setTimeout(1000,()=>finish(true));
+  });
+}
+
+async function stateFileOperation(action){
+  for(let attempt=0;;attempt++){
+    try{return action();}
+    catch(error){
+      // Windows 的短暂读取句柄可能禁止替换/删除；仍保留原子替换，不退回覆盖写入。
+      if(process.platform!=='win32'||!['EPERM','EACCES','EBUSY'].includes(error.code)||attempt>=40)throw error;
+      await wait(25);
+    }
+  }
+}
 
 /** 检查配置中的全部监听端口；失败只关闭本次探测器，不触碰已有进程。 */
 export async function preflightPorts(ports){
@@ -40,9 +76,9 @@ export function serviceSpecs(config,dev=false){
 function readState(){
   try{
     const state=JSON.parse(readFileSync(stateFile,'utf8'));
-    if(state.root!==identity||!Number.isInteger(state.pid)||state.pid<=0||!Number.isInteger(state.port)||state.port<1||state.port>65535||!/^[a-f0-9]{64}$/.test(state.token)||!/^[a-f0-9]{32}$/.test(state.instance))throw Error('管理器状态文件不属于本项目或已损坏。');
+    if(state?.root!==identity||!Number.isInteger(state.pid)||state.pid<=0||!Number.isInteger(state.port)||state.port<1||state.port>65535||!/^[a-f0-9]{64}$/.test(state.token)||!/^[a-f0-9]{32}$/.test(state.instance))return null;
     return state;
-  }catch(error){if(error.code==='ENOENT')return null;throw error;}
+  }catch(error){if(error.code==='ENOENT'||error instanceof SyntaxError)return null;throw error;}
 }
 
 /** 关闭操作必须通过回环鉴权，不依靠 PID 杀进程，防止误停其他项目。 */
@@ -55,12 +91,11 @@ export function controlRequest(state,path='/status',method='GET'){
   });
 }
 
-async function existingManager(){
-  const state=readState();if(!state)return null;
-  try{return {state,status:await controlRequest(state)};}catch{
-    try{process.kill(state.pid,0);}catch(error){if(error.code==='ESRCH'){unlinkSync(stateFile);return null;}}
-    throw Error('管理器状态无法验证，未停止任何进程。请检查 runtime/manager.json 对应进程；确认已退出后删除该状态文件。');
-  }
+async function existingManager({locked=false}={}){
+  const state=readState();
+  if(state)try{return {state,status:await controlRequest(state)};}catch{}
+  if(!locked&&await managerLockHeld())throw Error('本项目管理器仍在运行，但状态文件不可用；请通过现有进程管理器停止服务。');
+  return null;
 }
 
 function healthy(service){
@@ -91,9 +126,16 @@ export async function launchBrowser(url){
 
 /** 前台管理器拥有生命周期与鉴权控制端口；任何子进程异常退出均回收本次启动的其他进程。 */
 export async function runManager({dev=false,browser=process.platform==='win32',spawnProcess=spawn,checkReady=healthy,openBrowser=launchBrowser}={}){
-  if(await existingManager())throw Error('本项目管理器已启动，请使用 npm run status 或 npm stop。');
+  const lock=await acquireManagerLock();
+  try{return await runOwnedManager({dev,browser,spawnProcess,checkReady,openBrowser});}
+  finally{await releaseManagerLock(lock);}
+}
+
+async function runOwnedManager({dev,browser,spawnProcess,checkReady,openBrowser}){
+  if(await existingManager({locked:true}))throw Error('本项目管理器已启动，请使用 npm run status 或 npm stop。');
   const config=loadConfig();
   await prepareInstallation({dev});
+  process.send?.({status:'starting'});
   if(dev){if(!existsSync(join(root,'frontend','node_modules','vite','bin','vite.js')))throw Error('缺少前端依赖，请先运行 npm run setup。');}
   else if(!existsSync(join(root,'frontend','dist','index.html')))throw Error('缺少 frontend/dist/index.html，请先运行 npm run setup 和 npm run build。');
   const services=serviceSpecs(config,dev);
@@ -113,6 +155,12 @@ export async function runManager({dev=false,browser=process.platform==='win32',s
     res.writeHead(404);res.end();
   });
   let ownsState=false;
+  async function saveState(){
+    await stateFileOperation(()=>{
+      if(stopping)throw Error('启动已取消');
+      atomicWrite(stateFile,JSON.stringify(state,null,2));ownsState=true;
+    });
+  }
   async function stop(){
     if(stopping)return done;stopping=true;state.status='stopping';
     await Promise.all(children.map(child=>new Promise(resolve=>{
@@ -120,7 +168,7 @@ export async function runManager({dev=false,browser=process.platform==='win32',s
       child.once('exit',resolve);child.kill('SIGTERM');
       const timeout=setTimeout(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');resolve();},3000);timeout.unref();
     })));
-    if(ownsState){try{if(readState()?.instance===state.instance)unlinkSync(stateFile);}catch{}}
+    if(ownsState){try{await stateFileOperation(()=>unlinkSync(stateFile));}catch(error){if(error.code!=='ENOENT')failure??=error;}}
     state.status='stopped';finish();
     // 等当前关闭请求发送完响应，再关控制端口。
     setImmediate(()=>{control.close();control.closeIdleConnections();});
@@ -130,7 +178,7 @@ export async function runManager({dev=false,browser=process.platform==='win32',s
   process.on('SIGINT',signalHandler);process.on('SIGTERM',signalHandler);process.on('message',ipcHandler);
   try{
     await new Promise((resolve,reject)=>{control.once('error',reject);control.listen(0,'127.0.0.1',resolve);});state.port=control.address().port;
-    const fd=openSync(stateFile,'wx',0o600);ownsState=true;try{writeFileSync(fd,JSON.stringify(state,null,2));}finally{closeSync(fd);}
+    await saveState();
     for(const service of services){
       if(stopping)throw Error('启动已取消');
       const log=openSync(join(root,'runtime','logs',service.name+'.log'),'a',0o600);
@@ -145,7 +193,7 @@ export async function runManager({dev=false,browser=process.platform==='win32',s
       if(stopping||Date.now()>=deadline)throw failure??Error(service.name+' 启动超时，请检查 runtime/logs。');
     }
     if(stopping)throw failure??Error('启动已取消');
-    state.status='ready';writeFileSync(stateFile,JSON.stringify(state,null,2),{mode:0o600});
+    state.status='ready';await saveState();
     const url=`http://127.0.0.1:${dev?15173:config.ports.gateway}/admin`;
     console.log('KleeAPI 已启动：'+url);console.log('停止：'+(process.platform==='win32'?'Stop-Manager.cmd':'bash ./Stop-Manager.sh')+'；状态：runtime/manager.json；日志：runtime/logs');
     process.send?.({status:'ready',url});
@@ -158,16 +206,17 @@ export async function runManager({dev=false,browser=process.platform==='win32',s
 async function detached(dev,browser){
   const existing=await existingManager();
   if(existing){console.log('本项目管理器已运行。');if(existing.status.status==='ready'&&browser)try{await launchBrowser(`http://127.0.0.1:${existing.status.mode==='development'?15173:loadConfig().ports.gateway}/admin`);}catch{console.error('请手动打开管理页面。');}return;}
-  await prepareInstallation({dev});
   mkdirSync(join(root,'runtime','logs'),{recursive:true});
   const fd=openSync(join(root,'runtime','logs','manager.log'),'a',0o600);
   let child;try{child=spawn(node,[fileURLToPath(import.meta.url),dev?'dev':'start',...(browser?[]:['--no-browser'])],{cwd:root,detached:true,windowsHide:true,stdio:['ignore',fd,fd,'ipc']});}finally{closeSync(fd);}
   await new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>{child.send({command:'shutdown'},()=>{});reject(Error('启动超时，请查看 runtime/logs/manager.log。'));},40000);
+    let timer;
+    const starting=()=>{clearTimeout(timer);timer=setTimeout(()=>{child.send({command:'shutdown'},()=>{});reject(Error('启动超时，请查看 runtime/logs/manager.log。'));},40000);};
     child.once('error',error=>{clearTimeout(timer);reject(error);});
     child.once('exit',()=>{clearTimeout(timer);reject(Error('启动失败，请查看 runtime/logs/manager.log。'));});
     child.on('message',message=>{
-      if(message?.status==='ready'){clearTimeout(timer);console.log('KleeAPI 已启动：'+message.url);child.disconnect();child.unref();resolve();}
+      if(message?.status==='starting')starting();
+      else if(message?.status==='ready'){clearTimeout(timer);console.log('KleeAPI 已启动：'+message.url);child.disconnect();child.unref();resolve();}
       else if(message?.status==='failed'){clearTimeout(timer);reject(Error(message.message));}
     });
   });

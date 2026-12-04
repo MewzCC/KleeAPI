@@ -14,7 +14,7 @@ Windows 10/11 x64 用户可以从 [Releases](https://github.com/MewzCC/KleeAPI/r
 
 启动时检查文件完整性、写权限与服务端口，成功后自动打开浏览器。首次运行会生成自己的 Key，仍需在页面登录自己的平台账号。请完整解压到可写文件夹，不要直接在压缩包中运行。
 
-源码中的 `Code → Download ZIP` 不包含运行时和已构建页面。电脑已有 Node.js 22.12+ 和 npm 时，解压后直接双击 `Start-Manager.cmd`：首次会自动安装缺少的前端依赖并构建，完成后启动；以后文件齐全时跳过安装与构建。找不到可用 Node，或自动准备失败时，窗口才提示安装 Node/npm 或下载便携版。如果 Releases 暂无附件，可在 Actions 的「Windows portable release」成功构建记录中下载 `KleeAPI-windows-x64` 成品；Actions 下载需要 GitHub 登录，外层附件解压后还有一个正式发布 ZIP。
+源码中的 `Code → Download ZIP` 不包含运行时和已构建页面。电脑已有 Node.js 22.12+ 和 npm 时，解压后直接双击 `Start-Manager.cmd`：首次会自动安装缺少的前端依赖并构建，完成后启动；以后文件齐全时跳过安装与构建。找不到可用 Node，或自动准备失败时，窗口才提示安装 Node/npm 或下载便携版。如果 Releases 暂无附件，可在 Actions 的「Windows portable release」成功构建记录中下载 `KleeAPI-windows-x64-node24`（或 `node22`）成品；Actions 下载需要 GitHub 登录，外层附件解压后还有一个正式发布 ZIP。
 
 ## Linux 部署与发布
 

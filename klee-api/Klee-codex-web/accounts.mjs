@@ -6,6 +6,7 @@ import {codexPoolAccount} from './quota.mjs';
 import {ApiError} from '../app/http.mjs';
 import {atomicWrite} from '../app/store.mjs';
 import {createConcurrencyLimiter,modelConcurrency} from '../app/concurrency.mjs';
+import {startImageCleanup} from './image-retention.mjs';
 
 const quotaVersion=Symbol('quotaVersion');
 const validId=id=>id==='legacy'||typeof id==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
@@ -30,6 +31,7 @@ export function createCodexPool({base,executable,providerFactory=createCodexProv
       entries=saved.accounts.map(({uid,enabled})=>({uid,enabled}));
     }catch{throw new ApiError('GPT 账号索引损坏，原文件已保留，请检查本地账号数据',503,'codex_account_store_invalid');}
   }else if(existsSync(join(home,'integration.json'))||existsSync(join(home,'auth.json')))persist([{uid:'legacy',enabled:true}]);
+  const imageCleanup=startImageCleanup(base);
   function entry(uid){const row=entries.find(row=>row.uid===uid);if(!row)throw new ApiError('GPT 账号不存在',404,'codex_account_not_found');return row;}
   function provider(row){
     if(!providers.has(row.uid))providers.set(row.uid,providerFactory({base,executable,uid:row.uid,home:row.uid==='legacy'?home:join(home,'accounts',row.uid)}));
@@ -153,6 +155,6 @@ export function createCodexPool({base,executable,providerFactory=createCodexProv
     }
   }
   return {status,snapshot,login,cancelLogin,logout,setEnabled,chat:options=>run('chat',options),image:options=>run('image',options),
-    async close(){closed=true;await Promise.all([...providers.values()].map(value=>value.close()));},
+    async close(){closed=true;await Promise.all([imageCleanup.close(),...[...providers.values()].map(value=>value.close())]);},
   };
 }

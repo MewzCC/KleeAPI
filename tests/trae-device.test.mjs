@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import trae from '../klee-api/Klee-trae-web/provider.mjs';
-import { registeredDevice, findRegisteredContext, syncDevice } from '../klee-api/Klee-trae-web/device.mjs';
+import * as devices from '../klee-api/Klee-trae-web/device.mjs';
+const {registeredDevice,findRegisteredContext,syncDevice}=devices;
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,7 +37,7 @@ test('Trae status and claim use the saved identity even when the host has anothe
   await writeFile(join(profile, 'User', 'globalStorage', 'storage.json'), JSON.stringify({ 'iCubeAuthInfo://icube.cloudide': { userId: 'test-user', account: {} } }));
   await writeFile(join(profile, 'logs', '20261110T120000', 'main.log'), '[ICDRS] (init) resolve rdid: 1234567890123456789');
   const account = { uid: 'test-user', accessToken: 'fake-token', deviceId: 'saved-device', reqSource: 1 };
-  assert.equal(await registeredDevice(account.reqSource, account.uid), '1234567890123456789');
+  assert.equal(await registeredDevice(account.reqSource, account.uid, appData), '1234567890123456789');
 
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
@@ -113,4 +114,27 @@ test('device sync distinguishes a matching login without a registered device fro
   await assert.rejects(syncDevice({ uid: 'same-account' }, dir), error => error.code === 'trae_native_device_unavailable');
   await writeFile(join(storageDir, 'storage.json'), JSON.stringify({ 'iCubeAuthInfo://icube.cloudide': { userId: 'same-account', account: {} } }));
   await assert.rejects(syncDevice({ uid: 'same-account' }, dir), error => error.code === 'trae_native_device_not_registered');
+});
+
+test('Trae discovers same-account desktop devices in Windows, Linux XDG/default and macOS directories',async t=>{
+  const home=await mkdtemp(join(tmpdir(),'klee-trae-platforms-'));t.after(()=>rm(home,{recursive:true,force:true}));
+  const cases=[
+    {platform:'win32',env:{APPDATA:join(home,'roaming')},directory:join(home,'roaming')},
+    {platform:'win32',env:{},directory:join(home,'AppData','Roaming')},
+    {platform:'linux',env:{XDG_CONFIG_HOME:join(home,'xdg'),APPDATA:join(home,'wrong')},directory:join(home,'xdg')},
+    {platform:'linux',env:{},directory:join(home,'.config')},
+    {platform:'linux',env:{XDG_CONFIG_HOME:'relative-config'},directory:join(home,'.config')},
+    {platform:'darwin',env:{},directory:join(home,'Library','Application Support')},
+  ];
+  assert.equal(typeof devices.traeAppData,'function','platform profile discovery must be available');
+  for(const {platform,env,directory}of cases){
+    const profile=join(directory,'Trae CN');
+    await mkdir(join(profile,'User/globalStorage'),{recursive:true});
+    await mkdir(join(profile,'logs/20261204T120000'),{recursive:true});
+    await writeFile(join(profile,'User/globalStorage/storage.json'),JSON.stringify({'iCubeAuthInfo://icube.cloudide':{userId:'platform-user',account:{}}}));
+    await writeFile(join(profile,'logs/20261204T120000/main.log'),'[ICDRS] (init) resolve rdid: 1234567890123456789');
+    const found=devices.traeAppData({platform,env,home});
+    assert.equal(await registeredDevice(1,'platform-user',found),'1234567890123456789',platform+' '+JSON.stringify(env));
+    assert.equal(await registeredDevice(1,'other-user',found),undefined);
+  }
 });

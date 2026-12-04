@@ -1,13 +1,17 @@
 import { execFile } from 'node:child_process';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { homedir, platform, type, version } from 'node:os';
-import { join } from 'node:path';
+import { join, isAbsolute } from 'node:path';
 import { decodeNativeAuth } from './native-auth.mjs';
 import { ApiError } from '../app/http.mjs';
 
 let system;
 const clientProfiles = { 1: ['Trae CN'], 2: ['TRAE SOLO CN', 'TraeWork CN'] };
-const roaming = () => process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
+export function traeAppData({platform:os=platform(),env=process.env,home=homedir()}={}) {
+  if(os==='win32')return env.APPDATA||join(home,'AppData','Roaming');
+  if(os==='darwin')return join(home,'Library','Application Support');
+  return env.XDG_CONFIG_HOME&&isAbsolute(env.XDG_CONFIG_HOME)?env.XDG_CONFIG_HOME:join(home,'.config');
+}
 async function activeLogin(appData, profile) {
   const storage = await readFile(join(appData, profile, 'User', 'globalStorage', 'storage.json'), 'utf8').then(JSON.parse).catch(() => ({}));
   return decodeNativeAuth(storage?.['iCubeAuthInfo://icube.cloudide']);
@@ -25,7 +29,7 @@ async function localSystem() {
 }
 
 /** 仅复用本机官方客户端已登录同一账号的注册设备，不借用其他账号或生成新设备。 */
-export async function registeredDevice(reqSource, uid, appData = roaming()) {
+export async function registeredDevice(reqSource, uid, appData = traeAppData()) {
   if (!uid) return;
   const profiles = clientProfiles[reqSource] || [];
   for (const profile of profiles) {
@@ -64,7 +68,7 @@ export async function findRegisteredContext(account, appData) {
   }
 }
 
-export async function syncDevice(account, appData = roaming()) {
+export async function syncDevice(account, appData = traeAppData()) {
   const binding = await findRegisteredContext(account, appData);
   if (!binding) {
     const logins = [];
@@ -74,7 +78,7 @@ export async function syncDevice(account, appData = roaming()) {
     }
     if (logins.some(login => login.uid === account.uid)) throw new ApiError('已确认本机登录同一账号，但未读取到官方注册设备。请完全退出并重新打开 TRAE 客户端，等待联网初始化后再同步；设备必须来自运行 KleeAPI 的这台电脑。', 409, 'trae_native_device_not_registered');
     if (logins.length) throw new ApiError(`本机客户端登录账号与所选账号不一致：${logins.map(login => `${login.profile}（UID ${login.uid}）`).join('、')}；所选 UID ${account.uid}。请在运行 KleeAPI 的这台电脑登录所选账号；若刚切换账号，请完全退出并重新打开客户端后再同步。`, 409, 'trae_native_account_mismatch');
-    throw new ApiError('未读取到本机官方客户端的有效登录记录。请在运行 KleeAPI 的这台电脑上登录 Trae CN 或 TraeWork；若刚完成登录，请完全退出并重新打开客户端后再同步。',409,'trae_native_device_unavailable');
+    throw new ApiError('未读取到本机官方客户端的有效登录记录。请用运行 KleeAPI 的同一系统用户在本机登录 Trae CN 或 TraeWork，再完全退出并重新打开客户端后同步。'+(platform()==='linux'?'无桌面客户端的 Linux 服务器不能自动注册签到设备；网页登录不能替代本机设备同步。':''),409,'trae_native_device_unavailable');
   }
   return { ...await localDeviceContext(binding), ...binding };
 }

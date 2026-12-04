@@ -21,6 +21,8 @@ bash ./Stop-Manager.sh
 
 `Start-Manager.sh` 默认后台启动；`bash ./Start-Manager.sh --foreground` 前台运行，适合已有进程管理器。首次启动自动生成全新的本地 Key 和加密账号存储，账号需要在这台 Linux 上重新授权。Windows 的 DPAPI 加密账号无法直接迁移到 Linux；不要复制 Windows 数据目录进行部署。
 
+管理器使用操作系统持有的实例锁和原子写入的状态文件。进程崩溃或机器重启后，旧 PID 被复用、状态文件损坏不会阻止新实例恢复；活跃实例存在时不会启动第二份，也不会按状态文件中的 PID 杀进程。升级此机制前先正常停止旧版服务。后台脚本模式被强制结束后若平台子进程仍占用端口，需确认并停止原实例的子进程；正式服务器推荐使用下面的 systemd 配置，由进程组统一回收。
+
 源码启动需要先安装 Node 和 npm。运行 `bash ./Start-Manager.sh` 时会自动准备缺失的前端依赖和页面；正式部署建议使用预构建发布包，让 2GB 服务器避免现场构建。默认只监听回环地址，各平台默认端口见 `klee-config.json`。服务日志在 `runtime/logs`。
 
 ## systemd 常驻
@@ -54,6 +56,10 @@ ChatGPT/Codex 接入依赖可用的官方 Linux Codex CLI。按官方文档安�
 
 Qoder 按官方 Linux CLI/客户端说明安装并初始化身份组件；现有发现逻辑支持官方 CLI 的 `.qoder/.bin/runtime-info-linux-<arch>-...` 缓存、`/opt/Qoder/resources/umid/runtime-info` 和对应国内版目录。通过 `QODER_RUNTIME_INFO` 或 `QODERCN_RUNTIME_INFO` 可指定官方身份程序的绝对路径。环境变量应写入 systemd 的服务配置，文件必须可执行。`npm run setup:qoder` 是 Windows 身份组件安装命令，Linux 不使用它。
 
+Trae 本机设备同步在 Linux 查找 `$XDG_CONFIG_HOME`（须为绝对路径）或 `~/.config` 下的官方客户端配置，在 Windows 使用 `%APPDATA%`，在 macOS 使用 `~/Library/Application Support`。必须由运行 KleeAPI 的同一系统用户登录本机官方客户端，且账号一致。systemd 的独立 HOME 不会自动读取桌面用户的配置。无桌面客户端的服务器不能自动注册签到设备，网页登录只能完成账号授权，不能替代设备同步；此时 Trae 签到不可用，其余功能按账号权限运行。
+
+Codex 生成图片在本机保留 14 天，服务启动时及运行期间每天检查过期文件，关闭服务期间不执行清理。清理覆盖本项目的图片输出目录及各隔离账号的 CLI 生图附件，跳过检测到的符号链接，在删除前复核目录祖先、文件身份和修改时间，不清理账号凭据或其他业务文件。目录须仅由服务用户维护；这不是防御同用户恶意进程反复替换目录的安全隔离机制。单个文件被占用或无权限时继续清理其他文件，并在日志中报告。需要长期保留的图片请另存到输出目录之外。Windows 和 Linux 使用相同规则。
+
 ## 公网 API
 
 在配置了可信 HTTPS 证书的 Nginx `server` 块中引入 `deploy/nginx-api.conf`。样例只开放模型列表、聊天和图像生成六个接口，保留 Bearer API Key，支持 SSE，其余路径返回 404。不要将整个 `/admin` 或 `/api` 目录代理到公网。浏览器 Origin 校验仍由应用执行；反向代理不移除 Origin，也不无条件放开跨站访问。
@@ -80,5 +86,13 @@ npm run release:verify:linux -- output/releases/KleeAPI-1.0.5-linux-x64.tar.gz
 ```
 
 验证过程在临时目录分配空闲端口，启动四个服务，检查空账号、鉴权、管理页面、状态、正常停止、SIGTERM 和重启；不使用当前项目的真实账号。GitHub Actions 的 Linux 发布任务执行同样的检查。Windows 上的单元测试与 shell 语法检查不能替代 Linux 实机验证。
+
+在装有 systemd、Nginx 且可使用 `sudo` 的专用验证机上，可追加 `--systemd` 检查真实 unit 的启停、主进程崩溃重启和 API-only Nginx 代理：
+
+```bash
+npm run release:verify:linux -- output/releases/KleeAPI-1.0.5-linux-x64.tar.gz --systemd
+```
+
+该选项临时安装独立测试 unit 并在结束时删除；不修改生产 unit。CI 分别在原生 x64 与 arm64 runner 上构建、验证对应架构的包，使用 Node 22 和 24 检查兼容性。官方组件的真实账号授权和模型调用仍需在目标服务器单独验收。
 
 参考：[Node 支持平台](https://github.com/nodejs/node/blob/v24.x/BUILDING.md)、[Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)、[Let’s Encrypt IP 证书](https://letsencrypt.org/2026/03/11/shorter-certs-certbot)。

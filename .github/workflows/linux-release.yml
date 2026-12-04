@@ -11,12 +11,28 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+            node: '22'
+          - runner: ubuntu-24.04
+            arch: x64
+            node: '24'
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            node: '22'
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            node: '24'
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: ${{ matrix.node }}
       - name: Validate release tag
         if: startsWith(github.ref, 'refs/tags/')
         run: node --input-type=module -e 'import fs from "node:fs";if(process.env.GITHUB_REF_NAME!=="v"+JSON.parse(fs.readFileSync("package.json")).version)process.exit(1)'
@@ -27,15 +43,17 @@ jobs:
           npm test
           npm run typecheck
       - name: Build Linux archive
-        run: npm run release:linux
-      - name: Verify extracted archive on Linux
-        run: npm run release:verify:linux
-      - name: Build arm64 application archive
-        run: npm run release:linux -- --arch=arm64
+        run: npm run release:linux -- --arch=${{ matrix.arch }}
+      - name: Install deployment verification dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nginx
+      - name: Verify matching archive, systemd and Nginx on native Linux
+        run: npm run release:verify:linux -- --systemd
       - name: Upload clean release files
         uses: actions/upload-artifact@v4
         with:
-          name: KleeAPI-linux
+          name: KleeAPI-linux-${{ matrix.arch }}-node${{ matrix.node }}
           path: |
             output/releases/*-linux-*.tar.gz
             output/releases/*-linux-*.tar.gz.sha256

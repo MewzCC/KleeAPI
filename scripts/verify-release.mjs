@@ -93,4 +93,11 @@ try {
 await assert.rejects(access(join(app, 'runtime/manager.json')), /ENOENT/);
 for (const port of Object.values(ports)) await assert.rejects(fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) }));
 console.log('Verified clean shutdown. Smoke-test directory: ' + app);
+for(const contents of [JSON.stringify({root:resolve(app).toLowerCase(),pid:process.pid,port:ports.gateway,token:'a'.repeat(64),instance:'b'.repeat(32)}),'{"root":']){
+  await writeFile(join(app,'runtime/manager.json'),contents);
+  try{assert.equal(start(),0,'portable startup recovers stale or damaged state');}
+  finally{assert.equal(command('& $env:KLEE_SCRIPT; exit $LASTEXITCODE',{KLEE_SCRIPT:join(app,'Stop-Manager.cmd')},app),0);}
+  await assert.rejects(access(join(app,'runtime/manager.json')),/ENOENT/);
+}
+console.log('Verified Windows recovery from reused PID and interrupted state write.');
 console.log('Portable verification passed: ' + basename(archive));

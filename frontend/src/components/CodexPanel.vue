@@ -123,7 +123,7 @@ defineExpose({state,error,reading,refresh})
       <p class="muted">{{ state?.imageGeneration ? '运行时声明支持内置生图；实际可用性以账号权限和生成结果为准。' : '当前尚未确认生图能力；登录后刷新状态。' }} 首版支持文本对话和单张文生图；size、quality、图片编辑和任意工具调用会明确报错。</p>
       <div class="actions"><el-button @click="copy(example)">复制 PowerShell 生图示例</el-button></div>
       <pre class="codex-example"><code>{{ example }}</code></pre>
-      <p class="muted">将示例中的占位 Key 替换为自己的网关 Key。图片保留在本地 Gateway-Chat/data/Gateway/codex/output/ 下。调用统计仅保存 Codex 请求元数据。</p>
+      <p class="muted">将示例中的占位 Key 替换为自己的网关 Key。图片保存在本地 Gateway-Chat/data/Gateway/codex/output/ 下，保留 14 天；服务启动时及每天自动清理过期图片。需要长期保存的图片请提前另存。调用统计仅保存 Codex 请求元数据。</p>
     </section>
   </div>
 </template>
