@@ -9,9 +9,9 @@ Linux 应用包包含构建好的前端，不包含 Node、npm、Windows EXE/DLL
 先从 Node 官方渠道或受信的软件源安装符合版本要求的 Node。Debian 默认仓库的 Node 版本不一定满足要求，安装后执行 `node --version` 确认。
 
 ```bash
-sha256sum -c KleeAPI-1.0.5-linux-x64.tar.gz.sha256
-tar -xzf KleeAPI-1.0.5-linux-x64.tar.gz
-cd KleeAPI-1.0.5-linux-x64
+sha256sum -c KleeAPI-1.0.6-linux-x64.tar.gz.sha256
+tar -xzf KleeAPI-1.0.6-linux-x64.tar.gz
+cd KleeAPI-1.0.6-linux-x64
 bash ./Start-Manager.sh
 bash ./Status-Manager.sh
 bash ./Stop-Manager.sh
@@ -82,7 +82,7 @@ npm run release:linux
 在匹配架构的真实 Linux 上验证干净包：
 
 ```bash
-npm run release:verify:linux -- output/releases/KleeAPI-1.0.5-linux-x64.tar.gz
+npm run release:verify:linux -- output/releases/KleeAPI-1.0.6-linux-x64.tar.gz
 ```
 
 验证过程在临时目录分配空闲端口，启动四个服务，检查空账号、鉴权、管理页面、状态、正常停止、SIGTERM 和重启；不使用当前项目的真实账号。GitHub Actions 的 Linux 发布任务执行同样的检查。Windows 上的单元测试与 shell 语法检查不能替代 Linux 实机验证。
@@ -90,7 +90,7 @@ npm run release:verify:linux -- output/releases/KleeAPI-1.0.5-linux-x64.tar.gz
 在装有 systemd、Nginx 且可使用 `sudo` 的专用验证机上，可追加 `--systemd` 检查真实 unit 的启停、主进程崩溃重启和 API-only Nginx 代理：
 
 ```bash
-npm run release:verify:linux -- output/releases/KleeAPI-1.0.5-linux-x64.tar.gz --systemd
+npm run release:verify:linux -- output/releases/KleeAPI-1.0.6-linux-x64.tar.gz --systemd
 ```
 
 该选项临时安装独立测试 unit 并在结束时删除；不修改生产 unit。CI 分别在原生 x64 与 arm64 runner 上构建、验证对应架构的包，使用 Node 22 和 24 检查兼容性。官方组件的真实账号授权和模型调用仍需在目标服务器单独验收。
