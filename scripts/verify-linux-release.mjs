@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {readFile,writeFile,mkdir,mkdtemp,readdir,rm,open} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,mkdtemp,readdir,rm,open,symlink,readlink,stat} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join,resolve,basename} from 'node:path';
@@ -30,7 +30,11 @@ assert.ok(types.every(line=>['-','d'].includes(line[0])),'archive must contain o
 const temporary=await mkdtemp(join(tmpdir(),'klee linux smoke '));
 let app,foreground;
 const home=join(temporary,'service-home');await mkdir(home);
-const env={...process.env,HOME:home,KLEE_NODE:process.execPath};
+const path=join(temporary,'no-system-node');await mkdir(path);
+const dirnameTool=spawnSync('which',['dirname'],{encoding:'utf8'});assert.equal(dirnameTool.status,0);
+await symlink(dirnameTool.stdout.trim(),join(path,'dirname'));
+const env={...process.env,HOME:home,PATH:path};delete env.KLEE_NODE;
+assert.equal(spawnSync('/bin/bash',['-c','command -v node || command -v npm'],{env}).status,1,'system Node/npm must be absent from PATH');
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const health=port=>fetch(`http://127.0.0.1:${port}/health`,{signal:AbortSignal.timeout(2000)});
 function shell(file,args=[]){
@@ -51,10 +55,15 @@ async function stopped(){
 }
 try{
   tar(['-xzf',archive,'-C',temporary]);
-  const folders=(await readdir(temporary,{withFileTypes:true})).filter(d=>d.isDirectory()&&d.name!=='service-home');
+  const folders=(await readdir(temporary,{withFileTypes:true})).filter(d=>d.isDirectory()&&!['service-home','no-system-node'].includes(d.name));
   assert.equal(folders.length,1);app=join(temporary,folders[0].name);
   const manifest=JSON.parse(await readFile(join(app,'release.json'),'utf8'));
   assert.equal(manifest.platform,'linux');assert.equal(manifest.arch,process.arch);
+  const bundled=join(app,'runtime/node');
+  assert.equal((await stat(bundled)).mode&0o777,0o755,'bundled Node must preserve executable permissions');
+  assert.equal(createHash('sha256').update(await readFile(bundled)).digest('hex'),manifest.files['runtime/node']);
+  const version=spawnSync(bundled,['-p','process.versions.node'],{env,encoding:'utf8'});
+  assert.equal(version.status,0,version.stderr);assert.equal(version.stdout.trim(),manifest.nodeVersion);
   for(const name of Object.keys(manifest.files))assert.doesNotMatch(name,/(?:^|\/)(?:data|credentials|auths|pets)(?:\/|$)|(?:^|\/)(?:manager\.json|api-key\.txt)|\.(exe|dll|log)$/i);
   const probes=[];
   try{
@@ -65,6 +74,7 @@ try{
   }finally{await Promise.all(probes.map(probe=>new Promise(resolve=>probe.close(resolve))));}
   shell('Start-Manager.sh');await ready();
   const first=(await state()).pid;shell('Start-Manager.sh');assert.equal((await state()).pid,first,'repeated startup must reuse manager');
+  for(const pid of [first,...(await state()).children.map(child=>child.pid)])assert.equal(await readlink(`/proc/${pid}/exe`),bundled,'manager and all services must use bundled Node');
   assert.match(shell('Status-Manager.sh'),/"status": "ready"/);
   for(const [platform,port]of Object.entries(ports)){
     assert.equal((await(await health(port)).json()).platform,platform);
@@ -94,7 +104,7 @@ try{
     try{await verifyNginx({app,home,gatewayPort:ports.gateway});}
     finally{shell('Stop-Manager.sh');await stopped();}
   }
-  console.log('Linux archive verified: four services, empty stores, authentication, headless shell startup, status, SIGTERM and restart.');
+  console.log('Linux portable archive verified without system Node/npm: bundled runtime, four services, empty stores, authentication, headless startup, status, SIGTERM and restart.');
   console.log(basename(archive));
 }finally{
   if(foreground&&foreground.exitCode===null)foreground.kill('SIGTERM');

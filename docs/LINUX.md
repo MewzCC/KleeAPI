@@ -1,17 +1,17 @@
 # Linux 部署
 
-适用于 Debian 12/13、Ubuntu Server 24.04 等仍受维护的 glibc Linux，支持 x64 与 arm64。需要 Node.js >=22.12.0，建议使用仍受支持的 Node LTS。此发布方式不提供 CentOS 7 或 Alpine/musl 兼容保证。
+适用于 Debian 12/13、Ubuntu Server 24.04 等仍受维护的现代 glibc Linux，支持 x64 与 arm64。便携包内置对应架构的官方 Node.js 24.22.2 LTS，解压即可启动，无需安装 Node、npm 或编译前端。此发布方式不提供 CentOS 7 或 Alpine/musl 兼容保证；请下载与 CPU 架构对应的包。
 
-Linux 应用包包含构建好的前端，不包含 Node、npm、Windows EXE/DLL、账号、API Key、设备身份或宠物数据。Codex 和 Qoder 原生组件按需独立安装。
+Linux 便携包包含 `runtime/node`、Node 许可证和来源校验记录，以及构建好的前端；不包含 npm、Windows EXE/DLL、账号、API Key、设备身份或宠物数据。主服务启动不需要 npm。Codex 和 Qoder 原生组件按需独立安装。
 
 ## 启动与停止
 
-先从 Node 官方渠道或受信的软件源安装符合版本要求的 Node。Debian 默认仓库的 Node 版本不一定满足要求，安装后执行 `node --version` 确认。
+从 Releases 下载匹配架构的 Linux 包，校验并解压到当前用户可写的目录。保留归档中的执行权限，无需先安装 Node。
 
 ```bash
-sha256sum -c KleeAPI-1.0.6-linux-x64.tar.gz.sha256
-tar -xzf KleeAPI-1.0.6-linux-x64.tar.gz
-cd KleeAPI-1.0.6-linux-x64
+sha256sum -c KleeAPI-1.0.7-linux-x64.tar.gz.sha256
+tar -xzf KleeAPI-1.0.7-linux-x64.tar.gz
+cd KleeAPI-1.0.7-linux-x64
 bash ./Start-Manager.sh
 bash ./Status-Manager.sh
 bash ./Stop-Manager.sh
@@ -38,9 +38,9 @@ sudo systemctl enable --now klee-api
 sudo systemctl status klee-api
 ```
 
-用户已存在时跳过创建步骤。使用前检查 `command -v node`，将 unit 的 `ExecStart` 改成实际 Node 绝对路径。安装可选 CLI 后，也要让其目录出现在 unit 的 PATH 中。unit 使用固定 HOME 与前台 Node 管理器，不要同时运行后台启动脚本。停止、重启使用 `systemctl stop/restart klee-api`；`journalctl -u klee-api` 查看管理器输出。管理器拥有各平台子进程，退出时会清理它们。
+用户已存在时跳过创建步骤。unit 默认使用 `/opt/klee-api/runtime/node`，无需系统 Node；程序安装在其他目录时同步修改 `WorkingDirectory`、`ExecStart` 和 PATH 中的路径。源码部署或自行使用系统 Node 时，将 `ExecStart` 改成实际 Node 绝对路径。安装可选 CLI 后，也要让其目录出现在 unit 的 PATH 中。unit 使用固定 HOME 与前台 Node 管理器，不要同时运行后台启动脚本。停止、重启使用 `systemctl stop/restart klee-api`；`journalctl -u klee-api` 查看管理器输出。管理器拥有各平台子进程，退出时会清理它们。
 
-升级前停止服务并备份 `klee-config.json` 和各 `*-Chat/data`；新版解压到独立目录，检查清单后只迁移同一 Linux 服务用户的业务数据和必要配置。保留旧版本以便回滚。不要复制旧 `runtime/manager.json`、日志或整目录覆盖新版。Node、Codex、Qoder 等可选依赖需要单独维护。
+升级前停止服务并备份 `klee-config.json` 和各 `*-Chat/data`；新版解压到独立目录，检查清单后只迁移同一 Linux 服务用户的业务数据和必要配置。保留旧版本以便回滚。不要复制旧 `runtime/manager.json`、日志、Node 或整目录覆盖新版。内置 Node 随发布包更新，Codex、Qoder 等可选组件需要单独维护。
 
 ## 管理页面与可选组件
 
@@ -82,15 +82,15 @@ npm run release:linux
 在匹配架构的真实 Linux 上验证干净包：
 
 ```bash
-npm run release:verify:linux -- output/releases/KleeAPI-1.0.6-linux-x64.tar.gz
+npm run release:verify:linux -- output/releases/KleeAPI-1.0.7-linux-x64.tar.gz
 ```
 
-验证过程在临时目录分配空闲端口，启动四个服务，检查空账号、鉴权、管理页面、状态、正常停止、SIGTERM 和重启；不使用当前项目的真实账号。GitHub Actions 的 Linux 发布任务执行同样的检查。Windows 上的单元测试与 shell 语法检查不能替代 Linux 实机验证。
+验证过程使用不含 Node/npm 的 PATH，取消 `KLEE_NODE` 覆盖，在临时目录启动四个服务，并确认管理器及全部平台子进程均运行包内 Node；检查空账号、鉴权、管理页面、状态、正常停止、SIGTERM 和重启，不使用当前项目的真实账号。GitHub Actions 的 Linux 发布任务执行同样的检查。Windows 上的单元测试与 shell 语法检查不能替代 Linux 实机验证。
 
 在装有 systemd、Nginx 且可使用 `sudo` 的专用验证机上，可追加 `--systemd` 检查真实 unit 的启停、主进程崩溃重启和 API-only Nginx 代理：
 
 ```bash
-npm run release:verify:linux -- output/releases/KleeAPI-1.0.6-linux-x64.tar.gz --systemd
+npm run release:verify:linux -- output/releases/KleeAPI-1.0.7-linux-x64.tar.gz --systemd
 ```
 
 该选项临时安装独立测试 unit 并在结束时删除；不修改生产 unit。CI 分别在原生 x64 与 arm64 runner 上构建、验证对应架构的包，使用 Node 22 和 24 检查兼容性。官方组件的真实账号授权和模型调用仍需在目标服务器单独验收。

@@ -9,9 +9,9 @@ User=klee-api
 Group=klee-api
 WorkingDirectory=/opt/klee-api
 Environment=HOME=/var/lib/klee-api
-Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=PATH=/opt/klee-api/runtime:/usr/local/bin:/usr/bin:/bin
 UMask=0077
-ExecStart=/usr/bin/node /opt/klee-api/scripts/manager.mjs start --no-browser
+ExecStart=/opt/klee-api/runtime/node /opt/klee-api/scripts/manager.mjs start --no-browser
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=15

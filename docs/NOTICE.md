@@ -13,7 +13,7 @@ KleeAPI 当前实现围绕平台现有接口重新编写，后端、平台适配
 
 前端使用 Vue、Vite、TypeScript 和 Element Plus；依赖版本固定在 frontend/package-lock.json，对应许可证保留在各 npm 包中。Windows 便携发布包将前端生产依赖的许可证收集到 `licenses/frontend/`，清单位于 `licenses/frontend/dependencies.json`。构建工具只用于打包，不随成品分发。
 
-便携包内 Node.js 原样来自固定版本的官方 Windows x64 二进制，并校验 SHA-256；来源见 `runtime/Node-SOURCE.json`，许可证见 `runtime/Node-LICENSE.txt`。Qoder 身份组件原样提取自固定版本官方 npm 包，校验 SHA-512 后仅收集程序、DLL、许可证与来源记录，不收集发布机器上的任何运行数据；许可与来源保存在 `runtime/qoder/LICENSE.txt` 和 `runtime/qoder/source.json`。
+便携包内 Node.js 原样来自固定版本的官方二进制，Windows 为 x64，Linux 分 x64 与 arm64；均校验官方 SHA-256，Linux 只从已校验的官方归档提取 Node 可执行文件与 LICENSE。来源见 `runtime/Node-SOURCE.json`，许可证见 `runtime/Node-LICENSE.txt`。Windows 包的 Qoder 身份组件原样提取自固定版本官方 npm 包，校验 SHA-512 后仅收集程序、DLL、许可证与来源记录，不收集发布机器上的任何运行数据；许可与来源保存在 `runtime/qoder/LICENSE.txt` 和 `runtime/qoder/source.json`。
 
 ## 可莉主题素材
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, symlink, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, basename, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -142,7 +142,7 @@ test('Linux archives stage prebuilt application files without Windows runtimes, 
   const f=await fixture(t);
   for(const path of ['Gateway-Chat/data/Gateway/api-key.txt','pets/description.json','runtime/Start-ApiRelay.ps1','runtime/tailscale-api-relay.mjs','runtime/node.exe'])await f.put(path,'DO_NOT_DISTRIBUTE');
   await f.put('klee-config.json','{"codex":{"executable":"C:\\\\private\\\\codex.exe"}}');
-  const manifest=await stageRelease({...f,platform:'linux',arch:'x64'});
+  const manifest=await stageRelease({...f,platform:'linux',arch:'x64',runtimeFiles:{}});
   assert.equal(manifest.platform,'linux');assert.equal(manifest.arch,'x64');
   for(const path of ['Start-Manager.sh','Stop-Manager.sh','Status-Manager.sh','scripts/resolve-node.sh','deploy/linux/klee-api.service','deploy/nginx-api.conf','docs/LINUX.md'])assert.ok(manifest.files[path],path);
   assert.equal(Object.keys(manifest.files).some(path=>path.startsWith('runtime/')||/\.(exe|dll|ps1|cmd)$/.test(path)),false);
@@ -158,17 +158,43 @@ test('Linux archives stage prebuilt application files without Windows runtimes, 
 
 test('Linux arm64 releases validate the matching architecture and reject unsupported targets',async t=>{
   const f=await fixture(t);
-  await stageRelease({...f,platform:'linux',arch:'arm64'});
+  await stageRelease({...f,platform:'linux',arch:'arm64',runtimeFiles:{}});
   await checkInstallation({base:f.destination,platform:'linux',arch:'arm64',nodeVersion:'22.12.0'});
   const other=await fixture(t);
   await assert.rejects(stageRelease({...other,platform:'linux',arch:'ia32'}),/架构|平台/);
+});
+
+test('Linux portable packages include the pinned Node, license and provenance and verify runtime integrity',async t=>{
+  const f=await fixture(t);
+  const runtimeFiles={node:Buffer.from('official-linux-node'),'Node-LICENSE.txt':Buffer.from('official license'),'Node-SOURCE.json':Buffer.from('{"version":"24.22.2","platform":"linux","arch":"x64"}')};
+  const manifest=await stageRelease({...f,platform:'linux',arch:'x64',runtimeFiles});
+  assert.equal(manifest.nodeVersion,'24.22.2');
+  for(const name of Object.keys(runtimeFiles))assert.deepEqual(await readFile(join(f.destination,'runtime',name)),runtimeFiles[name]);
+  if(process.platform==='linux')assert.equal((await stat(join(f.destination,'runtime/node'))).mode&0o777,0o755);
+  const options={base:f.destination,platform:'linux',arch:'x64',nodeVersion:'24.22.2'};
+  await checkInstallation(options);
+  await writeFile(join(f.destination,'runtime/node'),'tampered');
+  await assert.rejects(checkInstallation(options),/完整性.*runtime\/node/);
+  const incomplete=await fixture(t);
+  await assert.rejects(stageRelease({...incomplete,platform:'linux',arch:'x64',runtimeFiles:{node:runtimeFiles.node}}),/运行时/);
+});
+
+test('bundled Linux Node rejects a truncated binary, non-ELF file and mismatched CPU',async()=>{
+  const {validateLinuxNode}=await import('../scripts/build-linux-release.mjs');
+  const bytes=Buffer.alloc(64);bytes.write('\x7fELF',0,'binary');bytes[4]=2;bytes[5]=1;bytes.writeUInt16LE(62,18);
+  assert.doesNotThrow(()=>validateLinuxNode(bytes,'x64'));
+  assert.throws(()=>validateLinuxNode(bytes,'arm64'),/架构/);
+  assert.throws(()=>validateLinuxNode(bytes.subarray(0,20),'x64'),/ELF/);
+  assert.throws(()=>validateLinuxNode(Buffer.alloc(64),'x64'),/ELF/);
+  bytes.writeUInt16LE(183,18);assert.doesNotThrow(()=>validateLinuxNode(bytes,'arm64'));
 });
 
 test('Linux archive creation produces a verifiable clean tarball and refuses replacement',{skip:process.platform!=='linux'},async t=>{
   const {createLinuxArchive}=await import('../scripts/build-linux-release.mjs');
   const f=await fixture(t),output=join(f.source,'..','archives');
   await f.put('Gateway-Chat/data/Gateway/api-key.txt','DO_NOT_DISTRIBUTE');
-  const {archive}=await createLinuxArchive({source:f.source,output,arch:'x64'});
+  const runtimeFiles={node:Buffer.from('official-linux-node'),'Node-LICENSE.txt':Buffer.from('official license'),'Node-SOURCE.json':Buffer.from('{"version":"24.22.2"}')};
+  const {archive}=await createLinuxArchive({source:f.source,output,arch:'x64',runtimeFiles});
   const checksum=(await readFile(archive+'.sha256','utf8')).split(' ')[0];
   assert.equal(createHash('sha256').update(await readFile(archive)).digest('hex'),checksum);
   const listing=spawnSync('tar',['-tzf',basename(archive)],{cwd:dirname(archive),encoding:'utf8',windowsHide:true});

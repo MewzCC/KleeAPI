@@ -8,7 +8,7 @@ import { defaultChatRequestMaxMiB, root } from '../klee-api/app/config.mjs';
 import { downloadRuntimeFiles } from './setup-qoder-runtime.mjs';
 
 // 固定官方版本与校验值；升级时一并核对官方 SHASUMS256.txt 和 LICENSE。
-const nodeVersion = '24.22.2';
+export const nodeVersion = '24.22.2';
 const nodeURL = `https://nodejs.org/dist/v${nodeVersion}/win-x64/node.exe`;
 const nodeHash = '1c331340fa6cac5e4294725959070a143fa0507195a78ad77eed7943f719aac9';
 const nodeLicenseURL = `https://raw.githubusercontent.com/nodejs/node/v${nodeVersion}/LICENSE`;
@@ -50,13 +50,14 @@ export async function stageRelease({ source, destination, runtimeFiles = {}, pla
   async function read(path) { await sourceInfo(source, path); return readFile(join(source, path)); }
   const pkg = JSON.parse(await read('package.json'));
   if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(pkg.version)) throw Error('package.json 版本号无效');
-  const manifest = { name: 'KleeAPI', version: pkg.version, platform, arch, nodeVersion: platform === 'win32' ? nodeVersion : '>=22.12.0', files: {} };
+  const bundledLinuxNode = platform === 'linux' && Object.keys(runtimeFiles).length > 0;
+  const manifest = { name: 'KleeAPI', version: pkg.version, platform, arch, nodeVersion: platform === 'win32' || bundledLinuxNode ? nodeVersion : '>=22.12.0', files: {} };
   await mkdir(destination, { recursive: true });
   async function put(path, bytes) {
     const target = join(destination, path);
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, bytes, { flag: 'wx' });
-    if (platform === 'linux' && path.endsWith('.sh')) await chmod(target, 0o755);
+    if (platform === 'linux' && (path.endsWith('.sh') || path === 'runtime/node')) await chmod(target, 0o755);
     manifest.files[path] = hash(bytes);
   }
   async function copy(path, target = path) {
@@ -77,7 +78,7 @@ export async function stageRelease({ source, destination, runtimeFiles = {}, pla
     if (path === 'frontend/dist/index.html' || path === 'frontend/dist/favicon.svg' || path.startsWith('frontend/dist/assets/') && assetTypes.has(extname(path))) await copy(path);
   }
   if (!manifest.files['frontend/dist/index.html']) throw Error('缺少已构建的管理页面，请先构建前端。');
-  const requiredRuntime = platform === 'win32' ? ['node.exe', 'Node-LICENSE.txt', 'qoder/runtime-info.exe', 'qoder/sgsdk.dll', 'qoder/LICENSE.txt', 'qoder/source.json'] : [];
+  const requiredRuntime = platform === 'win32' ? ['node.exe', 'Node-LICENSE.txt', 'qoder/runtime-info.exe', 'qoder/sgsdk.dll', 'qoder/LICENSE.txt', 'qoder/source.json'] : bundledLinuxNode ? ['node', 'Node-LICENSE.txt', 'Node-SOURCE.json'] : [];
   for (const path of requiredRuntime) {
     if (!runtimeFiles[path]?.length) throw Error('缺少便携运行时文件：' + path);
     await put('runtime/' + path, runtimeFiles[path]);
@@ -106,7 +107,7 @@ export async function stageRelease({ source, destination, runtimeFiles = {}, pla
     scripts: { start: 'node scripts/manager.mjs start', stop: 'node scripts/manager.mjs stop', status: 'node scripts/manager.mjs status' } }, null, 2) + '\n');
   await put('klee-config.json', JSON.stringify({ chatRequestMaxMiB: defaultChatRequestMaxMiB, workbuddy: { port: 18791 }, trae: { port: 17864, checkinAt: '03:00' }, qoder: { port: 17865 }, gateway: { port: 18887, aliases: {} } }, null, 2) + '\n');
   if (platform === 'linux') await put('先看这里.txt', 'KleeAPI Linux ' + arch + ' ' + pkg.version + '\n\n'
-    + '需要受支持的 glibc Linux 和 Node.js >=22.12.0；已包含管理页面，不需要 npm 或现场编译。\n'
+    + (bundledLinuxNode ? '内置官方 Node.js ' + nodeVersion + ' 和管理页面，无需安装 Node、npm 或现场编译。需要匹配架构的现代 glibc Linux。\n' : '需要受支持的 glibc Linux 和 Node.js >=22.12.0；已包含管理页面，不需要 npm 或现场编译。\n')
     + '启动：bash ./Start-Manager.sh；状态：bash ./Status-Manager.sh；停止：bash ./Stop-Manager.sh。\n'
     + '管理地址仅在服务器本机开放，远程管理请使用 SSH 隧道；常驻运行参考 docs/LINUX.md 和 deploy/linux/klee-api.service。\n'
     + 'Codex、Qoder 原生组件按需从官方渠道独立安装，本包不含 Windows 运行时。\n'

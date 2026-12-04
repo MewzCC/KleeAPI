@@ -37,7 +37,8 @@ export async function verifyLinuxDeployment({app,home,ports}){
     .replace(/^Group=.*$/m,'Group='+process.getgid())
     .replace(/^WorkingDirectory=.*$/m,'WorkingDirectory='+app.replace(/%/g,'%%'))
     .replace(/^Environment=HOME=.*$/m,'Environment='+systemdQuote('HOME='+home))
-    .replace(/^ExecStart=.*$/m,'ExecStart='+systemdQuote(process.execPath)+' '+systemdQuote(join(app,'scripts/manager.mjs'))+' start --no-browser');
+    .replace(/^Environment=PATH=.*$/m,'Environment='+systemdQuote('PATH='+join(app,'runtime')+':/usr/local/bin:/usr/bin:/bin'))
+    .replace(/^ExecStart=.*$/m,'ExecStart='+systemdQuote(join(app,'runtime/node'))+' '+systemdQuote(join(app,'scripts/manager.mjs'))+' start --no-browser');
   await writeFile(localUnit,unit,{mode:0o600});
   run('systemd-analyze',['verify',localUnit]);
   let installed=false;

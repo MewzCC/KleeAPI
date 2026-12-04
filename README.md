@@ -18,7 +18,7 @@ Windows 10/11 x64 用户可以从 [Releases](https://github.com/MewzCC/KleeAPI/r
 
 ## Linux 部署与发布
 
-Linux x64 / arm64 使用 Node.js >=22.12.0，适合 Debian 12/13、Ubuntu Server 24.04 等现代 glibc 发行版。Linux 应用包预构建管理页面，使用目标机器的 Node，不包含 Windows 运行时或本机账号数据。安装 Node 后执行 `bash ./Start-Manager.sh`；状态和停止分别使用 `bash ./Status-Manager.sh`、`bash ./Stop-Manager.sh`。默认不打开浏览器，常驻运行支持 systemd。
+Linux x64 / arm64 便携包内置对应架构的官方 Node.js LTS 和已构建的管理页面，适合 Debian 12/13、Ubuntu Server 24.04 等现代 glibc 发行版。下载对应的 `linux-x64.tar.gz` 或 `linux-arm64.tar.gz` 并完整解压，执行 `bash ./Start-Manager.sh` 即可，无需安装 Node、npm 或编译前端。状态和停止分别使用 `bash ./Status-Manager.sh`、`bash ./Stop-Manager.sh`。默认不打开浏览器，常驻运行支持 systemd；不包含本机账号数据，Codex/Qoder 可选官方组件仍按需独立安装。源码启动需要 Node.js >=22.12.0 和 npm。
 
 完整说明见 **[Linux 部署指南](docs/LINUX.md)**，包含源码启动、预构建包、权限、可选 Codex/Qoder 组件、SSH 管理和仅开放模型 API 的 HTTPS 代理。制作本地发布包执行 `npm run release:linux`；arm64 使用 `npm run release:linux -- --arch=arm64`。真实 Linux 上执行 `npm run release:verify:linux` 验证提取包的生命周期。
 
@@ -70,7 +70,7 @@ WorkBuddy、Trae、Qoder 各自的页面负责管理对应平台的登录、账�
 
 ## 运行环境和数据
 
-源码运行需要 **Node.js 22.12 或以上版本**，首次自动安装和构建还需 npm；Windows x64 便携包已包含运行环境。[使用教程](docs/TUTORIAL.md) 分别介绍便携版与源码版，仓库提供双击启动与停止脚本。Start 会自动准备源码缺少的前端依赖与页面，不要求用户先手动执行安装命令。
+源码运行需要 **Node.js 22.12 或以上版本**，首次自动安装和构建还需 npm；Windows x64 与 Linux x64 / arm64 便携包已包含运行环境。[使用教程](docs/TUTORIAL.md) 分别介绍便携版与源码版，仓库提供启动与停止脚本。Start 会自动准备源码缺少的前端依赖与页面，不要求用户先手动执行安装命令。
 
 账号和 Key 保存在本机的各平台数据目录中。单平台服务监听本机回环地址；统一网关可通过 `gateway.lanAccess: true` 开启局域网模型接口。局域网客户端使用 `http://服务端局域网IP:18887/v1` 和网关 Key；账号、登录和密钥管理仍在服务端本机控制台操作。登录、签到和模型调用会访问对应的平台服务。模型权限、可用额度与调用限制仍由平台和账号决定。
 

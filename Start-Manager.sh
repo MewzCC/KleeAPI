@@ -4,6 +4,7 @@ umask 077
 klee_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 source "$klee_root/scripts/resolve-node.sh"
 klee_node="$(resolve_klee_node "$klee_root")"
+export PATH="$(dirname -- "$klee_node"):$PATH"
 cd -- "$klee_root"
 if [[ $# -eq 0 ]]; then
   exec "$klee_node" scripts/manager.mjs start --detach --no-browser
