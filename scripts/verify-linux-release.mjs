@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {readFile,writeFile,mkdir,mkdtemp,readdir,rm,open} from 'node:fs/promises';
+import {createServer} from 'node:net';
+import {tmpdir} from 'node:os';
+import {join,resolve,basename} from 'node:path';
+import {spawn,spawnSync} from 'node:child_process';
+import {once} from 'node:events';
+import {root} from '../klee-api/app/config.mjs';
+
+if(process.platform!=='linux')throw Error('Linux 冒烟验证必须在真实 Linux 上运行');
+const pkg=JSON.parse(await readFile(join(root,'package.json'),'utf8'));
+const archive=resolve(process.argv[2]??join(root,'output/releases',`KleeAPI-${pkg.version}-linux-${process.arch}.tar.gz`));
+const expected=(await readFile(archive+'.sha256','utf8')).trim().split(/\s+/)[0];
+assert.match(expected,/^[a-f0-9]{64}$/);
+assert.equal(createHash('sha256').update(await readFile(archive)).digest('hex'),expected,'archive checksum');
+
+function tar(args){
+  const result=spawnSync('tar',args,{encoding:'utf8',maxBuffer:4*1024*1024});
+  assert.equal(result.status,0,result.stderr);return result.stdout;
+}
+const names=tar(['-tzf',archive]).trim().split('\n');
+for(const name of names)assert.ok(!name.startsWith('/')&&!name.includes('\\')&&!name.split('/').includes('..'),'unsafe archive entry');
+const types=tar(['-tvzf',archive]).trim().split('\n');
+assert.ok(types.every(line=>['-','d'].includes(line[0])),'archive must contain only regular files and directories');
+
+const temporary=await mkdtemp(join(tmpdir(),'klee linux smoke '));
+let app,foreground;
+const home=join(temporary,'service-home');await mkdir(home);
+const env={...process.env,HOME:home,KLEE_NODE:process.execPath};
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const health=port=>fetch(`http://127.0.0.1:${port}/health`,{signal:AbortSignal.timeout(2000)});
+function shell(file,args=[]){
+  const result=spawnSync('/bin/bash',[join(app,file),...args],{cwd:app,env,encoding:'utf8',timeout:60000});
+  assert.equal(result.status,0,result.stdout+result.stderr);return result.stdout;
+}
+async function state(){try{return JSON.parse(await readFile(join(app,'runtime/manager.json'),'utf8'));}catch{return null;}}
+async function ready(){
+  const deadline=Date.now()+40000;
+  while(Date.now()<deadline){if((await state())?.status==='ready')return;await wait(100);}
+  throw Error('manager did not become ready');
+}
+let ports={};
+async function stopped(){
+  const deadline=Date.now()+10000;
+  while(await state()){if(Date.now()>deadline)throw Error('manager did not stop');await wait(100);}
+  for(const port of Object.values(ports))await assert.rejects(health(port));
+}
+try{
+  tar(['-xzf',archive,'-C',temporary]);
+  const folders=(await readdir(temporary,{withFileTypes:true})).filter(d=>d.isDirectory()&&d.name!=='service-home');
+  assert.equal(folders.length,1);app=join(temporary,folders[0].name);
+  const manifest=JSON.parse(await readFile(join(app,'release.json'),'utf8'));
+  assert.equal(manifest.platform,'linux');assert.equal(manifest.arch,process.arch);
+  for(const name of Object.keys(manifest.files))assert.doesNotMatch(name,/(?:^|\/)(?:data|credentials|auths|pets)(?:\/|$)|(?:^|\/)(?:manager\.json|api-key\.txt)|\.(exe|dll|log)$/i);
+  const probes=[];
+  try{
+    for(const name of ['workbuddy','trae','qoder','gateway']){
+      const probe=createServer();probes.push(probe);probe.listen(0,'127.0.0.1');await once(probe,'listening');ports[name]=probe.address().port;
+    }
+    await writeFile(join(app,'klee-config.json'),JSON.stringify(Object.fromEntries(Object.entries(ports).map(([name,port])=>[name,{port}]))));
+  }finally{await Promise.all(probes.map(probe=>new Promise(resolve=>probe.close(resolve))));}
+  shell('Start-Manager.sh');await ready();
+  const first=(await state()).pid;shell('Start-Manager.sh');assert.equal((await state()).pid,first,'repeated startup must reuse manager');
+  assert.match(shell('Status-Manager.sh'),/"status": "ready"/);
+  for(const [platform,port]of Object.entries(ports)){
+    assert.equal((await(await health(port)).json()).platform,platform);
+    const name={workbuddy:'WorkBuddy',trae:'Trae',qoder:'Qoder',gateway:'Gateway'}[platform];
+    const key=(await readFile(join(app,`${name}-Chat/data/${name}/api-key.txt`),'utf8')).trim();
+    const path=platform==='gateway'?'/api/gateway/usage':'/api/accounts';
+    const anonymous=await fetch(`http://127.0.0.1:${port}${path}`);assert.equal(anonymous.status,401);await anonymous.body?.cancel();
+    const data=await(await fetch(`http://127.0.0.1:${port}${path}`,{headers:{Authorization:'Bearer '+key}})).json();
+    assert.deepEqual(platform==='gateway'?data.records:data.accounts,[]);
+  }
+  const page=await fetch(`http://127.0.0.1:${ports.gateway}/admin`);assert.equal(page.status,200);await page.body?.cancel();
+  shell('Stop-Manager.sh');await stopped();
+  const log=await open(join(temporary,'foreground.log'),'w');
+  try{foreground=spawn('/bin/bash',[join(app,'Start-Manager.sh'),'--foreground'],{cwd:app,env,stdio:['ignore',log.fd,log.fd]});}finally{await log.close();}
+  await ready();
+  const exit=once(foreground,'exit');foreground.kill('SIGTERM');
+  const [code,signal]=await Promise.race([exit,wait(15000).then(()=>{throw Error('SIGTERM timeout');})]);
+  assert.ok(code===0||signal==='SIGTERM');await stopped();foreground=null;
+  shell('Start-Manager.sh');await ready();shell('Stop-Manager.sh');await stopped();
+  console.log('Linux archive verified: four services, empty stores, authentication, headless shell startup, status, SIGTERM and restart.');
+  console.log(basename(archive));
+}finally{
+  if(foreground&&foreground.exitCode===null)foreground.kill('SIGTERM');
+  if(app&&await state())try{shell('Stop-Manager.sh');}catch{}
+  await rm(temporary,{recursive:true,force:true});
+}

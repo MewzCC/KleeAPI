@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, symlink } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { stageRelease, verifyDownload } from '../scripts/build-release.mjs';
 import { checkInstallation } from '../scripts/preflight.mjs';
 
@@ -22,7 +23,9 @@ async function fixture(t) {
     'klee-api/Klee-trae-web/provider.mjs', 'klee-api/Klee-trae-web/LICENSE',
     'klee-api/Klee-qoder-web/provider.mjs', 'klee-api/Klee-qoder-web/NOTICE.md',
     'klee-api/Klee-codex-web/provider.mjs', 'klee-api/Klee-codex-web/rpc.mjs', 'klee-api/Klee-codex-web/runtime.mjs',
-    'docs/TUTORIAL.md', 'docs/API-GUIDE.md', 'docs/NOTICE.md']) await put(file);
+    'docs/TUTORIAL.md', 'docs/API-GUIDE.md', 'docs/NOTICE.md', 'docs/LINUX.md',
+    'Start-Manager.sh', 'Stop-Manager.sh', 'Status-Manager.sh', 'scripts/resolve-node.sh',
+    'deploy/linux/klee-api.service', 'deploy/nginx-api.conf']) await put(file);
   await put('package.json', JSON.stringify({ name: 'klee-api', version: '1.0.0', type: 'module' }));
   await put('frontend/dist/index.html', '<script type="module" src="/assets/app.js"></script>');
   await put('frontend/dist/assets/app.js', 'console.log("fixture")');
@@ -133,4 +136,44 @@ test('startup explains incomplete extraction and rejects release manifest paths 
   await writeFile(join(f.destination, 'frontend/dist/index.html'), 'fixture');
   await writeFile(join(f.destination, 'release.json'), JSON.stringify({ platform: 'win32', arch: 'x64', files: { '../outside': '0'.repeat(64) } }));
   await assert.rejects(checkInstallation(options), /发布清单/);
+});
+
+test('Linux archives stage prebuilt application files without Windows runtimes, credentials or local deployment artifacts', async t => {
+  const f=await fixture(t);
+  for(const path of ['Gateway-Chat/data/Gateway/api-key.txt','pets/description.json','runtime/Start-ApiRelay.ps1','runtime/tailscale-api-relay.mjs','runtime/node.exe'])await f.put(path,'DO_NOT_DISTRIBUTE');
+  await f.put('klee-config.json','{"codex":{"executable":"C:\\\\private\\\\codex.exe"}}');
+  const manifest=await stageRelease({...f,platform:'linux',arch:'x64'});
+  assert.equal(manifest.platform,'linux');assert.equal(manifest.arch,'x64');
+  for(const path of ['Start-Manager.sh','Stop-Manager.sh','Status-Manager.sh','scripts/resolve-node.sh','deploy/linux/klee-api.service','deploy/nginx-api.conf','docs/LINUX.md'])assert.ok(manifest.files[path],path);
+  assert.equal(Object.keys(manifest.files).some(path=>path.startsWith('runtime/')||/\.(exe|dll|ps1|cmd)$/.test(path)),false);
+  assert.equal(JSON.parse(await readFile(join(f.destination,'klee-config.json'),'utf8')).codex,undefined);
+  assert.equal(JSON.parse(await readFile(join(f.destination,'package.json'),'utf8')).engines.node,'>=22.12.0');
+  for(const path of Object.keys(manifest.files))assert.equal((await readFile(join(f.destination,path))).includes('DO_NOT_DISTRIBUTE'),false,path);
+  await checkInstallation({base:f.destination,platform:'linux',arch:'x64',nodeVersion:'24.15.0'});
+  await assert.rejects(checkInstallation({base:f.destination,platform:'win32',arch:'x64',nodeVersion:'24.15.0'}),/Linux x64/);
+  await assert.rejects(checkInstallation({base:f.destination,platform:'linux',arch:'arm64',nodeVersion:'24.15.0'}),/Linux x64/);
+  await writeFile(join(f.destination,'Start-Manager.sh'),'tampered');
+  await assert.rejects(checkInstallation({base:f.destination,platform:'linux',arch:'x64',nodeVersion:'24.15.0'}),/完整性/);
+});
+
+test('Linux arm64 releases validate the matching architecture and reject unsupported targets',async t=>{
+  const f=await fixture(t);
+  await stageRelease({...f,platform:'linux',arch:'arm64'});
+  await checkInstallation({base:f.destination,platform:'linux',arch:'arm64',nodeVersion:'22.12.0'});
+  const other=await fixture(t);
+  await assert.rejects(stageRelease({...other,platform:'linux',arch:'ia32'}),/架构|平台/);
+});
+
+test('Linux archive creation produces a verifiable clean tarball and refuses replacement',async t=>{
+  const {createLinuxArchive}=await import('../scripts/build-linux-release.mjs');
+  const f=await fixture(t),output=join(f.source,'..','archives');
+  await f.put('Gateway-Chat/data/Gateway/api-key.txt','DO_NOT_DISTRIBUTE');
+  const {archive}=await createLinuxArchive({source:f.source,output,arch:'x64'});
+  const checksum=(await readFile(archive+'.sha256','utf8')).split(' ')[0];
+  assert.equal(createHash('sha256').update(await readFile(archive)).digest('hex'),checksum);
+  const listing=spawnSync('tar',['-tzf',archive],{encoding:'utf8',windowsHide:true});
+  assert.equal(listing.status,0,listing.stderr);
+  assert.match(listing.stdout,/KleeAPI-1\.0\.0-linux-x64\/Start-Manager\.sh/);
+  assert.doesNotMatch(listing.stdout,/Gateway-Chat|node\.exe|\.ps1/);
+  await assert.rejects(createLinuxArchive({source:f.source,output,arch:'x64'}),/已存在/);
 });

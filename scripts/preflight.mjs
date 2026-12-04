@@ -8,17 +8,21 @@ import { root } from '../klee-api/app/config.mjs';
 /** 启动检查不读取账号，也不调用上游；配置文件允许用户修改。 */
 export async function checkInstallation({ base = root, dev = false, nodeVersion = process.versions.node, platform = process.platform, arch = process.arch } = {}) {
   const [major, minor] = nodeVersion.replace(/^v/, '').split('.').map(Number);
-  if (!Number.isInteger(major) || major < 22 || major === 22 && minor < 12) throw Error('需要 Node.js 22.12 或以上版本。便携版请完整解压，使用随包附带的 runtime/node.exe。');
+  if (!Number.isInteger(major) || major < 22 || major === 22 && minor < 12) throw Error('需要 Node.js 22.12 或以上版本，请安装符合要求的 Node.js 或使用对应系统的发布包。');
   let release;
   try { release = JSON.parse(await readFile(join(base, 'release.json'), 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw Error('发布清单无法读取，请重新下载并完整解压发布包。'); }
-  if (release && (platform !== 'win32' || arch !== 'x64')) throw Error('此便携包仅支持 Windows x64，请在对应系统上运行。');
+  if (release) {
+    const validTarget = release.platform === 'win32' && release.arch === 'x64' || release.platform === 'linux' && ['x64', 'arm64'].includes(release.arch);
+    if (!validTarget) throw Error('发布清单的平台或架构无效，请重新下载。');
+    if (release.platform !== platform || release.arch !== arch) throw Error('此发布包仅支持 ' + (release.platform === 'win32' ? 'Windows' : 'Linux') + ' ' + release.arch + '，请下载与当前系统匹配的发布包。');
+  }
   if (!dev) {
     try { await access(join(base, 'frontend/dist/index.html'), constants.R_OK); }
-    catch { throw Error(release ? '缺少管理页面，请先完整解压 ZIP 到可写文件夹，再双击 Start-Manager.cmd；不要直接在压缩包中运行。' : '缺少 frontend/dist/index.html，请先运行 npm run setup 和 npm run build，或下载已构建的 Windows 便携版。'); }
+    catch { throw Error(release ? '缺少管理页面，请先完整解压发布包到可写目录，再使用对应系统的 Start-Manager 启动脚本。' : '缺少 frontend/dist/index.html，请先运行 npm run setup 和 npm run build，或下载已构建的发布包。'); }
   }
   if (release) {
-    if (release.platform !== 'win32' || release.arch !== 'x64' || !release.files || typeof release.files !== 'object' || Array.isArray(release.files) || !Object.keys(release.files).length) throw Error('发布清单格式无效，请重新下载并完整解压。');
+    if (!release.files || typeof release.files !== 'object' || Array.isArray(release.files) || !Object.keys(release.files).length) throw Error('发布清单格式无效，请重新下载并完整解压。');
     for (const [path, hash] of Object.entries(release.files)) {
       const file = resolve(base, path);
       if (path.split('/').some(part => !part || part === '.' || part === '..' || /[\x00-\x1f<>:"\\|?*]/.test(part)) || !file.startsWith(resolve(base) + sep) || !/^[a-f0-9]{64}$/.test(hash)) throw Error('发布清单包含无效文件路径或校验值，请重新下载发布包。');
@@ -35,7 +39,7 @@ export async function checkInstallation({ base = root, dev = false, nodeVersion 
     const handle = await open(probe, 'wx');
     await handle.close();
     await unlink(probe);
-  } catch { throw Error('当前文件夹无法写入，请把完整目录解压到桌面或自己的用户文件夹后再启动。'); }
+  } catch { throw Error('当前文件夹无法写入，请解压到当前用户可写的目录，或为服务用户设置正确的目录权限。'); }
 }
 
 async function readable(file) {
@@ -75,6 +79,7 @@ export async function prepareInstallation({ base = root, dev = false, run = runN
     }
     await checkInstallation({ base, dev, ...options });
   } catch (error) {
-    throw Error('自动安装或构建失败：' + error.message + '。请检查网络、文件夹写入权限和 npm；可安装完整的 Node.js 22.12+ 后重试，或下载已构建的 Windows 便携版：https://github.com/MewzCC/KleeAPI/releases', { cause: error });
+    const fallback=(options.platform??process.platform)==='win32'?'Windows 便携版':'Linux 预构建发布包';
+    throw Error('自动安装或构建失败：' + error.message + '。请检查网络、文件夹写入权限和 npm；可安装完整的 Node.js 22.12+ 后重试，或下载已构建的 '+fallback+'：https://github.com/MewzCC/KleeAPI/releases', { cause: error });
   }
 }

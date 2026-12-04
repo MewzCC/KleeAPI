@@ -12,6 +12,8 @@
     "typecheck": "npm --prefix frontend run typecheck",
     "build": "npm --prefix frontend run build",
     "release:win": "node scripts/build-release.mjs",
+    "release:linux": "node scripts/build-linux-release.mjs",
+    "release:verify:linux": "node scripts/verify-linux-release.mjs",
     "release:verify": "node scripts/verify-release.mjs",
     "start": "node scripts/manager.mjs start",
     "stop": "node scripts/manager.mjs stop",

@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir, readdir, lstat, copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, readdir, lstat, copyFile, mkdtemp, rm, chmod } from 'node:fs/promises';
 import { existsSync, constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve, extname, dirname, sep, basename } from 'node:path';
@@ -44,24 +44,29 @@ async function filesUnder(base, relative) {
 }
 
 /** 从白名单创建全新目录；绝不复制运行目录、账号、Key 或本机配置。 */
-export async function stageRelease({ source, destination, runtimeFiles }) {
+export async function stageRelease({ source, destination, runtimeFiles = {}, platform = 'win32', arch = 'x64' }) {
+  if (!(platform === 'win32' && arch === 'x64' || platform === 'linux' && ['x64', 'arm64'].includes(arch))) throw Error('不支持的发布平台或架构');
   if (existsSync(destination)) throw Error('发布目录已存在，拒绝覆盖：' + destination);
   async function read(path) { await sourceInfo(source, path); return readFile(join(source, path)); }
   const pkg = JSON.parse(await read('package.json'));
   if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(pkg.version)) throw Error('package.json 版本号无效');
-  const manifest = { name: 'KleeAPI', version: pkg.version, platform: 'win32', arch: 'x64', nodeVersion, files: {} };
+  const manifest = { name: 'KleeAPI', version: pkg.version, platform, arch, nodeVersion: platform === 'win32' ? nodeVersion : '>=22.12.0', files: {} };
   await mkdir(destination, { recursive: true });
   async function put(path, bytes) {
     const target = join(destination, path);
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, bytes, { flag: 'wx' });
+    if (platform === 'linux' && path.endsWith('.sh')) await chmod(target, 0o755);
     manifest.files[path] = hash(bytes);
   }
   async function copy(path, target = path) {
     await put(target, await read(path));
   }
-  for (const path of ['Start-Manager.cmd', 'Stop-Manager.cmd', 'Start-Manager.ps1', 'Stop-Manager.ps1', 'LICENSE', 'README.md', 'signin.sh',
-    'scripts/manager.mjs', 'scripts/preflight.mjs', 'scripts/resolve-node.ps1', 'scripts/setup-qoder-runtime.mjs',
+  const platformFiles = platform === 'win32'
+    ? ['Start-Manager.cmd', 'Stop-Manager.cmd', 'Start-Manager.ps1', 'Stop-Manager.ps1', 'scripts/resolve-node.ps1', 'scripts/setup-qoder-runtime.mjs']
+    : ['Start-Manager.sh', 'Stop-Manager.sh', 'Status-Manager.sh', 'scripts/resolve-node.sh', 'deploy/linux/klee-api.service', 'deploy/nginx-api.conf', 'docs/LINUX.md'];
+  for (const path of [...platformFiles, 'LICENSE', 'README.md', 'signin.sh',
+    'scripts/manager.mjs', 'scripts/preflight.mjs',
     'docs/TUTORIAL.md', 'docs/API-GUIDE.md', 'docs/NOTICE.md']) await copy(path);
   for (const directory of ['klee-api/app', 'klee-api/Klee-workbuddy-web', 'klee-api/Klee-trae-web', 'klee-api/Klee-qoder-web', 'klee-api/Klee-codex-web']) {
     for (const path of await filesUnder(source, directory)) {
@@ -72,12 +77,12 @@ export async function stageRelease({ source, destination, runtimeFiles }) {
     if (path === 'frontend/dist/index.html' || path === 'frontend/dist/favicon.svg' || path.startsWith('frontend/dist/assets/') && assetTypes.has(extname(path))) await copy(path);
   }
   if (!manifest.files['frontend/dist/index.html']) throw Error('缺少已构建的管理页面，请先构建前端。');
-  const requiredRuntime = ['node.exe', 'Node-LICENSE.txt', 'qoder/runtime-info.exe', 'qoder/sgsdk.dll', 'qoder/LICENSE.txt', 'qoder/source.json'];
+  const requiredRuntime = platform === 'win32' ? ['node.exe', 'Node-LICENSE.txt', 'qoder/runtime-info.exe', 'qoder/sgsdk.dll', 'qoder/LICENSE.txt', 'qoder/source.json'] : [];
   for (const path of requiredRuntime) {
     if (!runtimeFiles[path]?.length) throw Error('缺少便携运行时文件：' + path);
     await put('runtime/' + path, runtimeFiles[path]);
   }
-  await put('runtime/Node-SOURCE.json', JSON.stringify({ version: nodeVersion, url: nodeURL, sha256: nodeHash, licenseURL: nodeLicenseURL, licenseSHA256: nodeLicenseHash }, null, 2));
+  if (platform === 'win32') await put('runtime/Node-SOURCE.json', JSON.stringify({ version: nodeVersion, url: nodeURL, sha256: nodeHash, licenseURL: nodeLicenseURL, licenseSHA256: nodeLicenseHash }, null, 2));
   const lock = JSON.parse(await read('frontend/package-lock.json'));
   const dependencies = [];
   for (const [path, entry] of Object.entries(lock.packages)) {
@@ -97,10 +102,17 @@ export async function stageRelease({ source, destination, runtimeFiles }) {
     dependencies.push({ name: info.name, version: info.version, license: info.license, directory: target });
   }
   await put('licenses/frontend/dependencies.json', JSON.stringify(dependencies, null, 2) + '\n');
-  await put('package.json', JSON.stringify({ name: 'klee-api', version: pkg.version, private: true, type: 'module', license: 'MIT',
+  await put('package.json', JSON.stringify({ name: 'klee-api', version: pkg.version, private: true, type: 'module', license: 'MIT', engines: { node: '>=22.12.0' },
     scripts: { start: 'node scripts/manager.mjs start', stop: 'node scripts/manager.mjs stop', status: 'node scripts/manager.mjs status' } }, null, 2) + '\n');
   await put('klee-config.json', JSON.stringify({ chatRequestMaxMiB: defaultChatRequestMaxMiB, workbuddy: { port: 18791 }, trae: { port: 17864, checkinAt: '03:00' }, qoder: { port: 17865 }, gateway: { port: 18887, aliases: {} } }, null, 2) + '\n');
-  await put('先看这里.txt', '\uFEFFKleeAPI Windows x64 便携版 ' + pkg.version + '\r\n\r\n'
+  if (platform === 'linux') await put('先看这里.txt', 'KleeAPI Linux ' + arch + ' ' + pkg.version + '\n\n'
+    + '需要受支持的 glibc Linux 和 Node.js >=22.12.0；已包含管理页面，不需要 npm 或现场编译。\n'
+    + '启动：bash ./Start-Manager.sh；状态：bash ./Status-Manager.sh；停止：bash ./Stop-Manager.sh。\n'
+    + '管理地址仅在服务器本机开放，远程管理请使用 SSH 隧道；常驻运行参考 docs/LINUX.md 和 deploy/linux/klee-api.service。\n'
+    + 'Codex、Qoder 原生组件按需从官方渠道独立安装，本包不含 Windows 运行时。\n'
+    + '本包不含发布者账号、Key、聊天记录、设备身份或宠物文件。首次启动生成新的本地数据，请重新授权账号。\n'
+    + '升级前停止服务并备份各 *-Chat/data 与 klee-config.json；不要用新包覆盖已有数据。\n');
+  else await put('先看这里.txt', '\uFEFFKleeAPI Windows x64 便携版 ' + pkg.version + '\r\n\r\n'
     + '1. 右键 ZIP → 全部解压，到桌面或自己的用户文件夹。不要在压缩包里直接双击运行。\r\n'
     + '2. 双击 Start-Manager.cmd，启动检查通过后自动打开管理页面。无需安装 Node.js、npm，也无需编译。\r\n'
     + '3. 在页面登录自己的 WorkBuddy、Trae 或 Qoder 账号，然后到 API 接入测试。\r\n'

@@ -1,0 +1,43 @@
+name: Linux application release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate release tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: node --input-type=module -e 'import fs from "node:fs";if(process.env.GITHUB_REF_NAME!=="v"+JSON.parse(fs.readFileSync("package.json")).version)process.exit(1)'
+      - name: Install frontend dependencies for tests
+        run: npm --prefix frontend ci
+      - name: Run offline tests and frontend typecheck
+        run: |
+          npm test
+          npm run typecheck
+      - name: Build Linux archive
+        run: npm run release:linux
+      - name: Verify extracted archive on Linux
+        run: npm run release:verify:linux
+      - name: Build arm64 application archive
+        run: npm run release:linux -- --arch=arm64
+      - name: Upload clean release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: KleeAPI-linux
+          path: |
+            output/releases/*-linux-*.tar.gz
+            output/releases/*-linux-*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 30

@@ -57,7 +57,7 @@ test('development startup installs missing dependencies without a production bui
 test('failed installation stops before build and explains Node/npm or portable fallback', async t => {
   const f = await fixture(t);
   let attempts = 0;
-  await assert.rejects(f.prepare({ run: async () => { attempts++; throw Error('fixture npm failure'); } }), /自动.*失败.*Node\.js.*便携版/s);
+  await assert.rejects(f.prepare({ run: async () => { attempts++; throw Error('fixture npm failure'); } }), /自动.*失败.*Node\.js.*(?:便携版|发布包)/s);
   assert.equal(attempts, 1);
   await f.prepare();
   assert.deepEqual(f.calls, [['ci', '--include=dev'], ['run', 'build']], 'A later start can retry a failed preparation');

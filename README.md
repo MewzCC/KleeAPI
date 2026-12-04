@@ -16,6 +16,12 @@ Windows 10/11 x64 用户可以从 [Releases](https://github.com/MewzCC/KleeAPI/r
 
 源码中的 `Code → Download ZIP` 不包含运行时和已构建页面。电脑已有 Node.js 22.12+ 和 npm 时，解压后直接双击 `Start-Manager.cmd`：首次会自动安装缺少的前端依赖并构建，完成后启动；以后文件齐全时跳过安装与构建。找不到可用 Node，或自动准备失败时，窗口才提示安装 Node/npm 或下载便携版。如果 Releases 暂无附件，可在 Actions 的「Windows portable release」成功构建记录中下载 `KleeAPI-windows-x64` 成品；Actions 下载需要 GitHub 登录，外层附件解压后还有一个正式发布 ZIP。
 
+## Linux 部署与发布
+
+Linux x64 / arm64 使用 Node.js >=22.12.0，适合 Debian 12/13、Ubuntu Server 24.04 等现代 glibc 发行版。Linux 应用包预构建管理页面，使用目标机器的 Node，不包含 Windows 运行时或本机账号数据。安装 Node 后执行 `bash ./Start-Manager.sh`；状态和停止分别使用 `bash ./Status-Manager.sh`、`bash ./Stop-Manager.sh`。默认不打开浏览器，常驻运行支持 systemd。
+
+完整说明见 **[Linux 部署指南](docs/LINUX.md)**，包含源码启动、预构建包、权限、可选 Codex/Qoder 组件、SSH 管理和仅开放模型 API 的 HTTPS 代理。制作本地发布包执行 `npm run release:linux`；arm64 使用 `npm run release:linux -- --arch=arm64`。真实 Linux 上执行 `npm run release:verify:linux` 验证提取包的生命周期。
+
 ## 可以做什么
 
 | 功能 | 说明 |

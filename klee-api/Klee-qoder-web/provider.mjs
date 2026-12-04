@@ -451,7 +451,7 @@ async function nativeIdentity(account, { required = false } = {}) {
   if (!file) {
     if (!required) return {};
     throw new ApiError(
-      `缺少 ${cfg.app} 官方身份组件；请在项目目录运行 npm run setup:qoder 后重试，或安装官方客户端`,
+      `缺少 ${cfg.app} 官方身份组件；`+(process.platform==='win32'?'请在项目目录运行 npm run setup:qoder 后重试，或安装官方客户端':'请安装并初始化官方 Linux CLI，或通过 '+cfg.prefix+'RUNTIME_INFO 指定可执行的官方身份程序'),
       503,
       "qoder_runtime_missing",
     );

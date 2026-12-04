@@ -1,0 +1,22 @@
+[Unit]
+Description=KleeAPI local model gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=klee-api
+Group=klee-api
+WorkingDirectory=/opt/klee-api
+Environment=HOME=/var/lib/klee-api
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+UMask=0077
+ExecStart=/usr/bin/node /opt/klee-api/scripts/manager.mjs start --no-browser
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillMode=control-group
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

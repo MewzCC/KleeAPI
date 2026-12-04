@@ -9,7 +9,11 @@ import {loadConfig,root} from '../klee-api/app/config.mjs';
 import {prepareInstallation} from './preflight.mjs';
 
 const stateFile=join(root,'runtime','manager.json');
-const identity=resolve(root).toLowerCase();
+export function installationIdentity(directory,platform=process.platform){
+  const absolute=resolve(directory);
+  return platform==='win32'?absolute.toLowerCase():absolute;
+}
+const identity=installationIdentity(root);
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const node=process.execPath;
 
@@ -86,7 +90,7 @@ export async function launchBrowser(url){
 }
 
 /** 前台管理器拥有生命周期与鉴权控制端口；任何子进程异常退出均回收本次启动的其他进程。 */
-export async function runManager({dev=false,browser=true,spawnProcess=spawn,checkReady=healthy,openBrowser=launchBrowser}={}){
+export async function runManager({dev=false,browser=process.platform==='win32',spawnProcess=spawn,checkReady=healthy,openBrowser=launchBrowser}={}){
   if(await existingManager())throw Error('本项目管理器已启动，请使用 npm run status 或 npm stop。');
   const config=loadConfig();
   await prepareInstallation({dev});
@@ -143,7 +147,7 @@ export async function runManager({dev=false,browser=true,spawnProcess=spawn,chec
     if(stopping)throw failure??Error('启动已取消');
     state.status='ready';writeFileSync(stateFile,JSON.stringify(state,null,2),{mode:0o600});
     const url=`http://127.0.0.1:${dev?15173:config.ports.gateway}/admin`;
-    console.log('KleeAPI 已启动：'+url);console.log('停止：Stop-Manager.cmd；状态：runtime/manager.json；日志：runtime/logs');
+    console.log('KleeAPI 已启动：'+url);console.log('停止：'+(process.platform==='win32'?'Stop-Manager.cmd':'bash ./Stop-Manager.sh')+'；状态：runtime/manager.json；日志：runtime/logs');
     process.send?.({status:'ready',url});
     if(browser){try{await openBrowser(url);}catch{console.error('浏览器未自动打开，请手动打开管理地址并填写新项目 Key。');}}
     await done;if(failure)throw failure;
@@ -178,7 +182,8 @@ export async function main(args=process.argv.slice(2)){
     else console.log(JSON.stringify(existing.status,null,2));
     return;
   }
-  if(args.includes('--detach'))await detached(command==='dev',!args.includes('--no-browser'));
-  else await runManager({dev:command==='dev',browser:!args.includes('--no-browser')});
+  const browser=process.platform==='win32'&&!args.includes('--no-browser');
+  if(args.includes('--detach'))await detached(command==='dev',browser);
+  else await runManager({dev:command==='dev',browser});
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))main().catch(error=>{console.error(error.message);process.send?.({status:'failed',message:error.message});process.exitCode=1;});
