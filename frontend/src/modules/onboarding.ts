@@ -1,5 +1,6 @@
 import type { Account, Model, Platform } from '../types'
 import { accountEligible } from './balance.ts'
+import { gatewayModelId } from './gateway-models.ts'
 
 export type OnboardingAction = 'settings' | 'accounts' | 'pool' | 'models' | 'test' | 'client' | 'refresh'
 type Step = { title: string; description: string; action: OnboardingAction; button: string; done: boolean; disabled?: boolean }
@@ -18,7 +19,8 @@ export function modelConnection(platform: Platform, accounts: Account[], model?:
     const ids = model.canonicalIds?.length ? model.canonicalIds : [model.id]
     return account.models?.some(entry => {
       const id = typeof entry === 'string' ? entry : entry.id
-      return ids.includes(`${account.platform}/${account.region}/${id}`)
+      return ids.includes(gatewayModelId(account.platform || '', account.region || '', id))
+        || ids.includes(`${account.platform}/${account.region}/${id}`)
         || (model.id === `${account.platform}/${id}` && ids.includes(id))
     })
   })

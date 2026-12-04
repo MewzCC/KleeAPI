@@ -150,7 +150,7 @@ async function serverFor(t, bridge) {
   return request;
 }
 const pool = platform => Response.json({ accounts: platform === 'trae' ? [{ uid: 'test', region: 'cn', enabled: true, status: 'ready', remaining: 100, models: [{ id: 'demo' }] }] : [] });
-const chat = { model: 'trae/cn/demo', messages: [{ role: 'user', content: 'private input' }] };
+const chat = { model: 'Klee-T/cn/demo', messages: [{ role: 'user', content: 'private input' }] };
 
 test('privacy routes authenticate writes, validate settings and delete records', async t => {
   const request = await serverFor(t, async (platform, path) => path.startsWith('/api/pool?') ? pool(platform) : Response.json({ choices: [{ message: { content: 'reply' } }] }));

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAutoModelStore } from '../klee-api/app/auto-models.mjs';
 
-const group = (extra = {}) => ({ id: 'auto/main', name: '  Main models  ', targets: [{ model: 'trae/global/claude' }], ...extra });
+const group = (extra = {}) => ({ id: 'auto/main', name: '  Main models  ', targets: [{ model: 'Klee-T/global/claude' }], ...extra });
 const invalid = { status: 400, code: 'invalid_auto_model' };
 const unavailable = { status: 503, code: 'auto_models_unavailable' };
 function fixture(t) {
@@ -19,14 +19,14 @@ test('creates normalized defaults and applies partial updates without changing t
   assert.deepEqual(store.snapshot(), { groups: [], warning: null });
   assert.deepEqual(store.create(group()).groups[0], {
     id: 'auto/main', name: 'Main models', enabled: true,
-    targets: [{ model: 'trae/global/claude', enabled: true }],
+    targets: [{ model: 'Klee-T/global/claude', enabled: true }],
     attemptTimeoutMs: 30000, totalTimeoutMs: 120000, maxAttempts: 20,
     cooldownMs: 30000, retryOnTimeout: true,
   });
   const updated = store.update('auto/main', { name: ' Renamed ', maxAttempts: 3, id: 'auto/main' });
   assert.equal(updated.groups[0].name, 'Renamed');
   assert.equal(updated.groups[0].maxAttempts, 3);
-  assert.equal(updated.groups[0].targets[0].model, 'trae/global/claude');
+  assert.equal(updated.groups[0].targets[0].model, 'Klee-T/global/claude');
   assert.throws(() => store.update('auto/main', { id: 'auto/new' }), invalid);
   assert.throws(() => store.create(group()), { status: 409, code: 'auto_model_exists' });
   assert.throws(() => store.update('auto/missing', {}), { status: 404, code: 'auto_model_not_found' });
@@ -38,21 +38,21 @@ test('creates normalized defaults and applies partial updates without changing t
 test('caller input, get and every mutation snapshot cannot alter stored targets', () => {
   const store = createAutoModelStore(), input = group();
   const result = store.create(input);
-  input.targets[0].model = 'qoder/global/modified';
+  input.targets[0].model = 'Klee-Q/global/modified';
   result.groups[0].targets[0].enabled = false;
   store.snapshot().groups.splice(0);
-  store.get('auto/main').targets[0].model = 'qoder/global/modified';
-  const patch = { targets: [{ model: 'workbuddy/cn/model', enabled: true }] };
+  store.get('auto/main').targets[0].model = 'Klee-Q/global/modified';
+  const patch = { targets: [{ model: 'Klee-W/cn/model', enabled: true }] };
   const changed = store.update('auto/main', patch);
-  patch.targets[0].model = 'qoder/global/modified';
+  patch.targets[0].model = 'Klee-Q/global/modified';
   changed.groups[0].targets[0].enabled = false;
-  assert.deepEqual(store.get('auto/main').targets, [{ model: 'workbuddy/cn/model', enabled: true }]);
+  assert.deepEqual(store.get('auto/main').targets, [{ model: 'Klee-W/cn/model', enabled: true }]);
 });
 
 test('persists versioned config, creates parent directories and survives restart', t => {
   const { file, base } = fixture(t), store = createAutoModelStore(file);
   store.create(group());
-  store.update('auto/main', { retryOnTimeout: false, targets: [{ model: 'workbuddy/cn/new', enabled: true }] });
+  store.update('auto/main', { retryOnTimeout: false, targets: [{ model: 'Klee-W/cn/new', enabled: true }] });
   const disk = JSON.parse(readFileSync(file, 'utf8'));
   assert.equal(disk.version, 1);
   assert.deepEqual(disk.groups, store.snapshot().groups);
@@ -68,13 +68,13 @@ test('rejects invalid fields, bounds, aliases, target duplicates and health meta
     group({ enabled: 'true' }), group({ retryOnTimeout: 1 }), group({ targets: [] }),
     group({ targets: [{ model: 'auto/nested' }] }), group({ targets: [{ model: 'bare' }] }),
     group({ targets: [{ model: 'trae/model' }] }), group({ targets: [{ model: 'unknown/global/model' }] }),
-    group({ targets: [{ model: 'trae//model' }] }), group({ targets: [{ model: 'trae/global/a b' }] }),
-    group({ targets: [{ model: 'trae/global/a\u0000b' }] }), group({ targets: [{ model: 'trae/' + 'a'.repeat(1020) }] }),
-    group({ targets: [{ model: 'trae/global/model', enabled: 1 }] }),
-    group({ targets: [{ model: 'trae/global/model', enabled: false }] }),
-    group({ targets: [{ model: 'trae/global/model' }, { model: 'trae/global/model', enabled: false }] }),
-    group({ targets: [{ model: 'trae/global/model', availableAccounts: 5 }] }),
-    group({ targets: Array.from({ length: 21 }, (_, i) => ({ model: 'trae/global/' + i })) }),
+    group({ targets: [{ model: 'trae//model' }] }), group({ targets: [{ model: 'Klee-T/global/a b' }] }),
+    group({ targets: [{ model: 'Klee-T/global/a\u0000b' }] }), group({ targets: [{ model: 'trae/' + 'a'.repeat(1020) }] }),
+    group({ targets: [{ model: 'Klee-T/global/model', enabled: 1 }] }),
+    group({ targets: [{ model: 'Klee-T/global/model', enabled: false }] }),
+    group({ targets: [{ model: 'Klee-T/global/model' }, { model: 'Klee-T/global/model', enabled: false }] }),
+    group({ targets: [{ model: 'Klee-T/global/model', availableAccounts: 5 }] }),
+    group({ targets: Array.from({ length: 21 }, (_, i) => ({ model: 'Klee-T/global/' + i })) }),
     group({ attemptTimeoutMs: 999 }), group({ attemptTimeoutMs: 120001 }),
     group({ totalTimeoutMs: 999 }), group({ totalTimeoutMs: 300001 }), group({ totalTimeoutMs: 10000 }),
     group({ maxAttempts: 0 }), group({ maxAttempts: 61 }), group({ maxAttempts: 1.5 }),
@@ -87,7 +87,7 @@ test('rejects invalid fields, bounds, aliases, target duplicates and health meta
   }
   const store = createAutoModelStore();
   store.create(group());
-  for (const input of [{ unknown: true }, { targets: [{ model: 'trae/global/claude', cooldownUntil: 1 }] }, null, []]) {
+  for (const input of [{ unknown: true }, { targets: [{ model: 'Klee-T/global/claude', cooldownUntil: 1 }] }, null, []]) {
     assert.throws(() => store.update('auto/main', input), invalid);
   }
 });

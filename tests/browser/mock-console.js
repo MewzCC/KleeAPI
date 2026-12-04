@@ -9,7 +9,7 @@ async (page) => {
     { uid: 'shared-user', nickname: p === 'workbuddy' ? '日常开发账号' : p === 'trae' ? 'Trae 主账号' : 'Qoder 国内开发', platform: p, region: 'cn', enabled: true, active: true, status: 'ready', credits: 128.75, remaining: 128.75, unit: '积分', plan: 'Pro', email: 'demo@example.test', expiresAt: Date.now() + 86400000, source: '官方登录', models: ['Claude-Sonnet-4'], ...(p === 'trae' ? { desktopBound: traeDesktopBound, checkinDeviceReady: traeDesktopBound } : {}) },
     { uid: p + '-secondary', nickname: p === 'qoder' ? '国际版备用账号' : '备用测试账号', platform: p, region: 'global', enabled: false, status: 'expired', remaining: null, models: [] },
   ];
-  const models = [{ id: 'trae/Claude-Sonnet-4', name: 'Claude Sonnet 4', availableAccounts: 2, canonicalIds: ['Claude-Sonnet-4'] }, { id: 'qoder/Auto', name: 'Qoder Auto', availableAccounts: 1, canonicalIds: ['Auto'] }, { id: 'workbuddy/GPT-5', name: 'GPT-5', availableAccounts: 1, canonicalIds: ['GPT-5'] }];
+  const models = [{ id: 'Klee-T/cn/Claude-Sonnet-4', name: 'Claude Sonnet 4', availableAccounts: 2, canonicalIds: ['Klee-T/cn/Claude-Sonnet-4'] }, { id: 'Klee-Q/cn/Auto', name: 'Qoder Auto', availableAccounts: 1, canonicalIds: ['Klee-Q/cn/Auto'] }, { id: 'Klee-W/cn/GPT-5', name: 'GPT-5', availableAccounts: 1, canonicalIds: ['Klee-W/cn/GPT-5'] }];
   const states = new Map();
   await page.context().route('**/*', async route => {
     const req = route.request(), url = new URL(req.url());

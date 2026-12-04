@@ -9,9 +9,9 @@ async page => {
     if(!url.pathname.startsWith('/api/')&&!url.pathname.includes('/v1/'))return route.continue();
     requests.push(url.pathname);
     if(url.pathname==='/api/config')return route.fulfill({json:{platform:'gateway',ports:{gateway:18887,workbuddy:18791,trae:17864,qoder:17865},onboarding:{completed:true}}});
-    if(url.pathname==='/api/codex/status')return route.fulfill({json:{available:true,connected,account:connected?{email:'workspace-fixture@example.com',plan:'plus'}:null,login:null,models:connected?[{id:'codex/gpt-test',name:'GPT Test'},{id:'codex/gpt-second',name:'Second Model'},{id:'codex/image-generation'}]:[],rateLimits:{primary:{usedPercent:20,windowDurationMins:300,resetsAt:2000000000},secondary:{usedPercent:5,windowDurationMins:10080,resetsAt:2000100000}},quotaWindows:{fiveHour:{usedPercent:20,remainingPercent:80,resetAt:2000000000000},weekly:{usedPercent:5,remainingPercent:95,resetAt:2000100000000}},imageGeneration:connected}});
+    if(url.pathname==='/api/codex/status')return route.fulfill({json:{available:true,connected,account:connected?{email:'workspace-fixture@example.com',plan:'plus'}:null,login:null,models:connected?[{id:'Klee-C/gpt-test',name:'GPT Test'},{id:'Klee-C/gpt-second',name:'Second Model'},{id:'Klee-C/image-generation'}]:[],rateLimits:{primary:{usedPercent:20,windowDurationMins:300,resetsAt:2000000000},secondary:{usedPercent:5,windowDurationMins:10080,resetsAt:2000100000}},quotaWindows:{fiveHour:{usedPercent:20,remainingPercent:80,resetAt:2000000000000},weekly:{usedPercent:5,remainingPercent:95,resetAt:2000100000000}},imageGeneration:connected}});
     if(url.pathname==='/codex/v1/chat/completions'){
-      const body=req.postDataJSON();chats.push(body);assert(req.headers().authorization==='Bearer klee-codex-workspace-fixture','Tests use the saved gateway key');assert(body.model.startsWith('codex/'),'Only Codex models');assert(body.max_tokens===undefined,'No unsupported max_tokens');
+      const body=req.postDataJSON();chats.push(body);assert(req.headers().authorization==='Bearer klee-codex-workspace-fixture','Tests use the saved gateway key');assert(body.model.startsWith('Klee-C/'),'Only Codex models');assert(body.max_tokens===undefined,'No unsupported max_tokens');
       if(mode==='slow')await new Promise(resolve=>{release=resolve});
       if(mode==='error')return route.fulfill({status:429,json:{error:{message:'当前账号测试额度不足'}}});
       const reply='来自 ChatGPT 的测试回复';
@@ -38,7 +38,7 @@ async page => {
   const dialog=page.getByRole('dialog',{name:'API 测试聊天'});await dialog.waitFor();
   await dialog.getByRole('textbox',{name:'测试消息',exact:true}).fill('第一轮');await dialog.getByRole('button',{name:'发送',exact:true}).click();await dialog.getByText('请求已完成。',{exact:true}).waitFor();
   await dialog.getByRole('textbox',{name:'测试消息',exact:true}).fill('第二轮');await dialog.getByRole('button',{name:'发送',exact:true}).click();await dialog.getByText('请求已完成。',{exact:true}).waitFor();
-  assert(chats[0].model==='codex/gpt-second'&&chats[1].messages.length===3,'Selected model and completed conversation history are reused');
+  assert(chats[0].model==='Klee-C/gpt-second'&&chats[1].messages.length===3,'Selected model and completed conversation history are reused');
   mode='error';await dialog.getByRole('textbox',{name:'测试消息',exact:true}).fill('失败请求');await dialog.getByRole('button',{name:'发送',exact:true}).click();await dialog.getByText(/当前账号测试额度不足/).waitFor();
   mode='slow';await dialog.getByRole('textbox',{name:'测试消息',exact:true}).fill('停止请求');await dialog.getByRole('button',{name:'发送',exact:true}).click();await dialog.getByRole('button',{name:'停止',exact:true}).click();await dialog.getByText('已停止生成；未完成的回复不会加入上下文。',{exact:true}).waitFor();release();mode='normal';
   await dialog.getByRole('button',{name:'Close this dialog'}).click();

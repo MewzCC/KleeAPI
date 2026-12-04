@@ -49,6 +49,8 @@ Windows Docker Desktop 使用 Linux containers，Linux 服务器使用 Docker En
 
 工作台可以直接查看和编辑当前服务的完整 API Key，保存后与「连接设置」同步。页面提供深色和可莉两种外观，左侧目录可以折叠，窄屏下也能使用。
 
+网关模型 ID 统一使用 `Klee-T/区域/模型名`（Trae）、`Klee-W/区域/模型名`（WorkBuddy）、`Klee-Q/区域/模型名`（Qoder），区域为 `cn` 或 `global`；Codex 使用 `Klee-C/模型名`。模型目录可直接复制完整 ID；已有旧前缀配置与请求仍兼容。
+
 ## 网关和平台页面怎么分工
 
 「统一网关」用于汇总各平台账号、查看可调度状态，并向客户端提供统一的模型入口。客户端通过它接入时，只需要使用网关 Key。

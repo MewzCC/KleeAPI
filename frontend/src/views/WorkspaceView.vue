@@ -136,7 +136,7 @@ const quotaTotals = computed(() => {
   return Array.from(groups, ([unit, group]) => ({ unit, ...group }))
 })
 function selectModel(id: string) {
-  if (id === 'codex/image-generation') { void router.push(platformLink('codex', 'image')); return }
+  if (id === 'Klee-C/image-generation') { void router.push(platformLink('codex', 'image')); return }
   confirmedModel.value = id
   selected.value = id
   if (guided.value) { void returnToOnboarding(); return }

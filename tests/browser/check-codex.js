@@ -17,7 +17,7 @@ async (page) => {
     if (url.pathname === '/api/config') return route.fulfill({ json: { platform: 'gateway', ports: { gateway: 18887, workbuddy: 18791, trae: 17864, qoder: 17865 }, onboarding: { completed: true } } });
     if (url.pathname === '/api/codex/status') return route.fulfill({ json: {
       available: !unavailable, connected, account: connected ? { email: 'browser-fixture@example.com', plan: 'plus' } : null,
-      login, models: connected ? [{ id: 'codex/gpt-test', name: 'GPT Test' }, { id: 'codex/image-generation' }] : [],
+      login, models: connected ? [{ id: 'Klee-C/gpt-test', name: 'GPT Test' }, { id: 'Klee-C/image-generation' }] : [],
       rateLimits: connected ? { primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 2000000000 } } : null,
       imageGeneration: connected, ...(unavailable ? { error: { message: '未找到 Codex，请安装官方 CLI' } } : {}),
     } });
@@ -60,7 +60,7 @@ async (page) => {
   await nav.getByRole('button', { name: '额度监控', exact: true }).click();
   await panel.getByText('已使用 25%', { exact: true }).waitFor();
   await nav.getByRole('button', { name: '出图测试', exact: true }).click();
-  assert((await panel.textContent()).includes('codex/image-generation'), 'Image endpoint and bridge model are documented');
+  assert((await panel.textContent()).includes('Klee-C/image-generation'), 'Image endpoint and bridge model are documented');
   assert((await panel.textContent()).includes('klee-your-key'), 'Examples use a placeholder key');
   assert((await panel.locator('.codex-example').textContent()).includes('Invoke-RestMethod'), 'The copyable example runs in PowerShell');
   await page.screenshot({ path: 'output/playwright/codex-desktop.png', fullPage: true });

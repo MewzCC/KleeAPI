@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {request as httpRequest} from 'node:http';
 import {createGateway} from '../klee-api/app/gateway.mjs';import {createPool} from '../klee-api/app/pool.mjs';
 import {disconnectedCodex} from './fixtures/codex-disconnected.mjs';
-const body={model:'trae/cn/demo',messages:[{role:'user',content:'test'}]};
+const body={model:'Klee-T/cn/demo',messages:[{role:'user',content:'test'}]};
 async function until(predicate){const end=Date.now()+1000;while(!predicate()){if(Date.now()>end)throw Error('Parallel work did not start');await new Promise(resolve=>setTimeout(resolve,5));}}
 test('gateway runs three dialogs on one account, rejects fourth without queue, and reuses slots',async t=>{
  let started=0,finish;const gate=new Promise(resolve=>{finish=resolve});

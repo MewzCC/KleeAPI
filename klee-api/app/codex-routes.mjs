@@ -2,16 +2,25 @@ import {randomUUID} from 'node:crypto';
 import {createCodexPool} from '../Klee-codex-web/accounts.mjs';
 import {ApiError,json,readBody} from './http.mjs';
 import {usageFields} from './gateway-usage.mjs';
+import {normalizeGatewayModel} from './gateway-models.mjs';
+
+function publicModels(state){
+  return {...state,
+    ...(Array.isArray(state.models)?{models:state.models.map(model=>typeof model==='string'?normalizeGatewayModel(model):{...model,id:normalizeGatewayModel(model.id),...(Array.isArray(model.canonicalIds)?{canonicalIds:model.canonicalIds.map(normalizeGatewayModel)}:{})})}:{}),
+    ...(Array.isArray(state.accounts)?{accounts:state.accounts.map(publicModels)}:{}),
+  };
+}
 
 /** Codex 使用账号限额窗口，与原有积分号池独立调度。 */
 export function createCodexRoutes({base,executable,provider=createCodexPool({base,executable}),usageLog,controllers,timeoutMs,maxRequestBytes=32*1024*1024}={}) {
   async function completion(req,res,body,image=false){
+    const upstreamBody={...body,model:typeof body?.model==='string'?body.model.replace(/^Klee-C\//,'codex/'):body?.model};
     const controller=new AbortController();controllers.add(controller);
     const timer=setTimeout(()=>controller.abort(new ApiError('Codex 请求超时，未自动重试',504,'codex_timeout')),timeoutMs);
     const abort=()=>controller.abort(new ApiError('客户端已断开',499,'request_canceled'));
     const close=()=>{if(!res.writableEnded)abort();};req.once('aborted',abort);res.once('close',close);
     const id='chatcmpl-'+randomUUID(),created=Math.floor(Date.now()/1000),started=performance.now(),recordVersion=usageLog.recordVersion();
-    const record={id:randomUUID(),startedAt:Date.now(),model:String(body?.model||'').slice(0,256),upstreamModel:image?null:body.model.slice(6),platform:'codex',region:null,account:null,stream:!image&&body.stream===true,attempts:1,status:'success',httpStatus:200,errorCode:null};
+    const record={id:randomUUID(),startedAt:Date.now(),model:String(body?.model||'').slice(0,256),upstreamModel:image?null:String(upstreamBody.model||'').slice(6),platform:'codex',region:null,account:null,stream:!image&&body.stream===true,attempts:1,status:'success',httpStatus:200,errorCode:null};
     let usage;
     const onAccount=account=>{record.account=String(account.nickname||account.uid).replace(/[\x00-\x1f\x7f]/g,' ').slice(0,240);};
     const frame=data=>{
@@ -20,7 +29,7 @@ export function createCodexRoutes({base,executable,provider=createCodexPool({bas
       res.write('data: '+JSON.stringify({id,object:'chat.completion.chunk',created,model:body.model,...data})+'\n\n');
     };
     try{
-      const result=image?await provider.image({body,signal:controller.signal,onAccount}):await provider.chat({body,signal:controller.signal,onAccount,...(record.stream?{onDelta:text=>frame({choices:[{index:0,delta:{content:text},finish_reason:null}]})}:{})});
+      const result=image?await provider.image({body:upstreamBody,signal:controller.signal,onAccount}):await provider.chat({body:upstreamBody,signal:controller.signal,onAccount,...(record.stream?{onDelta:text=>frame({choices:[{index:0,delta:{content:text},finish_reason:null}]})}:{})});
       if(controller.signal.aborted)throw controller.signal.reason;
       usage=result.usage;
       if(image)return json(res,200,result);
@@ -38,7 +47,7 @@ export function createCodexRoutes({base,executable,provider=createCodexPool({bas
     }
   }
   return {
-    snapshot:()=>provider.snapshot(),
+    snapshot:async()=>publicModels(await provider.snapshot()),
     completion,
     async handle(req,res,path){
       if(path==='/codex/v1/models'&&req.method==='GET'){
@@ -46,14 +55,14 @@ export function createCodexRoutes({base,executable,provider=createCodexPool({bas
         if(!state.available)throw new ApiError(state.error?.message||'Codex 运行时不可用',503,state.error?.code||'codex_runtime_unavailable');
         if(!state.connected)throw new ApiError('请先在 ChatGPT 工作区完成官方登录',401,'codex_login_required');
         if(state.modelsError)throw new ApiError(state.modelsError,502,'codex_model_catalog_unavailable');
-        json(res,200,{object:'list',data:state.models});return true;
+        json(res,200,{object:'list',data:publicModels(state).models});return true;
       }
       if(path==='/codex/v1/chat/completions'&&req.method==='POST'){
         const body=await readBody(req,maxRequestBytes);
-        if(typeof body?.model!=='string'||!body.model.startsWith('codex/')||body.model==='codex/image-generation')throw new ApiError('ChatGPT 专属接口需要 codex/ 文本模型 ID',400,'codex_invalid_request');
+        if(typeof body?.model!=='string'||!normalizeGatewayModel(body.model).startsWith('Klee-C/')||normalizeGatewayModel(body.model)==='Klee-C/image-generation')throw new ApiError('ChatGPT 专属接口需要 Klee-C/ 文本模型 ID',400,'codex_invalid_request');
         await completion(req,res,body);return true;
       }
-      if(path==='/api/codex/status'&&req.method==='GET'){json(res,200,await provider.status());return true;}
+      if(path==='/api/codex/status'&&req.method==='GET'){json(res,200,publicModels(await provider.status()));return true;}
       if(path==='/api/codex/login'&&req.method==='POST'){
         const body=await readBody(req,4096);if(!body||Array.isArray(body)||Object.keys(body).some(key=>key!=='uid')||(body.uid!==undefined&&typeof body.uid!=='string'))throw new ApiError('登录参数仅支持账号 uid',400,'codex_invalid_request');
         json(res,200,await provider.login(body.uid));return true;

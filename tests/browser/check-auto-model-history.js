@@ -5,7 +5,7 @@ async (page) => {
   page.on('pageerror', error => errors.push(error.message));
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const base = { platform: 'trae', region: 'cn', account: '模拟账号', durationMs: 1200, inputTokens: null, outputTokens: null, totalTokens: null, credits: null };
-  const routeAttempts = ['a', 'b', 'c'].map((model, index) => ({ ...base, model: 'trae/cn/' + model, status: index === 2 ? 'success' : 'failed', httpStatus: index === 2 ? 200 : 503, errorCode: index === 2 ? null : 'platform_chat_error', totalTokens: index === 2 ? 15 : null }));
+  const routeAttempts = ['a', 'b', 'c'].map((model, index) => ({ ...base, model: 'Klee-T/cn/' + model, status: index === 2 ? 'success' : 'failed', httpStatus: index === 2 ? 200 : 503, errorCode: index === 2 ? null : 'platform_chat_error', totalTokens: index === 2 ? 15 : null }));
   const model = 'auto/coding';
   const call = { ...base, id: 'auto-history', model, upstreamModel: 'c', startedAt: Date.now(), status: 'success', httpStatus: 200, errorCode: null, stream: false, attempts: 3, hasConversation: false, routeAttempts };
   const historical = { ...call, id: 'old-auto-history', routeAttempts: undefined };
@@ -33,8 +33,8 @@ async (page) => {
     await usage.getByText('其中 1 次组请求的尝试明细不完整。', { exact: true }).waitFor();
     const rows = usage.getByRole('list', { name: '实际模型用量' }).getByRole('listitem');
     assert(await rows.count() === 3, 'Each tried model must have its own usage row');
-    assert(await rows.filter({ hasText: 'trae/cn/a' }).getByText('未上报', { exact: true }).count() === 2, 'Unreported consumption must remain unknown');
-    await rows.filter({ hasText: 'trae/cn/c' }).getByText('15', { exact: false }).waitFor();
+    assert(await rows.filter({ hasText: 'Klee-T/cn/a' }).getByText('未上报', { exact: true }).count() === 2, 'Unreported consumption must remain unknown');
+    await rows.filter({ hasText: 'Klee-T/cn/c' }).getByText('15', { exact: false }).waitFor();
   };
   await page.getByRole('button', { name: '查看模型组用量', exact: true }).click();
   await checkBreakdown();

@@ -6,7 +6,7 @@ async (page) => {
   await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
     writeText: async () => { if (window.__denySetupCopy) throw new Error('clipboard denied'); },
   } }));
-  const model = 'trae/cn/demo-onboarding';
+  const model = 'Klee-T/cn/demo-onboarding';
   let accounts = [], models = [], keyRejected = true, validReply = false, heldReply, requestHeld;
   await page.route('**/api/gateway/status**', route => keyRejected
     ? route.fulfill({ status: 401, json: { error: { message: 'API Key 无效' } } })

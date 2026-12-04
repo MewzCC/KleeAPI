@@ -8,20 +8,41 @@ async function setup(t){const base=await mkdtemp(join(tmpdir(),'klee-codex-gatew
 const req=httpRequest({host:'127.0.0.1',port:gateway.server.address().port,path,method:body===undefined?'GET':'POST',headers:{Host:'127.0.0.1:18887',Authorization:'Bearer klee-codex-test-key','Content-Type':'application/json',...headers}},response=>{
 let text='';response.on('data',chunk=>text+=chunk);response.on('end',()=>{let data;try{data=JSON.parse(text);}catch{}resolve({status:response.statusCode,data,text,headers:response.headers});});
 });req.on('error',reject);req.end(body===undefined?undefined:JSON.stringify(body));});return {runtime,gateway,send,base,otherPlatformReads:()=>bridgeCalls};}
-const message={model:'codex/gpt-test',messages:[{role:'user',content:'Hi'}]};
+const message={model:'Klee-C/gpt-test',messages:[{role:'user',content:'Hi'}]};
+
+test('all public Codex catalogs use Klee-C and new text/image IDs route to the original provider models',async t=>{
+ const {runtime,send}=await setup(t);
+ for(const path of ['/v1/models','/codex/v1/models']){
+  const models=(await send(path)).data.data;
+  assert.ok(models.some(model=>model.id==='Klee-C/gpt-test'));
+  assert.ok(models.every(model=>!model.id.startsWith('codex/')));
+ }
+ assert.ok((await send('/api/codex/status')).data.models.some(model=>model.id==='Klee-C/gpt-test'));
+ for(const path of ['/v1/chat/completions','/codex/v1/chat/completions']){
+  const result=await send(path,{...message,model:'Klee-C/gpt-test'});
+  assert.equal(result.status,200);assert.equal(result.data.model,'Klee-C/gpt-test');
+  const streamed=await send(path,{...message,model:'Klee-C/gpt-test',stream:true});
+  assert.equal(streamed.status,200);assert.match(streamed.text,/"model":"Klee-C\/gpt-test"/);
+  assert.equal((await send(path,{...message,model:'codex/gpt-test'})).status,200,'Legacy Codex requests remain compatible');
+ }
+ runtime.mode='image';
+ for(const path of ['/v1/images/generations','/codex/v1/images/generations'])assert.equal((await send(path,{model:'Klee-C/image-generation',prompt:'fixture'})).data.data[0].b64_json,png);
+ const records=(await send('/api/gateway/usage')).data.records;
+ assert.ok(records.some(row=>row.model==='Klee-C/gpt-test'&&row.upstreamModel==='gpt-test'));
+});
 test('Codex management requires gateway key and rejects foreign Host and Origin',async t=>{const {send}=await setup(t);assert.equal((await send('/api/codex/status',undefined,{Authorization:''})).status,401);assert.equal((await send('/api/codex/status',undefined,{Host:'evil.example'})).status,400);assert.equal((await send('/api/codex/status',undefined,{Origin:'https://evil.example'})).status,403);assert.equal((await send('/api/codex/status')).data.connected,true);});
-test('Codex models and text calls share the existing gateway address',async t=>{const {send}=await setup(t);assert.ok((await send('/v1/models')).data.data.some(m=>m.id==='codex/gpt-test'));const response=await send('/v1/chat/completions',message);assert.equal(response.status,200);assert.equal(response.data.choices[0].message.content,'Hello');assert.equal(response.data.model,'codex/gpt-test');assert.equal(response.data.usage.total_tokens,9);const stream=await send('/v1/chat/completions',{...message,stream:true});assert.equal(stream.status,200);assert.match(stream.headers['content-type'],/event-stream/);assert.match(stream.text,/"content":"Hello"/);assert.match(stream.text,/data: \[DONE\]/);});
-test('Codex image endpoint returns actual bytes and records metadata without image or prompt content',async t=>{const {runtime,send}=await setup(t);runtime.mode='image';const response=await send('/v1/images/generations',{model:'codex/image-generation',prompt:'private image prompt'});assert.equal(response.status,200);assert.equal(response.data.data[0].b64_json,png);const usage=(await send('/api/gateway/usage')).data;assert.equal(usage.records[0].platform,'codex');assert.equal(usage.records[0].status,'success');assert.equal(JSON.stringify(usage).includes(png),false);assert.equal(JSON.stringify(usage).includes('private image prompt'),false);});
+test('Codex models and text calls share the existing gateway address',async t=>{const {send}=await setup(t);assert.ok((await send('/v1/models')).data.data.some(m=>m.id==='Klee-C/gpt-test'));const response=await send('/v1/chat/completions',message);assert.equal(response.status,200);assert.equal(response.data.choices[0].message.content,'Hello');assert.equal(response.data.model,'Klee-C/gpt-test');assert.equal(response.data.usage.total_tokens,9);const stream=await send('/v1/chat/completions',{...message,stream:true});assert.equal(stream.status,200);assert.match(stream.headers['content-type'],/event-stream/);assert.match(stream.text,/"content":"Hello"/);assert.match(stream.text,/data: \[DONE\]/);});
+test('Codex image endpoint returns actual bytes and records metadata without image or prompt content',async t=>{const {runtime,send}=await setup(t);runtime.mode='image';const response=await send('/v1/images/generations',{model:'Klee-C/image-generation',prompt:'private image prompt'});assert.equal(response.status,200);assert.equal(response.data.data[0].b64_json,png);const usage=(await send('/api/gateway/usage')).data;assert.equal(usage.records[0].platform,'codex');assert.equal(usage.records[0].status,'success');assert.equal(JSON.stringify(usage).includes(png),false);assert.equal(JSON.stringify(usage).includes('private image prompt'),false);});
 test('Codex errors retain useful codes and do not leak runtime data',async t=>{const {runtime,send}=await setup(t);runtime.mode='quota';const result=await send('/v1/chat/completions',message);assert.equal(result.status,429);assert.equal(result.data.error.code,'codex_quota_exhausted');assert.equal(result.text.includes('secret'),false);});
 
 test('Codex has a dedicated API base for models, text, streaming and images',async t=>{
  const {runtime,send}=await setup(t);
- const models=await send('/codex/v1/models');assert.equal(models.status,200);assert.ok(models.data.data.length>0);assert.ok(models.data.data.every(model=>model.id.startsWith('codex/')));
+ const models=await send('/codex/v1/models');assert.equal(models.status,200);assert.ok(models.data.data.length>0);assert.ok(models.data.data.every(model=>model.id.startsWith('Klee-C/')));
  const reply=await send('/codex/v1/chat/completions',message);assert.equal(reply.status,200);assert.equal(reply.data.choices[0].message.content,'Hello');
  const stream=await send('/codex/v1/chat/completions',{...message,stream:true});assert.equal(stream.status,200);assert.match(stream.text,/data: \[DONE\]/);
- runtime.mode='image';const image=await send('/codex/v1/images/generations',{model:'codex/image-generation',prompt:'A red dot'});assert.equal(image.status,200);assert.equal(image.data.data[0].b64_json,png);
+ runtime.mode='image';const image=await send('/codex/v1/images/generations',{model:'Klee-C/image-generation',prompt:'A red dot'});assert.equal(image.status,200);assert.equal(image.data.data[0].b64_json,png);
  assert.equal((await send('/codex/v1/models',undefined,{Authorization:''})).status,401);
- for(const body of [{}, {...message,model:'trae/cn/demo'}]){
+ for(const body of [{}, {...message,model:'Klee-T/cn/demo'}]){
   const rejected=await send('/codex/v1/chat/completions',body);assert.equal(rejected.status,400);assert.equal(rejected.data.error.code,'codex_invalid_request');
  }
 });
@@ -69,5 +90,5 @@ test('Codex pool uses the current Codex bucket plan and retains official include
  runtime.request=(method,...args)=>method==='account/rateLimits/read'?Promise.resolve({ordinaryUsageAllowed:false,rateLimits:{},rateLimitsByLimitId:{codex:{planType:'pro',primary:{usedPercent:2,windowDurationMins:300}}}}):original(method,...args);
  const snapshot=(await send('/api/gateway/status')).data,account=snapshot.accounts.find(a=>a.platform==='codex');
  assert.equal(account.plan,'pro');assert.equal(account.quotaWindows.fiveHour.remainingPercent,98);assert.equal(account.ordinaryUsageAllowed,false);assert.equal(account.status,'no_credits');assert.ok(account.quotaError);
- assert.ok(snapshot.models.filter(model=>model.id.startsWith('codex/')).every(model=>model.availableAccounts===0));
+ assert.ok(snapshot.models.filter(model=>model.id.startsWith('Klee-C/')).every(model=>model.availableAccounts===0));
 });

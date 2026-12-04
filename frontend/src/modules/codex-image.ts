@@ -29,7 +29,7 @@ export async function generateCodexImage(options:{baseURL:string;apiKey:string;p
     if(controller.signal.aborted)throw new Error('已取消本次出图请求。')
     const response=await fetch(options.baseURL+(options.scope==='codex'?'/codex':'')+'/v1/images/generations',{
       method:'POST',headers:{Authorization:`Bearer ${options.apiKey}`,'Content-Type':'application/json'},
-      body:JSON.stringify({model:'codex/image-generation',prompt,n:1,response_format:'b64_json'}),signal:controller.signal,
+      body:JSON.stringify({model:'Klee-C/image-generation',prompt,n:1,response_format:'b64_json'}),signal:controller.signal,
     })
     const payload=await response.json().catch(()=>null)
     if(!response.ok)throw new Error(typeof payload?.error?.message==='string'?payload.error.message:`生图请求失败（HTTP ${response.status}）。`)

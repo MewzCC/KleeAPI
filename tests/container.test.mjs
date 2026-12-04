@@ -13,12 +13,12 @@ async function fixture(t){
 }
 test('container config selects matching host/service ports and preserves persisted account-independent settings',async t=>{
   const base=await fixture(t),file=join(base,'config/klee-config.json');
-  await writeFile(file,JSON.stringify({trae:{checkinAt:'03:00'},gateway:{lanAccess:true,aliases:{my:['trae/cn/demo']}}}));
+  await writeFile(file,JSON.stringify({trae:{checkinAt:'03:00'},gateway:{lanAccess:true,aliases:{my:['Klee-T/cn/demo']}}}));
   const {prepareContainer}=await entry();
   const config=prepareContainer({base,env:{KLEE_GATEWAY_PORT:'19100',KLEE_WORKBUDDY_PORT:'19101',KLEE_TRAE_PORT:'19102',KLEE_QODER_PORT:'19103'}});
   assert.deepEqual(config.ports,{workbuddy:19101,trae:19102,qoder:19103,gateway:19100});
   const saved=JSON.parse(await readFile(file,'utf8'));
-  assert.equal(saved.gateway.lanAccess,false);assert.deepEqual(saved.gateway.aliases,{my:['trae/cn/demo']});assert.equal(saved.trae.checkinAt,'03:00');
+  assert.equal(saved.gateway.lanAccess,false);assert.deepEqual(saved.gateway.aliases,{my:['Klee-T/cn/demo']});assert.equal(saved.trae.checkinAt,'03:00');
 });
 test('invalid container ports fail before changing persisted configuration',async t=>{
   const base=await fixture(t),file=join(base,'config/klee-config.json'),before='{"gateway":{"aliases":{}}}';await writeFile(file,before);

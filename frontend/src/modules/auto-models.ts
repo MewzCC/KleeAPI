@@ -1,5 +1,7 @@
 import { names } from './session'
 import type { Platform } from '../types'
+import { modelPlatform } from './gateway-models'
+export { modelPlatform } from './gateway-models'
 
 export interface AutoTarget {
   model: string
@@ -34,7 +36,6 @@ export function editableGroup(group: AutoGroup): AutoGroup {
   }
 }
 export const newAutoGroup = (): AutoGroup => ({ id: 'auto/', name: '', enabled: true, targets: [], attemptTimeoutMs: 30000, totalTimeoutMs: 120000, maxAttempts: 20, cooldownMs: 30000, retryOnTimeout: true })
-export const modelPlatform = (id: string) => id.split('/')[0] || ''
 export const modelPlatformName = (id: string) => names[modelPlatform(id) as Platform] || modelPlatform(id)
 
 export function validateAutoGroup(group: AutoGroup): string {

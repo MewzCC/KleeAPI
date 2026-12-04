@@ -10,8 +10,8 @@ const records = [
 
 test('automatic group usage attributes retries and consumption to individual models', () => {
   const base = records[0];
-  const first = { ...base, model: 'workbuddy/cn/deepseek', platform: 'workbuddy', status: 'failed', totalTokens: 0, credits: null, estimatedCredits: 0.25 };
-  const second = { ...base, model: 'trae/cn/deepseek', totalTokens: 42, credits: 1.5 };
+  const first = { ...base, model: 'Klee-W/cn/deepseek', platform: 'workbuddy', status: 'failed', totalTokens: 0, credits: null, estimatedCredits: 0.25 };
+  const second = { ...base, model: 'Klee-T/cn/deepseek', totalTokens: 42, credits: 1.5 };
   const canceled = { ...first, status: 'canceled', totalTokens: null, estimatedCredits: null };
   const group = { ...base, model: 'auto/rimtalk', totalTokens: 999, credits: 999 };
   const summary = summarizeAutoModelUsage([

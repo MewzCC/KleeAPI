@@ -1,5 +1,7 @@
 # 控制台离线浏览器检查
 
+Codex 模型前缀专项检查：`npx --yes --package @playwright/cli@0.1.24 playwright-cli run-code --filename=tests/browser/check-codex-model-prefix.js`。使用独立离线 mock，验证 `Klee-C/` 模型目录、复制 ID、选择模型后的流式测试请求，以及生图模型不进入文本目录；不调用真实账号。
+
 先构建前端并启动本地管理器，再使用独立的 Playwright CLI 浏览器会话。每项检查前重新安装 mock，避免上一项的领取结果影响下一项。所有 API / v1 请求由 mock 响应，外网请求一律取消；不使用真实账号、Key 或真实签到。
 
 ```powershell

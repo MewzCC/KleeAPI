@@ -5,13 +5,13 @@ async (page) => {
   const errors = [], writes = [];
   await page.emulateMedia({ reducedMotion: 'reduce' });
   page.on('pageerror', error => errors.push(error.message));
-  const longId = 'workbuddy/cn/' + 'long-canonical-model-name-'.repeat(5);
+  const longId = 'Klee-W/cn/' + 'long-canonical-model-name-'.repeat(5);
   const models = [
-    { id: 'trae/cn/Claude-Sonnet-4', name: 'Claude Sonnet 4', availableAccounts: 2 },
-    { id: 'qoder/global/Auto', name: 'Qoder Auto', availableAccounts: 1 },
-    { id: 'qoder/global/unavailable', name: 'Unavailable Model', availableAccounts: 0 },
+    { id: 'Klee-T/cn/Claude-Sonnet-4', name: 'Claude Sonnet 4', availableAccounts: 2 },
+    { id: 'Klee-Q/global/Auto', name: 'Qoder Auto', availableAccounts: 1 },
+    { id: 'Klee-Q/global/unavailable', name: 'Unavailable Model', availableAccounts: 0 },
     { id: longId, name: '较长的真实模型名称用于验证窄屏换行与完整 ID 保留', availableAccounts: 1 },
-    ...Array.from({ length: 20 }, (_, index) => ({ id: 'workbuddy/cn/scroll-model-' + index, name: '滚动测试模型 ' + index, availableAccounts: 1 })),
+    ...Array.from({ length: 20 }, (_, index) => ({ id: 'Klee-W/cn/scroll-model-' + index, name: '滚动测试模型 ' + index, availableAccounts: 1 })),
   ];
   let groups = [], failSave = false, failRead = false, warning = '', delayRead = 0;
   const snapshot = () => ({ groups: structuredClone(groups).map(group => ({ ...group, targets: group.targets.map(target => ({ ...target, availableAccounts: 2, lastSuccessAt: Date.now(), errorCode: 'offline_health_fixture' })) })), warning, models });
@@ -67,7 +67,7 @@ async (page) => {
   await page.getByRole('textbox', { name: '模型组 ID', exact: true }).fill('auto/coding');
   const search = page.getByRole('textbox', { name: '搜索候选模型', exact: true });
   const pickerRow = id => page.locator('.auto-catalog article').filter({ has: page.locator('code', { hasText: id }) });
-  await search.fill('qoder/global/unavailable');
+  await search.fill('Klee-Q/global/unavailable');
   assert(await modal.locator('.auto-catalog article').count() === 0, 'Unavailable models cannot be selected');
   await search.fill(models.at(-1).id);
   assert(await modal.locator('.auto-catalog article').count() === 1 && await pickerRow(models.at(-1).id).count() === 1, 'Search includes models beyond the first ten');
@@ -77,6 +77,12 @@ async (page) => {
   assert(await page.locator('.auto-catalog article').count() === 1, 'Search filters canonical models');
   await pickerRow(models[0].id).getByRole('button', { name: '添加', exact: true }).click();
   await search.fill('');
+  await page.locator('.auto-picker-filters .el-select').click();
+  await page.getByRole('option', { name: 'WorkBuddy', exact: true }).click();
+  assert((await modal.locator('.auto-catalog article code').allTextContents()).every(id => id.startsWith('Klee-W/')), 'WorkBuddy filter recognizes the Klee-W prefix');
+  await page.locator('.auto-picker-filters .el-select').click();
+  await page.getByRole('option', { name: 'Trae', exact: true }).click();
+  assert(await modal.locator('.auto-catalog article').count() === 1 && (await modal.locator('.auto-catalog article code').innerText()).startsWith('Klee-T/'), 'Trae filter recognizes the Klee-T prefix');
   await page.locator('.auto-picker-filters .el-select').click();
   await page.getByRole('option', { name: 'Qoder', exact: true }).click();
   assert(await page.locator('.auto-catalog article').count() === 1, 'Platform filter narrows models');

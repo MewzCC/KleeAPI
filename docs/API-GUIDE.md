@@ -96,7 +96,7 @@ Authorization: Bearer klee-YOUR_API_KEY
 
 模型目录属于当前账号；切换账号或区域后应重新确认模型。接口可能返回该账号上次成功获取的缓存，响应中的 `source`、`fetchedAt` 和 `warning` 用于判断来源和是否需要刷新。可用 `/v1/models?refresh=1` 显式刷新。
 
-上段缓存字段适用于平台直连。统一网关聚合有可调度账号的模型，返回 `canonicalIds` 和 `availableAccounts`，不依赖当前账号。规范模型名为 `platform/region/upstreamModelId`；原 ID 中包含 `/` 时按完整目录项匹配。裸 ID 只在一个规范模型对应时自动提供。跨平台/区域重名时使用规范模型名，或配置别名：
+上段缓存字段适用于平台直连。统一网关聚合有可调度账号的模型，返回 `canonicalIds` 和 `availableAccounts`，不依赖当前账号。Trae 使用 `Klee-T/cn/原始模型名` 或 `Klee-T/global/原始模型名`；WorkBuddy 使用 `Klee-W/cn/原始模型名` 或 `Klee-W/global/原始模型名`；Qoder 使用 `Klee-Q/cn/原始模型名` 或 `Klee-Q/global/原始模型名`；Codex 使用 `Klee-C/模型名`。区域来自账号的实际区域。原 ID 中包含 `/` 时按完整目录项匹配。裸 ID 只在一个规范模型对应时自动提供。跨平台/区域重名时使用规范模型名，或配置别名：
 
 ```json
 {
@@ -104,15 +104,18 @@ Authorization: Bearer klee-YOUR_API_KEY
     "port": 18887,
     "aliases": {
       "my-model": [
-        "qoder/cn/ACTUAL_MODEL_ID",
-        "trae/cn/ACTUAL_MODEL_ID"
+        "Klee-Q/cn/ACTUAL_MODEL_ID",
+        "Klee-T/cn/ACTUAL_MODEL_ID",
+        "Klee-W/global/ACTUAL_MODEL_ID"
       ]
     }
   }
 }
 ```
 
-将示例合并到现有 `klee-config.json` 并重启；其中 ID 必须替换为真实目录项，只有确认等价的模型才应绑定为同一别名。`workbuddy/`、`trae/`、`qoder/` 前缀保留给规范 ID，别名不能覆盖这些命名空间。请求中的 `model` 可填写别名 `my-model`，网关会映射为各候选平台的原 ID，其余参数按适配器传递。
+将示例合并到现有 `klee-config.json` 并重启；其中 ID 必须替换为真实目录项，只有确认等价的模型才应绑定为同一别名。`Klee-W/`、`Klee-T/`、`Klee-Q/`、`Klee-C/` 及旧的 `workbuddy/`、`trae/`、`qoder/`、`codex/` 前缀保留给规范 ID，别名不能覆盖这些命名空间。请求中的 `model` 可填写别名 `my-model`，网关会映射为各候选平台的原 ID，其余参数按适配器传递。
+
+网关目录与自动模型候选列表统一显示新前缀。已有自动组、配置别名目标和旧客户端请求中的 `trae/`、`workbuddy/`、`qoder/` ID 会自动映射到新 ID，保留原有区域与模型名。Codex 的统一网关与专属入口均显示 `Klee-C/`，旧 `codex/` 请求仍兼容。WorkBuddy、Trae、Qoder 平台直连模型 ID 不变。
 
 网关按账号验证通用余额或明确无限额度；未确认用途的专属资源包不计为所有模型通用的额度。额度未知、零余额、账号失效或停用时跳过。元数据有短期缓存，最终资格仍由平台在派发前再次检查。统一网关全部模型请求共享 3 个并发名额，文本和生图合计计算；同一账号允许最多 3 个号池请求。第四个网关请求立即返回 HTTP 429 `concurrency_limit`，不进入等待队列。名额从读取请求到响应结束持续占用，成功、失败、超时或取消后释放。单条请求仍受五分钟上限约束；客户端断开会取消对应上游请求。管理和模型目录读取不占用模型名额。
 
@@ -221,7 +224,7 @@ curl 'http://127.0.0.1:18887/v1/chat/completions' \
 
 此接入使用官方 Codex app-server 与自己的 ChatGPT 账号。首页和侧栏的 ChatGPT / Codex 进入独立工作区 `/admin/codex`，包含账号管理、模型目录、额度监控、对话测试、出图测试、API 接入及连接设置。工作区仅查询 ChatGPT 状态，不要求其他平台已登录或可用。
 
-**单平台 Base URL：** `http://127.0.0.1:18887/codex/v1`，Key 与统一网关共用；在任一入口修改网关 Key 后，两个入口都使用新值。模型 ID 继续填写 `codex/<真实模型ID>`。专属接口不查询或回退到其他平台；只使用 ChatGPT 时也可单独启动网关进程 `node klee-api/app/gateway.mjs`。统一网关原有 `/v1` 接口保持可用，旧页面 `/admin/gateway?tab=codex` 会转到独立工作区。
+**单平台 Base URL：** `http://127.0.0.1:18887/codex/v1`，Key 与统一网关共用；在任一入口修改网关 Key 后，两个入口都使用新值。模型 ID 继续填写 `Klee-C/<真实模型ID>`。专属接口不查询或回退到其他平台；只使用 ChatGPT 时也可单独启动网关进程 `node klee-api/app/gateway.mjs`。统一网关原有 `/v1` 接口保持可用，旧页面 `/admin/gateway?tab=codex` 会转到独立工作区。
 
 局域网客户端将地址换成 `http://服务端局域网IP:18887/codex/v1`，仍需开启 `gateway.lanAccess`。专属模型接口沿用局域网及浏览器扩展的来源校验，管理接口仍只允许本机。号池继续展示 ChatGPT 账号的套餐、5 小时和周额度；Codex 模型不加入自动模型候选。
 
@@ -233,21 +236,21 @@ curl 'http://127.0.0.1:18887/v1/chat/completions' \
 | `POST /api/codex/logout`，请求体 `{"uid":"账号ID"}` | 退出指定账号并移出号池，保留其他账号与本地图片 |
 | `PATCH /api/codex/accounts/:uid`，请求体 `{"enabled":true}` | 启用或暂停指定账号调度，不中断已开始的请求 |
 | `GET /codex/v1/models` | 各已启用 ChatGPT 账号的模型合集，`availableAccounts` 为具备权限和可用额度的账号数 |
-| `POST /codex/v1/chat/completions` | 仅接受显式 `codex/` 文本模型，支持流式与非流式 |
+| `POST /codex/v1/chat/completions` | 使用显式 `Klee-C/` 文本模型（兼容旧 `codex/` ID），支持流式与非流式 |
 | `POST /codex/v1/images/generations` | ChatGPT 专属单张文生图 |
-| `GET /v1/models` | 登录后加入 `codex/<真实模型ID>` 与生图桥接模型 |
+| `GET /v1/models` | 登录后加入 `Klee-C/<真实模型ID>` 与生图桥接模型 |
 | `POST /v1/chat/completions` | 使用显式 `codex/` 文本模型 |
 | `POST /v1/images/generations` | 单张文生图，返回 `data[0].b64_json` |
 
 上述接口都需要网关 Key。文本请求支持 `model`、`messages`、`stream` 和 `stream_options.include_usage`；消息只接受 `system`、`developer`、`user`、`assistant` 的非空字符串内容，最后一条必须是 `user`。上下文通过运行时的原始消息注入保留角色，每次请求新建独立会话。`temperature`、客户端工具调用、图片消息及其他未支持参数会返回 400。
 
-生图只接受 `model="codex/image-generation"`、非空 `prompt`、可选 `n=1` 和 `response_format="b64_json"`。这个 ID 表示 Codex 内置工具桥接，不代表可自行选择底层图片模型。`size`、`quality`、批量生成和图片编辑尚未支持。
+生图只接受 `model="Klee-C/image-generation"`、非空 `prompt`、可选 `n=1` 和 `response_format="b64_json"`。这个 ID 表示 Codex 内置工具桥接，不代表可自行选择底层图片模型。`size`、`quality`、批量生成和图片编辑尚未支持。
 
 PowerShell 生图并保存到当前目录（将占位 Key 替换为自己的网关 Key）：
 
 ```powershell
 $body = @{
-  model = 'codex/image-generation'
+  model = 'Klee-C/image-generation'
   prompt = 'A small orange cat on a windowsill'
   n = 1
   response_format = 'b64_json'

@@ -75,7 +75,7 @@ for (const stream of [false, true]) test(`gateway ${stream ? 'SSE' : 'JSON'} log
     }); req.on('error', reject); req.end(body ? JSON.stringify(body) : undefined);
   });
   assert.equal((await request('/api/gateway/usage/settings', { mode: 'content' }, undefined, 'PATCH')).status, 200);
-  assert.equal((await request('/v1/chat/completions', { model: 'trae/cn/demo', stream, messages: [{ role: 'user', content: '模拟问题' }] })).status, 200);
+  assert.equal((await request('/v1/chat/completions', { model: 'Klee-T/cn/demo', stream, messages: [{ role: 'user', content: '模拟问题' }] })).status, 200);
   const list = JSON.parse((await request('/api/gateway/usage')).text);
   assert.equal(list.records[0].hasConversation, true);
   assert.equal(JSON.stringify(list).includes('模拟问题'), false);

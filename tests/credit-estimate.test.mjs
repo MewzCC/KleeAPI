@@ -104,7 +104,7 @@ test('gateway preserves the estimate through relaying and records its source wit
     });
     req.on('error', reject); req.end(body ? JSON.stringify(body) : undefined);
   });
-  const chat = await request('/v1/chat/completions', { model: 'trae/cn/demo', messages: [{ role: 'user', content: 'demo' }] });
+  const chat = await request('/v1/chat/completions', { model: 'Klee-T/cn/demo', messages: [{ role: 'user', content: 'demo' }] });
   assert.equal(chat.status, 200);
   assert.equal(chat.data.usage.klee_credit_estimate.amount, 1.5);
   const log = await request('/api/gateway/usage');

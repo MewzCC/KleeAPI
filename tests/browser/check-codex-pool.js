@@ -14,8 +14,8 @@ async (page) => {
       fetchedAt:Date.now(),platforms:['workbuddy','trae','qoder','codex'].map(platform=>({platform,error:null})),
       accounts:[
         {uid:'workbuddy-fixture',nickname:'WorkBuddy 示例',platform:'workbuddy',region:'cn',enabled:true,status:'ready',remaining:100,limit:100,unit:'credits',models:[{id:'demo'}]},
-        {uid:'codex-fixture',nickname:'codex-fixture@example.com',platform:'codex',email:'codex-fixture@example.com',enabled:true,status:weekly===0?'no_credits':'ready',remaining:null,unlimited:false,plan,quotaWindows:{fiveHour:quota(fiveHour),weekly:quota(weekly)},quotaError,models:[{id:'codex/gpt-test'}],inFlight:0},
-      ],models:[{id:'workbuddy/cn/demo',availableAccounts:1},{id:'codex/gpt-test',availableAccounts:weekly===0||quotaError?0:1}],
+        {uid:'codex-fixture',nickname:'codex-fixture@example.com',platform:'codex',email:'codex-fixture@example.com',enabled:true,status:weekly===0?'no_credits':'ready',remaining:null,unlimited:false,plan,quotaWindows:{fiveHour:quota(fiveHour),weekly:quota(weekly)},quotaError,models:[{id:'Klee-C/gpt-test'}],inFlight:0},
+      ],models:[{id:'Klee-W/cn/demo',availableAccounts:1},{id:'Klee-C/gpt-test',availableAccounts:weekly===0||quotaError?0:1}],
     }});
     return route.fulfill({json:{accounts:[],models:[],platforms:[],data:[],fetchedAt:Date.now()}});
   });

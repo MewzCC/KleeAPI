@@ -21,7 +21,7 @@ const connected=computed(()=>accounts.value.filter(row=>row.connected&&!row.dupl
 const url=computed(codexBaseURL)
 const example=computed(()=>[
   '$body = @{',
-  "  model = 'codex/image-generation'",
+  "  model = 'Klee-C/image-generation'",
   "  prompt = 'A small orange cat on a windowsill'",
   '  n = 1',
   "  response_format = 'b64_json'",
@@ -116,10 +116,10 @@ defineExpose({state,error,reading,refresh})
     <section v-if="props.section==='all'||props.section==='image'" class="panel">
       <div class="section-heading"><div><h2>接入本地客户端</h2><p class="muted">沿用网关地址与网关 API Key。</p></div><el-button @click="copy(url)">复制 Base URL</el-button></div>
       <code class="endpoint">{{ url }}</code>
-      <p><strong>文本聊天：</strong><code>/chat/completions</code>，模型填写 <code>codex/模型ID</code>。</p>
+      <p><strong>文本聊天：</strong><code>/chat/completions</code>，模型填写 <code>Klee-C/模型ID</code>。</p>
       <el-alert v-if="state?.modelsError" :title="state.modelsError" type="warning" :closable="false" />
-      <div v-if="state?.models?.length" class="codex-models"><el-button v-for="model in state.models.filter(m => m.id !== 'codex/image-generation')" :key="model.id" @click="copy(model.id)">{{ model.name || model.id }} · 复制 ID</el-button></div>
-      <p><strong>单张生图：</strong><code>/images/generations</code>，模型填写 <code>codex/image-generation</code>，返回 <code>data[0].b64_json</code>。</p>
+      <div v-if="state?.models?.length" class="codex-models"><el-button v-for="model in state.models.filter(m => m.id !== 'Klee-C/image-generation')" :key="model.id" @click="copy(model.id)">{{ model.name || model.id }} · 复制 ID</el-button></div>
+      <p><strong>单张生图：</strong><code>/images/generations</code>，模型填写 <code>Klee-C/image-generation</code>，返回 <code>data[0].b64_json</code>。</p>
       <p class="muted">{{ state?.imageGeneration ? '运行时声明支持内置生图；实际可用性以账号权限和生成结果为准。' : '当前尚未确认生图能力；登录后刷新状态。' }} 首版支持文本对话和单张文生图；size、quality、图片编辑和任意工具调用会明确报错。</p>
       <div class="actions"><el-button @click="copy(example)">复制 PowerShell 生图示例</el-button></div>
       <pre class="codex-example"><code>{{ example }}</code></pre>

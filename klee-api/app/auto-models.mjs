@@ -2,6 +2,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSy
 import { dirname, resolve } from 'node:path';
 import { ApiError } from './http.mjs';
 import { atomicWrite } from './store.mjs';
+import { normalizeGatewayModel } from './gateway-models.mjs';
 
 const maxFileSize = 1024 * 1024;
 const defaults = { enabled: true, attemptTimeoutMs: 30000, totalTimeoutMs: 120000, maxAttempts: 20, cooldownMs: 30000, retryOnTimeout: true };
@@ -31,9 +32,10 @@ function normalizeGroup(input) {
   const models = new Set();
   group.targets = group.targets.map(target => {
     objectFields(target, targetFields);
-    const { model, enabled = true } = target;
+    const { enabled = true } = target;
+    const model = normalizeGatewayModel(target.model);
     if (typeof model !== 'string' || model.length > 1024 || /[\s\p{Cc}]/u.test(model) ||
-      !/^(workbuddy|trae|qoder)\/[^/]+\/[^/]+(?:\/[^/]+)*$/.test(model) || typeof enabled !== 'boolean' || models.has(model)) throw invalid();
+      !/^(Klee-W|Klee-T|Klee-Q)\/[^/]+\/[^/]+(?:\/[^/]+)*$/.test(model) || typeof enabled !== 'boolean' || models.has(model)) throw invalid();
     models.add(model);
     return { model, enabled };
   });

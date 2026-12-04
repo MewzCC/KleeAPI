@@ -7,7 +7,7 @@ async (page) => {
   await page.unrouteAll();
   const records = Array.from({ length: 60 }, (_, index) => ({
     id: 'chart-' + index, startedAt: Date.now() - (index % 14) * 86400000,
-    model: ['Claude-Sonnet-4', 'GPT-5', 'Qoder-Auto', 'workbuddy/cn/deepseek-v3.2-long-name-with-extra-context-window-and-reasoning', 'Gemini-3-Pro'][index % 5],
+    model: ['Claude-Sonnet-4', 'GPT-5', 'Qoder-Auto', 'Klee-W/cn/deepseek-v3.2-long-name-with-extra-context-window-and-reasoning', 'Gemini-3-Pro'][index % 5],
     upstreamModel: 'demo', platform: ['trae', 'workbuddy', 'qoder'][index % 3],
     region: 'cn', account: '模拟开发账号', status: index % 9 ? 'success' : index % 2 ? 'failed' : 'canceled',
     httpStatus: index % 9 ? 200 : 502, errorCode: null, durationMs: 1200 + index * 137,

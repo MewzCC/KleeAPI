@@ -36,7 +36,7 @@ async (page) => {
   await prompt.fill('  browser test cat  ');await submit.click();
   await panel.getByText('生成完成，可预览并下载图片。',{exact:true}).waitFor();
   assert(calls===1,'Exactly one request');
-  assert(JSON.stringify(body)===JSON.stringify({model:'codex/image-generation',prompt:'browser test cat',n:1,response_format:'b64_json'}),'Single-image request payload');
+  assert(JSON.stringify(body)===JSON.stringify({model:'Klee-C/image-generation',prompt:'browser test cat',n:1,response_format:'b64_json'}),'Single-image request payload');
   const image=panel.getByRole('img',{name:'Codex 出图测试结果'});
   assert(await image.evaluate(img=>img.complete&&img.naturalWidth===64),'Returned bytes decode into a real preview');
   const previous=await image.getAttribute('src');assert(previous.startsWith('blob:'),'Preview uses a local Blob URL');

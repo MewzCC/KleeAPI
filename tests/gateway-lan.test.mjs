@@ -48,10 +48,10 @@ test('LAN mode preserves API authentication, streaming, images and local managem
   });req.on('error',reject);req.end(body?JSON.stringify(body):undefined);
  });
  assert.equal((await send('/v1/models',null,'wrong')).status,401);
- const body={model:'codex/gpt-test',messages:[{role:'user',content:'test'}]};
+ const body={model:'Klee-C/gpt-test',messages:[{role:'user',content:'test'}]};
  assert.equal((await (await send('/v1/chat/completions',body)).json()).choices[0].message.content,'hello');
  assert.match(await(await send('/v1/chat/completions',{...body,stream:true})).text(),/data: \[DONE\]/);
- assert.equal((await(await send('/v1/images/generations',{model:'codex/image-generation',prompt:'test'})).json()).data.length,1);
+ assert.equal((await(await send('/v1/images/generations',{model:'Klee-C/image-generation',prompt:'test'})).json()).data.length,1);
  assert.equal(chats,2);assert.equal(images,1);
  if(lan){
   assert.equal((await send('/api/key/local',{})).status,403);

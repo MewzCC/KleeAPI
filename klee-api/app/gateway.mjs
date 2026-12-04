@@ -16,12 +16,13 @@ import { captureConversation } from "./conversation.mjs";
 import { checkinTarget } from "./checkin.mjs";
 import { createCheckinSchedules } from './checkin-schedule.mjs';
 import { createAutoModelStore } from './auto-models.mjs';
+import { gatewayModelId, normalizeGatewayModel } from './gateway-models.mjs';
 import { createCodexRoutes } from './codex-routes.mjs';
 import { gatewayNetwork } from './network.mjs';
 
 const platforms = { workbuddy: "WorkBuddy", trae: "Trae", qoder: "Qoder" };
 const keyPattern = /^klee-[\x21-\x7e]{3,251}$/;
-const reservedModel = /^(workbuddy|trae|qoder|codex)\//;
+const reservedModel = /^(Klee-W|Klee-T|Klee-Q|Klee-C|workbuddy|trae|qoder|codex)\//;
 const qoderResourceCooldownMs = 30000;
 const eligible = (a) =>
   a.enabled === true &&
@@ -511,7 +512,7 @@ export async function createGateway({
       bare = new Map();
     for (const account of accounts)
       for (const model of account.models) {
-        const id = account.platform + "/" + account.region + "/" + model.id;
+        const id = gatewayModelId(account.platform, account.region, model.id);
         if (!canonical.has(id))
           canonical.set(id, {
             id,
@@ -544,7 +545,7 @@ export async function createGateway({
     for (const [id, targets] of Object.entries(config.gateway.aliases)) {
       // 平台离线也保留其命名空间，避免裸 ID 或配置别名冒充另一个平台的规范 ID。
       if (canonical.has(id) || reservedModel.test(id) || autoModels.get(id)) continue;
-      const ids = [...new Set(targets)].filter((t) => canonical.has(t));
+      const ids = [...new Set(targets.map(normalizeGatewayModel))].filter((t) => canonical.has(t));
       if (!ids.length) continue;
       const candidates = ids.flatMap((t) => canonical.get(t).candidates),
         seen = new Set();
@@ -614,7 +615,7 @@ export async function createGateway({
   async function reserve(modelId, tried, signal, lastError, autoGroup, modelTries) {
     if(signal.aborted)throw abortError(signal);
     const data=await abortable(catalog(),signal);
-    const model=autoGroup?{candidates:autoCandidates(autoGroup,data.logical)}:data.logical.get(modelId);
+    const model=autoGroup?{candidates:autoCandidates(autoGroup,data.logical)}:data.logical.get(normalizeGatewayModel(modelId));
     if(!model)throw new ApiError('Model is unknown or ambiguous; use its canonical ID',404,'model_not_found');
     if(!model.candidates.length)throw new ApiError('No eligible account is available for this model',503,'no_available_account');
     const remaining=model.candidates.filter(c=>!tried.has(autoGroup?candidateId(c):accountId(c.account)));
@@ -1001,7 +1002,7 @@ export async function createGateway({
             400,
             "invalid_request",
           );
-        if(body.model.startsWith('codex/')) return await codex.completion(req,res,body);
+        if(normalizeGatewayModel(body.model).startsWith('Klee-C/')) return await codex.completion(req,res,body);
         return await chat(req, res, body);
       }
       throw new ApiError("Endpoint not found", 404, "not_found");

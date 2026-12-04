@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { getOnboarding, modelConnection } from '../frontend/src/modules/onboarding.ts';
 
 const account = { uid: 'test', platform: 'trae', region: 'cn', active: true, enabled: true, status: 'ready', remaining: 20, models: [{ id: 'demo' }] };
-const model = { id: 'alias', canonicalIds: ['trae/cn/demo'], availableAccounts: 1 };
+const model = { id: 'alias', canonicalIds: ['Klee-T/cn/demo'], availableAccounts: 1 };
 const initial = { platform: 'gateway', keyPresent: true, accounts: [account], models: [model], selected: '', tested: false, clientConfirmed: false };
 const state = changes => getOnboarding({ ...initial, ...changes });
 test('Codex model onboarding connects a quota-backed account using its canonical Codex ID',()=>{
- const account={uid:'codex-current',platform:'codex',enabled:true,status:'ready',remaining:null,quotaWindows:{fiveHour:{remainingPercent:98},weekly:{remainingPercent:100}},models:[{id:'codex/test'}]};
- const model={id:'codex/test',canonicalIds:['codex/test']};
+ const account={uid:'codex-current',platform:'codex',enabled:true,status:'ready',remaining:null,quotaWindows:{fiveHour:{remainingPercent:98},weekly:{remainingPercent:100}},models:[{id:'Klee-C/test'}]};
+ const model={id:'Klee-C/test',canonicalIds:['Klee-C/test']};
  assert.notEqual(modelConnection('gateway',[account],model),'');
  assert.equal(modelConnection('gateway',[{...account,quotaWindows:{fiveHour:{remainingPercent:0}}}],model),'');
 });
@@ -45,7 +45,7 @@ test('model validation is tied to the eligible gateway candidates or the direct 
   const unavailable = { ...account, remaining: 0 };
   assert.equal(modelConnection('gateway', [unavailable], model), '');
   assert.notEqual(modelConnection('gateway', [account], model), modelConnection('gateway', [another], model));
-  assert.equal(modelConnection('gateway', [account], { ...model, canonicalIds: ['qoder/cn/demo'] }), '');
+  assert.equal(modelConnection('gateway', [account], { ...model, canonicalIds: ['Klee-Q/cn/demo'] }), '');
   assert.equal(modelConnection('trae', [{ ...account, active: false }, { ...another, status: 'expired' }], { id: 'demo' }), '');
   assert.notEqual(modelConnection('trae', [account], { id: 'demo' }), modelConnection('trae', [another], { id: 'demo' }));
 });

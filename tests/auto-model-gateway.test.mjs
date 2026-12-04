@@ -13,7 +13,7 @@ import { openaiResponse } from '../klee-api/Klee-qoder-web/codec.mjs';
 const key = 'klee-auto-test';
 const completion = content => Response.json({ choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
 const message = { messages: [{ role: 'user', content: 'test' }], model: 'auto/test' };
-const group = changes => ({ id: 'auto/test', name: '测试自动模型', enabled: true, targets: ['a', 'b', 'c'].map(model => ({ model: 'trae/cn/' + model, enabled: true })), ...changes });
+const group = changes => ({ id: 'auto/test', name: '测试自动模型', enabled: true, targets: ['a', 'b', 'c'].map(model => ({ model: 'Klee-T/cn/' + model, enabled: true })), ...changes });
 const stream = text => new Response(text, { headers: { 'Content-Type': 'text/event-stream' } });
 const event = delta => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta }] }) + '\n\n';
 
@@ -79,17 +79,17 @@ test('model directories hide groups without eligible candidates while retaining 
     { uid: 'disabled', region: 'cn', enabled: false, status: 'ready', remaining: 100, models: [{ id: 'c' }] },
   ];
   const { request } = await setup(t, () => completion('ok'), { poolAccounts });
-  await request('/api/gateway/auto-models', group({ targets: [{ model: 'trae/cn/b', enabled: true }] }));
+  await request('/api/gateway/auto-models', group({ targets: [{ model: 'Klee-T/cn/b', enabled: true }] }));
   const catalog = (await request('/v1/models')).data.data;
-  assert.deepEqual(catalog.map(model => model.id).sort(), ['a', 'trae/cn/a']);
+  assert.deepEqual(catalog.map(model => model.id).sort(), ['Klee-T/cn/a', 'a']);
   const state = (await request('/api/gateway/auto-models')).data;
-  assert.deepEqual(state.models.map(model => model.id), ['trae/cn/a']);
+  assert.deepEqual(state.models.map(model => model.id), ['Klee-T/cn/a']);
   assert.equal(state.groups.length, 1);
-  assert.equal(state.groups[0].targets[0].model, 'trae/cn/b');
+  assert.equal(state.groups[0].targets[0].model, 'Klee-T/cn/b');
 });
 
 test('WorkBuddy channel rejection is actionable for direct requests and falls back for automatic requests', async t => {
-  const rejectedModel = 'workbuddy/cn/flash';
+  const rejectedModel = 'Klee-W/cn/flash';
   const { request, dispatched } = await setup(t, model => model === 'flash'
     ? Response.json({ error: { code: '11128', message: 'PRIVATE-UPSTREAM-DETAIL' } }, { status: 502 })
     : completion('fallback'), {
@@ -100,7 +100,7 @@ test('WorkBuddy channel rejection is actionable for direct requests and falls ba
   assert.equal(direct.data.error.code, 'workbuddy_channel_rejected');
   assert.equal(direct.data.error.retryable, false);
   assert.doesNotMatch(direct.text, /PRIVATE-UPSTREAM-DETAIL/);
-  await request('/api/gateway/auto-models', group({ targets: [rejectedModel, 'trae/cn/a'].map(model => ({ model, enabled: true })) }));
+  await request('/api/gateway/auto-models', group({ targets: [rejectedModel, 'Klee-T/cn/a'].map(model => ({ model, enabled: true })) }));
   assert.equal((await request('/v1/chat/completions', message)).data?.choices?.[0]?.message?.content, 'fallback');
   assert.deepEqual(dispatched, ['flash', 'flash', 'a']);
   const { records } = (await request('/api/gateway/usage')).data;
@@ -145,7 +145,7 @@ test('switching platforms before first output forwards the entire client convers
   }, {
     workbuddyAccounts: [{ uid: 'workbuddy-test', region: 'cn', enabled: true, status: 'ready', remaining: 100, models: [{ id: 'flash' }] }],
   });
-  const targets = ['workbuddy/cn/flash', 'trae/cn/a'].map(model => ({ model, enabled: true }));
+  const targets = ['Klee-W/cn/flash', 'Klee-T/cn/a'].map(model => ({ model, enabled: true }));
   assert.equal((await request('/api/gateway/auto-models', group({ targets }))).status, 201);
   const result = await request('/v1/chat/completions', input);
   assert.equal(result.status, 200);
@@ -188,7 +188,7 @@ test('per-attempt timeout falls back when enabled and does not retry when disabl
   await request('/api/gateway/auto-models/auto%2Ftest', { retryOnTimeout: false }, 'PATCH');
   // Changing retry settings does not wait through an existing cooldown.
   await new Promise(resolve=>setTimeout(resolve,1050));
-  await request('/api/gateway/auto-models/auto%2Ftest', { targets: [{ model: 'trae/cn/a', enabled: true }] }, 'PATCH');
+  await request('/api/gateway/auto-models/auto%2Ftest', { targets: [{ model: 'Klee-T/cn/a', enabled: true }] }, 'PATCH');
   const before = dispatched.length;
   const response = await request('/v1/chat/completions', message);
   assert.equal(response.status, 504);
@@ -239,7 +239,7 @@ test('editing a group changes new requests without changing an in-flight configu
   await request('/api/gateway/auto-models', group());
   const pending = request('/v1/chat/completions', message);
   await started;
-  await request('/api/gateway/auto-models/auto%2Ftest', { targets: [{ model: 'trae/cn/c', enabled: true }] }, 'PATCH');
+  await request('/api/gateway/auto-models/auto%2Ftest', { targets: [{ model: 'Klee-T/cn/c', enabled: true }] }, 'PATCH');
   release();
   assert.equal((await pending).data.choices[0].message.content, 'b');
   assert.equal((await request('/v1/chat/completions', message)).data.choices[0].message.content, 'c');
@@ -370,7 +370,7 @@ test('Qoder 10605 switches platforms and cools the regional model across account
       : [] });
     return completion('Trae fallback');
   } });
-  const targets = ['qoder/cn/dfmodel', 'trae/cn/a'].map(model => ({ model, enabled: true }));
+  const targets = ['Klee-Q/cn/dfmodel', 'Klee-T/cn/a'].map(model => ({ model, enabled: true }));
   assert.equal((await request('/api/gateway/auto-models', group({ targets, cooldownMs: 90000 }))).status, 201);
   const first = await request('/v1/chat/completions', { ...message, stream: true });
   assert.match(first.text, /Trae fallback/);
@@ -382,8 +382,8 @@ test('Qoder 10605 switches platforms and cools the regional model across account
   assert.equal(snapshot.targets[0].availableAccounts, 0);
   assert.equal(snapshot.targets[0].cooldownUntil, now + 30000);
   const coolingCatalog = (await request('/v1/models')).data.data;
-  assert.ok(!coolingCatalog.some(model => ['qoder/cn/dfmodel', 'dfmodel'].includes(model.id)));
-  assert.ok(!(await request('/api/gateway/auto-models')).data.models.some(model => model.id === 'qoder/cn/dfmodel'));
+  assert.ok(!coolingCatalog.some(model => ['Klee-Q/cn/dfmodel', 'dfmodel'].includes(model.id)));
+  assert.ok(!(await request('/api/gateway/auto-models')).data.models.some(model => model.id === 'Klee-Q/cn/dfmodel'));
   const direct = await request('/v1/chat/completions', { ...message, model: targets[0].model });
   assert.equal(direct.status, 429);
   assert.equal(direct.headers['retry-after'], '30');
@@ -393,7 +393,7 @@ test('Qoder 10605 switches platforms and cools the regional model across account
   assert.equal((await request('/v1/chat/completions', message)).data.choices[0].message.content, 'Trae fallback');
   assert.equal(qoderCalls, 1);
   now += 1;
-  assert.ok((await request('/v1/models')).data.data.some(model => model.id === 'qoder/cn/dfmodel'));
+  assert.ok((await request('/v1/models')).data.data.some(model => model.id === 'Klee-Q/cn/dfmodel'));
   assert.equal((await request('/v1/chat/completions', message)).data.choices[0].message.content, 'Qoder recovered');
   assert.equal(qoderCalls, 2);
 });

@@ -13,7 +13,7 @@ test('image test sends one authenticated gateway request and decodes a downloada
   assert.equal(calls.length,1);
   assert.equal(calls[0].url,'http://127.0.0.1:18887/v1/images/generations');
   assert.equal(calls[0].options.headers.Authorization,'Bearer test-key');
-  assert.deepEqual(JSON.parse(calls[0].options.body),{model:'codex/image-generation',prompt:'orange cat',n:1,response_format:'b64_json'});
+  assert.deepEqual(JSON.parse(calls[0].options.body),{model:'Klee-C/image-generation',prompt:'orange cat',n:1,response_format:'b64_json'});
   assert.equal(image.extension,'png');assert.equal(image.blob.type,'image/png');
   assert.deepEqual(new Uint8Array(await image.blob.arrayBuffer()),new Uint8Array(Buffer.from(png,'base64')));
 });

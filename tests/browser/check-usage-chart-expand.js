@@ -8,7 +8,7 @@ async (page) => {
   await page.unrouteAll();
   const records = Array.from({ length: 120 }, (_, index) => ({
     id: 'expand-' + index, startedAt: Date.now() - index % 7 * 86400000,
-    model: 'workbuddy/cn/long-model-name-for-expanded-chart-' + index % 20,
+    model: 'Klee-W/cn/long-model-name-for-expanded-chart-' + index % 20,
     upstreamModel: 'demo', platform: 'workbuddy', region: 'cn', account: '模拟账号',
     status: index % 5 ? 'success' : 'failed', httpStatus: 200, errorCode: null,
     durationMs: 1500, stream: false, attempts: 1, inputTokens: 100, outputTokens: 50,

@@ -75,7 +75,7 @@ test('a configured chat request over 8 MiB reaches the model through both HTTP l
     return prefix + 'x'.repeat(bytes - prefix.length - suffix.length) + suffix;
   }
   const post = (service, port, token, body) => send(service, port, token, '/v1/chat/completions', { method: 'POST', body });
-  const created = await send(gateway, gateway.config.ports.gateway, key, '/api/gateway/auto-models', { method: 'POST', body: JSON.stringify({ id: 'auto/test', name: 'Test', targets: [{ model: 'trae/cn/demo' }] }) });
+  const created = await send(gateway, gateway.config.ports.gateway, key, '/api/gateway/auto-models', { method: 'POST', body: JSON.stringify({ id: 'auto/test', name: 'Test', targets: [{ model: 'Klee-T/cn/demo' }] }) });
   assert.equal(created.status, 201);
   await created.json();
 
