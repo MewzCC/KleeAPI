@@ -44,6 +44,17 @@ export interface ConversationLog {
   complete: boolean
 }
 
+export type ConversationRoleFilter = 'all' | 'user' | 'assistant'
+
+/** 同时兼容已保存的空消息；保留实际文本、思考内容和有效工具调用。 */
+export function filterConversationMessages(messages: ConversationMessage[], role: ConversationRoleFilter = 'all') {
+  const hasText = (value?: string) => !!value?.replaceAll('[非文本内容未保存]', '').trim()
+  return messages.filter(message => (role === 'all' || message.role === role) && (
+    hasText(message.content) || hasText(message.reasoning) ||
+    message.tools?.some(tool => hasText(tool.name) || hasText(tool.arguments))
+  ))
+}
+
 export interface GatewayUsage {
   records: GatewayCall[]
   limit: number

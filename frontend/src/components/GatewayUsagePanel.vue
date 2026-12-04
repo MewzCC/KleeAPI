@@ -7,6 +7,7 @@ import { date, names, safe, session } from '../modules/session'
 import {
   callStatuses, creditGroup, creditText, hasCreditEstimate, formatUsage, platformName, regionName, summarizeUsage,
   rankUsageModels, usageModels, usageTrend, isAutoUsageModel, summarizeAutoModelUsage,
+  filterConversationMessages, type ConversationRoleFilter,
   type GatewayCall, type GatewayUsage, type ConversationLog, type UsageSettings,
 } from '../modules/gateway-usage'
 import GatewayUsageChart from './GatewayUsageChart.vue'
@@ -50,6 +51,9 @@ const selected = ref<GatewayCall>()
 const detailOpen = ref(false)
 const detailTab = ref('info')
 const conversation = ref<ConversationLog | null>(null)
+const conversationRole = ref<ConversationRoleFilter>('all')
+const requestMessages = computed(() => filterConversationMessages(conversation.value?.request ?? [], conversationRole.value))
+const responseMessages = computed(() => filterConversationMessages(conversation.value?.response ?? [], conversationRole.value))
 const detailLoading = ref(false), detailError = ref('')
 let detailVersion = 0
 const fetchedAt = ref(Date.now())
@@ -197,13 +201,14 @@ const routeErrorLabels: Record<string, string> = {
   500: '平台服务异常', 502: '平台响应异常', 503: '平台暂不可用', 504: '平台响应超时',
 }
 
-const messageRole = (role: string) => ({ user: '用户', assistant: '助手', system: '系统', developer: '开发者', tool: '工具' }[role] || role)
+const messageRole = (role: string) => ({ user: '用户', assistant: 'AI', system: '系统', developer: '开发者', tool: '工具' }[role] || role)
 async function showDetail(row: GatewayCall) {
   const version = ++detailVersion
   selected.value = row
   detailTab.value = row.hasConversation ? 'conversation' : 'info'
   detailOpen.value = true
   conversation.value = null
+  conversationRole.value = 'all'
   detailError.value = ''
   detailLoading.value = false
   if (!row.hasConversation) return
@@ -477,20 +482,29 @@ async function showDetail(row: GatewayCall) {
       <template v-else-if="conversation">
         <el-alert v-if="conversation.truncated" title="对话较长，仅保留部分内容；请求和回复各最多保存 16,384 个字符。" type="info" :closable="false" />
         <el-alert v-if="!conversation.complete" title="本次调用未正常完成，下方回复可能不完整。" type="warning" :closable="false" />
-        <h4>请求消息</h4>
-        <article v-for="(message, index) in conversation.request" :key="index" class="conversation-message">
+        <div class="conversation-filters">
+          <span id="conversation-role-label">消息角色</span>
+          <el-radio-group v-model="conversationRole" aria-labelledby="conversation-role-label">
+            <el-radio-button value="all">全部</el-radio-button>
+            <el-radio-button value="user">用户</el-radio-button>
+            <el-radio-button value="assistant">AI</el-radio-button>
+          </el-radio-group>
+        </div>
+        <h4 v-if="requestMessages.length">请求消息（含历史对话）</h4>
+        <article v-for="(message, index) in requestMessages" :key="index" class="conversation-message" :class="message.role">
           <strong>{{ messageRole(message.role) }}<span v-if="message.name"> · {{ message.name }}</span></strong>
-          <pre>{{ message.content || '（无文本内容）' }}</pre>
+          <details v-if="message.reasoning?.trim()"><summary>思考内容</summary><pre>{{ message.reasoning }}</pre></details>
+          <pre v-if="message.content?.trim()">{{ message.content }}</pre>
+          <template v-for="(tool, toolIndex) in message.tools" :key="toolIndex"><div v-if="tool.name?.trim() || tool.arguments?.trim()"><strong>工具调用 · {{ tool.name || '未命名工具' }}</strong><pre v-if="tool.arguments?.trim()">{{ tool.arguments }}</pre></div></template>
         </article>
-        <h4>模型回复</h4>
-        <p v-if="!conversation.response.length" class="muted">未收到模型回复。</p>
-        <article v-for="(message, index) in conversation.response" :key="index" class="conversation-message assistant">
-          <strong>助手<span v-if="conversation.response.length > 1"> · 回复 {{ (message.index ?? index) + 1 }}</span></strong>
-          <details v-if="message.reasoning"><summary>思考内容</summary><pre>{{ message.reasoning }}</pre></details>
-          <pre v-if="message.content">{{ message.content }}</pre>
-          <div v-for="(tool, toolIndex) in message.tools" :key="toolIndex"><strong>工具调用 · {{ tool.name || '未命名工具' }}</strong><pre>{{ tool.arguments }}</pre></div>
-          <p v-if="!message.content && !message.reasoning && !message.tools?.length" class="muted">未返回文本内容。</p>
+        <h4 v-if="responseMessages.length">本次 AI 回复</h4>
+        <article v-for="(message, index) in responseMessages" :key="index" class="conversation-message assistant">
+          <strong>AI<span v-if="responseMessages.length > 1"> · 回复 {{ (message.index ?? index) + 1 }}</span></strong>
+          <details v-if="message.reasoning?.trim()"><summary>思考内容</summary><pre>{{ message.reasoning }}</pre></details>
+          <pre v-if="message.content?.trim()">{{ message.content }}</pre>
+          <template v-for="(tool, toolIndex) in message.tools" :key="toolIndex"><div v-if="tool.name?.trim() || tool.arguments?.trim()"><strong>工具调用 · {{ tool.name || '未命名工具' }}</strong><pre v-if="tool.arguments?.trim()">{{ tool.arguments }}</pre></div></template>
         </article>
+        <p v-if="!requestMessages.length && !responseMessages.length" class="muted" role="status">{{ conversationRole === 'all' ? '此记录没有可显示的文本消息。' : conversationRole === 'user' ? '没有可显示的用户消息。' : '没有可显示的 AI 消息。' }}</p>
       </template>
       <p v-else class="muted">此条记录未保存对话原文。可以在「记录与隐私」中选择是否保存后续调用的原文。</p>
     </section>
@@ -585,9 +599,14 @@ async function showDetail(row: GatewayCall) {
 .usage-group-metrics small { margin-left: 5px; }
 .usage-chart-mobile-tip { display: none; }
 .conversation-detail { margin-top: 10px; }
+.conversation-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 18px 0; }
+.conversation-filters > span { color: var(--muted); font-size: 12px; }
 .conversation-detail h4 { margin: 20px 0 10px; }
 .conversation-message { padding: 14px; border: 1px solid var(--border); border-radius: 8px; margin: 10px 0; background: var(--surface); }
 .conversation-message > strong { color: var(--accent); font-size: 12px; }
+.conversation-message.user { border-left: 3px solid var(--el-color-primary); }
+.conversation-message.user > strong { color: var(--el-color-primary); }
+.conversation-message.assistant { border-left: 3px solid var(--accent); }
 .conversation-message pre { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; font: inherit; line-height: 1.7; margin: 10px 0 0; max-height: 360px; overflow-y: auto; background: transparent; padding: 0; border: 0; }
 .conversation-message details { margin-top: 10px; }
 @media (max-width: 1100px) {
