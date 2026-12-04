@@ -1,6 +1,6 @@
 # Linux 部署
 
-适用于 Debian 12/13、Ubuntu Server 24.04 等仍受维护的现代 glibc Linux，支持 x64 与 arm64。便携包内置对应架构的官方 Node.js 24.22.2 LTS，解压即可启动，无需安装 Node、npm 或编译前端。此发布方式不提供 CentOS 7 或 Alpine/musl 兼容保证；请下载与 CPU 架构对应的包。
+适用于 Debian 12/13、Ubuntu Server 24.04 等仍受维护的现代 glibc Linux，支持 x64 与 arm64。自 v1.0.7 起，便携包内置对应架构的官方 Node.js 24.22.2 LTS，解压即可启动，无需安装 Node、npm 或编译前端。此发布方式不提供 CentOS 7 或 Alpine/musl 兼容保证；请下载与 CPU 架构对应的包。
 
 Linux 便携包包含 `runtime/node`、Node 许可证和来源校验记录，以及构建好的前端；不包含 npm、Windows EXE/DLL、账号、API Key、设备身份或宠物数据。主服务启动不需要 npm。Codex 和 Qoder 原生组件按需独立安装。
 

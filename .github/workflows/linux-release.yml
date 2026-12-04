@@ -1,4 +1,4 @@
-name: Linux application release
+name: Linux portable release
 
 on:
   workflow_dispatch:
@@ -48,7 +48,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y nginx
-      - name: Verify matching archive, systemd and Nginx on native Linux
+      - name: Verify portable startup without system Node/npm, systemd and Nginx
         run: npm run release:verify:linux -- --systemd
       - name: Upload clean release files
         uses: actions/upload-artifact@v4
