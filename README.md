@@ -22,6 +22,10 @@ Linux x64 / arm64 使用 Node.js >=22.12.0，适合 Debian 12/13、Ubuntu Server
 
 完整说明见 **[Linux 部署指南](docs/LINUX.md)**，包含源码启动、预构建包、权限、可选 Codex/Qoder 组件、SSH 管理和仅开放模型 API 的 HTTPS 代理。制作本地发布包执行 `npm run release:linux`；arm64 使用 `npm run release:linux -- --arch=arm64`。真实 Linux 上执行 `npm run release:verify:linux` 验证提取包的生命周期。
 
+## Docker / Docker Desktop
+
+Windows Docker Desktop 使用 Linux containers，Linux 服务器使用 Docker Engine。项目根目录执行 `docker compose up -d --build`，打开 [http://127.0.0.1:18897/admin](http://127.0.0.1:18897/admin)。默认使用另一组本机端口，可与 Windows 原生部署共存；账号与 Key 使用独立持久化卷，需要重新授权。完整步骤、可选登录回调和备份说明见 **[Docker 部署指南](docs/DOCKER.md)**。
+
 ## 可以做什么
 
 | 功能 | 说明 |

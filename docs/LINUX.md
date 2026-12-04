@@ -95,4 +95,6 @@ npm run release:verify:linux -- output/releases/KleeAPI-1.0.5-linux-x64.tar.gz -
 
 该选项临时安装独立测试 unit 并在结束时删除；不修改生产 unit。CI 分别在原生 x64 与 arm64 runner 上构建、验证对应架构的包，使用 Node 22 和 24 检查兼容性。官方组件的真实账号授权和模型调用仍需在目标服务器单独验收。
 
+在 Docker 等没有 systemd 的 Linux 验证环境中，安装 Nginx 后可使用 `--nginx` 单独验证真实反向代理和发布包生命周期，不需要提升容器权限。验证脚本固定 tar 的 UTF-8 语言环境，避免默认 `C` 环境把中文文件名转义后误判为不安全路径。
+
 参考：[Node 支持平台](https://github.com/nodejs/node/blob/v24.x/BUILDING.md)、[Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)、[Let’s Encrypt IP 证书](https://letsencrypt.org/2026/03/11/shorter-certs-certbot)。

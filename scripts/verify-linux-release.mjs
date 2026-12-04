@@ -7,19 +7,19 @@ import {join,resolve,basename} from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
 import {once} from 'node:events';
 import {root} from '../klee-api/app/config.mjs';
-import {verifyLinuxDeployment} from './verify-linux-deployment.mjs';
+import {verifyLinuxDeployment,verifyNginx} from './verify-linux-deployment.mjs';
 
 if(process.platform!=='linux')throw Error('Linux 冒烟验证必须在真实 Linux 上运行');
 const pkg=JSON.parse(await readFile(join(root,'package.json'),'utf8'));
-const args=process.argv.slice(2),systemd=args.includes('--systemd'),archives=args.filter(arg=>arg!=='--systemd');
-assert.ok(archives.length<=1,'usage: release:verify:linux [archive] [--systemd]');
+const args=process.argv.slice(2),systemd=args.includes('--systemd'),nginx=args.includes('--nginx'),archives=args.filter(arg=>!['--systemd','--nginx'].includes(arg));
+assert.ok(archives.length<=1,'usage: release:verify:linux [archive] [--systemd|--nginx]');
 const archive=resolve(archives[0]??join(root,'output/releases',`KleeAPI-${pkg.version}-linux-${process.arch}.tar.gz`));
 const expected=(await readFile(archive+'.sha256','utf8')).trim().split(/\s+/)[0];
 assert.match(expected,/^[a-f0-9]{64}$/);
 assert.equal(createHash('sha256').update(await readFile(archive)).digest('hex'),expected,'archive checksum');
 
 function tar(args){
-  const result=spawnSync('tar',args,{encoding:'utf8',maxBuffer:4*1024*1024});
+  const result=spawnSync('tar',args,{encoding:'utf8',env:{...process.env,LC_ALL:'C.UTF-8'},maxBuffer:4*1024*1024});
   assert.equal(result.status,0,result.stderr);return result.stdout;
 }
 const names=tar(['-tzf',archive]).trim().split('\n');
@@ -89,6 +89,11 @@ try{
   assert.ok(code===0||signal==='SIGTERM');await stopped();foreground=null;
   shell('Start-Manager.sh');await ready();shell('Stop-Manager.sh');await stopped();
   if(systemd)await verifyLinuxDeployment({app,home,ports});
+  else if(nginx){
+    shell('Start-Manager.sh');await ready();
+    try{await verifyNginx({app,home,gatewayPort:ports.gateway});}
+    finally{shell('Stop-Manager.sh');await stopped();}
+  }
   console.log('Linux archive verified: four services, empty stores, authentication, headless shell startup, status, SIGTERM and restart.');
   console.log(basename(archive));
 }finally{

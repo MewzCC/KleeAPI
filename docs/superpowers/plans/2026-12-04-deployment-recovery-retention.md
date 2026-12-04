@@ -40,3 +40,13 @@
 - Workflow YAML parsing, Node verifier syntax and git diff --check passed.
 - Verification boundary: no usable local Linux kernel; Docker Desktop was launched but its Linux daemon remained unavailable. Native Node 22/24 Linux x64/arm64, systemd/Nginx, and optional real upstream accounts have not been executed here. No remote push, CI trigger, or publication was performed.
 - Changes remain uncommitted on zcc/deployment-recovery-retention. Existing user services, account stores and pet files were not replaced or migrated.
+
+## Follow-up verification on Docker Desktop
+
+- User committed the implementation as 8b64d68 before the follow-up turn. Docker deployment iteration is recorded in `2026-12-04-docker-deploy.md`.
+- Recovered the current local Docker Linux engine by preserving only stale IPC runtime directories. No factory reset, data-volume/VHDX deletion, Windows account migration or pet operations.
+- Fresh Windows regression and clean ZIP lifecycle/recovery passed again. Actual Linux x64 archive lifecycle passed on Node 22 and 24; Linux full suite passed (255/4 skipped at that point).
+- Actual Nginx API route isolation, Host and authentication checks passed in Linux. Added a standalone `--nginx` verifier option for containers without systemd.
+- Fixed the real GNU tar C-locale Chinese-filename quoting failure; the full smoke command passed with C.UTF-8.
+- After Docker iteration changes, Windows and Linux complete suites each passed 260 tests with 4 platform/opt-in skips. Bundled official Codex native offline protocol tests separately passed 2/2 in a network-disabled Linux container.
+- Remaining boundary: bare-metal systemd and native ARM CI have not been run. The optional arm64 emulation check stalled while downloading its base image and its own client was canceled; it is not counted as a successful ARM run. Real-account authorization and paid calls were not attempted.

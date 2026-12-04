@@ -23,7 +23,7 @@ async function fixture(t) {
     'klee-api/Klee-trae-web/provider.mjs', 'klee-api/Klee-trae-web/LICENSE',
     'klee-api/Klee-qoder-web/provider.mjs', 'klee-api/Klee-qoder-web/NOTICE.md',
     'klee-api/Klee-codex-web/provider.mjs', 'klee-api/Klee-codex-web/rpc.mjs', 'klee-api/Klee-codex-web/runtime.mjs',
-    'docs/TUTORIAL.md', 'docs/API-GUIDE.md', 'docs/NOTICE.md', 'docs/LINUX.md',
+    'docs/TUTORIAL.md', 'docs/API-GUIDE.md', 'docs/NOTICE.md', 'docs/LINUX.md', 'docs/DOCKER.md',
     'Start-Manager.sh', 'Stop-Manager.sh', 'Status-Manager.sh', 'scripts/resolve-node.sh',
     'deploy/linux/klee-api.service', 'deploy/nginx-api.conf']) await put(file);
   await put('package.json', JSON.stringify({ name: 'klee-api', version: '1.0.0', type: 'module' }));

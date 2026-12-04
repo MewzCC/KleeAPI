@@ -7,6 +7,9 @@ export const defaultChatRequestMaxMiB=32;
 /** 单平台服务保持回环监听；网关可以显式开启局域网模型接口。 */
 export function loadConfig(base=root){
   let input={};try{input=JSON.parse(readFileSync(join(base,'klee-config.json'),'utf8').replace(/^\uFEFF/,''));}catch(e){if(e.code!=='ENOENT')throw Error('klee-config.json 格式无效');}
+  return parseConfig(input);
+}
+export function parseConfig(input={}){
   if(!input||Array.isArray(input)||typeof input!=='object')throw Error('配置必须是 JSON 对象');
   const ports={workbuddy:18791,trae:17864,qoder:17865,gateway:18887};
   for(const platform of Object.keys(ports)){

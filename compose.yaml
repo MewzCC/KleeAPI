@@ -1,0 +1,46 @@
+name: klee-api
+services:
+  app:
+    image: ${KLEE_IMAGE:-klee-api:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 20s
+    environment:
+      KLEE_GATEWAY_PORT: ${KLEE_GATEWAY_PORT:-18897}
+      KLEE_WORKBUDDY_PORT: ${KLEE_WORKBUDDY_PORT:-18801}
+      KLEE_TRAE_PORT: ${KLEE_TRAE_PORT:-17874}
+      KLEE_QODER_PORT: ${KLEE_QODER_PORT:-17875}
+    ports:
+      - "127.0.0.1:${KLEE_GATEWAY_PORT:-18897}:${KLEE_GATEWAY_PORT:-18897}"
+      - "127.0.0.1:${KLEE_WORKBUDDY_PORT:-18801}:${KLEE_WORKBUDDY_PORT:-18801}"
+      - "127.0.0.1:${KLEE_TRAE_PORT:-17874}:${KLEE_TRAE_PORT:-17874}"
+      - "127.0.0.1:${KLEE_QODER_PORT:-17875}:${KLEE_QODER_PORT:-17875}"
+    volumes:
+      - gateway-data:/opt/klee-api/Gateway-Chat/data
+      - workbuddy-data:/opt/klee-api/WorkBuddy-Chat/data
+      - trae-data:/opt/klee-api/Trae-Chat/data
+      - qoder-data:/opt/klee-api/Qoder-Chat/data
+      - runtime:/opt/klee-api/runtime
+      - config:/opt/klee-api/config
+      - cli-home:/home/node
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+volumes:
+  gateway-data:
+  workbuddy-data:
+  trae-data:
+  qoder-data:
+  runtime:
+  config:
+  cli-home:
+networks:
+  default:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"
