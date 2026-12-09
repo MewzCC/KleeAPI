@@ -113,6 +113,30 @@ test('tool names and arguments can arrive over multiple indexed chunks',async()=
   assert.deepEqual(res.events.filter(event=>event.type==='response.function_call_arguments.delta').map(event=>event.delta),['{"a":','1}']);
 });
 
+test('streaming tool identity may precede function data and nullable optional delta fields',async()=>{
+  const res=new Response(),output=createResponsesOutput(res,{model:'Klee-W/cn/flash',stream:true});
+  await output.observe(chunk({tool_calls:[{index:0,id:'call_metadata',type:'function'}]}));
+  assert.equal(res.headersSent,false);
+  await output.observe(chunk({tool_calls:[{index:0,id:null,type:null,function:{name:'lookup',arguments:null}}]}));
+  await output.observe(chunk({tool_calls:[{index:0,function:null}]}));
+  await output.observe(chunk({tool_calls:[{index:0,function:{name:null,arguments:'{"query":"fixture"}'}}]}));
+  await output.observe(chunk({},'tool_calls'));
+  const result=await output.finish();
+  assert.deepEqual(result.output.map(item=>[item.call_id,item.name,item.arguments]),[['call_metadata','lookup','{"query":"fixture"}']]);
+  assert.equal(res.events.at(-1).type,'response.completed');
+});
+
+test('metadata-only tool deltas never conceal malformed complete tools or unsupported tool types',async()=>{
+  for(const value of [{type:'custom',function:{}},{type:'function',function:[]},{type:'function',function:'invalid'}]){
+    const output=createResponsesOutput(new Response(),{model:'test'});
+    await assert.rejects(output.observe(chunk({tool_calls:[{index:0,...value}]})),{code:'invalid_upstream_response'});
+  }
+  for(const value of [{id:'call_missing',type:'function'},{id:'call_null',type:'function',function:null}]){
+    const output=createResponsesOutput(new Response(),{model:'test'});
+    await assert.rejects(output.observe({choices:[{index:0,message:{role:'assistant',content:null,tool_calls:[value]},finish_reason:'tool_calls'}]}),{code:'invalid_upstream_response'});
+  }
+});
+
 test('repeated tool identity is stable and a changed call ID is rejected',async()=>{
   const res=new Response(),output=createResponsesOutput(res,{model:'test',stream:true});
   await output.observe(chunk({tool_calls:[{index:0,id:'call_1',function:{name:'lookup',arguments:'{'}}]}));

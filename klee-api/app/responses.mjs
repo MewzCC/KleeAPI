@@ -189,13 +189,18 @@ export function createResponsesOutput(res,{model,stream=false,signal}={}){
     await event(kind==='refusal'?'response.refusal.delta':'response.output_text.delta',{item_id:message.id,output_index:output.indexOf(message),content_index:index,delta,...(kind==='output_text'?{logprobs:[]}:{})});
   };
   const tool=async(value,position,snapshot)=>{
-    if(!record(value)||value.type!==undefined&&value.type!=='function'||!record(value.function))throw upstream('平台工具调用格式无效');
+    if(!record(value))throw upstream('平台工具调用格式无效');
+    // Streaming deltas can announce an ID before the function payload arrives.
+    // Full messages must still contain a function object.
+    const type=!snapshot&&value.type===null?undefined:value.type;
+    const fn=!snapshot&&value.function==null?{}:value.function;
+    if(type!==undefined&&type!=='function'||!record(fn))throw upstream('平台工具调用格式无效');
     const index=value.index??position;
     if(!Number.isSafeInteger(index)||index<0||index>=maxTools)throw upstream('平台工具调用数量或索引超出限制');
     let entry=tools.get(index);
     if(!entry){if(tools.size>=maxTools)throw upstream('平台工具调用过多');entry={id:'',name:'',arguments:'',item:null};tools.set(index,entry);}
-    for(const [key,fragment] of [['id',value.id],['name',value.function.name],['arguments',value.function.arguments]]){
-      if(fragment===undefined)continue;
+    for(const [key,fragment] of [['id',value.id],['name',fn.name],['arguments',fn.arguments]]){
+      if(fragment===undefined||!snapshot&&fragment===null)continue;
       if(typeof fragment!=='string')throw upstream('平台工具调用字段格式无效');
       reserve(fragment);
       if(key==='id'){

@@ -177,6 +177,22 @@ test('Responses SSE preserves interleaved tool argument fragments, reasoning, it
   assert.equal(calls.length, 1);
 });
 
+test('Responses accepts WorkBuddy tool identity frames before the function arrives', async t => {
+  const { send, calls } = await setupGateway(t, () => upstreamStream(
+    delta({tool_calls:[{index:0,id:'call_wb',type:'function'}]})
+    + delta({tool_calls:[{index:0,id:null,type:null,function:{name:'lookup',arguments:null}}]})
+    + delta({tool_calls:[{index:0,function:null}]})
+    + delta({tool_calls:[{index:0,function:{name:null,arguments:'{"query":"fixture"}'}}]})
+    + delta({},'tool_calls') + usageEvent() + 'data: [DONE]\n\n'));
+  const reply=await send('/v1/responses',{model:models.workbuddy,input:'Lookup fixture',stream:true,tools:[{type:'function',name:'lookup',parameters:{type:'object'}}]});
+  assert.equal(reply.status,200,reply.text);
+  const frames=events(reply),response=frames.at(-1).response;
+  assert.equal(frames.at(-1).type,'response.completed');
+  assert.deepEqual(response.output.map(item=>[item.call_id,item.name,item.arguments]),[['call_wb','lookup','{"query":"fixture"}']]);
+  assert.equal(response.usage.total_tokens,11);assert.equal(calls.length,1);
+  const record=(await send('/api/gateway/usage')).data.records[0];assert.equal(record.status,'success');assert.equal(record.totalTokens,11);
+});
+
 test('Responses reports a token-limited upstream response as incomplete in JSON and SSE', async t => {
   const { send } = await setupGateway(t, (_, body) => body.stream
     ? upstreamStream(delta({ content: 'truncated' }, 'length') + usageEvent() + 'data: [DONE]\n\n')
