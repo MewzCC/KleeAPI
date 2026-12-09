@@ -10,7 +10,7 @@ function names(tools,prefix=''){return (tools||[]).flatMap(tool=>tool.type==='na
 
 /** 伪造账号和推理端点，仅测试官方本机二进制的协议；不访问真实账号或上游。 */
 export async function codexUpstream(base,{email='offline@example.com',accountId='klee-offline-test',rateLimits}={}){
-  const state={holdResponses:false,pending:[],mode:'text',tools:[],outputs:[],imageRequests:0,externalConnections:[],sentinel:join(base,'outside-sentinel.png')};
+  const state={holdResponses:false,pending:[],mode:'text',tools:[],outputs:[],inputs:[],requests:[],imageRequests:0,externalConnections:[],sentinel:join(base,'outside-sentinel.png')};
   writeFileSync(state.sentinel,Buffer.from(png,'base64'));
   const sockets=new Set(),called=new WeakSet(),held=new WeakSet();let sequence=0;
   const server=createServer((req,res)=>{
@@ -41,15 +41,32 @@ export async function codexUpstream(base,{email='offline@example.com',accountId=
         const data=JSON.parse(Buffer.concat(parts).toString());parts=[];
         const responseSequence=++sequence,id='resp_'+responseSequence;
         if(data.generate===false){frame(socket,{type:'response.completed',response:{id,status:'completed',output:[],usage:{input_tokens:0,output_tokens:0,total_tokens:0}}});continue;}
+        state.inputs.push(structuredClone(data.input||[]));state.requests.push(structuredClone(data));
         for(const item of data.input||[]){if(item.type==='additional_tools')state.tools.push(names(item.tools));if(item.type==='function_call_output')state.outputs.push(item.output);}
         const respond=()=>{if(socket.destroyed)return;
         frame(socket,{type:'response.created',response:{id,status:'in_progress',output:[]}});
         const declared=(data.input||[]).filter(item=>item.type==='additional_tools').flatMap(item=>names(item.tools));
         const mode=state.mode==='parallel'?(declared.includes('image_gen.imagegen')?'image':'text'):state.mode;
+        if(mode==='client-tool-parallel'&&!called.has(socket)){
+          called.add(socket);
+          const pair=[0,1].map(index=>({id:'fc_'+responseSequence+'_'+index,type:'function_call',namespace:'functions',name:'lookup',call_id:'call_'+responseSequence+'_'+index,status:'completed',arguments:JSON.stringify({key:index?'second':'first'})}));
+          const emit=index=>{
+            const item=pair[index];
+            frame(socket,{type:'response.output_item.added',output_index:index,item:{...item,status:'in_progress',arguments:''}});
+            frame(socket,{type:'response.function_call_arguments.delta',item_id:item.id,output_index:index,delta:item.arguments});
+            frame(socket,{type:'response.output_item.done',output_index:index,item});
+          };
+          emit(0);
+          // Real streaming can deliver another call after the first handler has already run.
+          setTimeout(()=>{if(socket.destroyed)return;emit(1);frame(socket,{type:'response.completed',response:{id,status:'completed',output:pair,usage:{input_tokens:7,output_tokens:2,total_tokens:9}}});},30);
+          return;
+        }
         let item;
         if(mode!=='text'&&!called.has(socket)){
           called.add(socket);
-          item={id:'fc_'+responseSequence,type:'function_call',namespace:mode==='command'?'functions':'image_gen',name:mode==='command'?'exec_command':'imagegen',call_id:'call_'+responseSequence,status:'completed',arguments:JSON.stringify(mode==='command'?{cmd:'echo should-not-execute'}:{prompt:'A red dot',...(mode==='outside'?{referenced_image_paths:[state.sentinel]}:{transparent_background:false})})};
+          item=mode==='client-tool'
+            ? {id:'fc_'+responseSequence,type:'function_call',namespace:'functions',name:'lookup',call_id:'call_'+responseSequence,status:'completed',arguments:'{"key":"demo"}'}
+            : {id:'fc_'+responseSequence,type:'function_call',namespace:mode==='command'?'functions':'image_gen',name:mode==='command'?'exec_command':'imagegen',call_id:'call_'+responseSequence,status:'completed',arguments:JSON.stringify(mode==='command'?{cmd:'echo should-not-execute'}:{prompt:'A red dot',...(mode==='outside'?{referenced_image_paths:[state.sentinel]}:{transparent_background:false})})};
           frame(socket,{type:'response.output_item.added',output_index:0,item:{...item,status:'in_progress',arguments:''}});
           frame(socket,{type:'response.function_call_arguments.delta',item_id:item.id,output_index:0,delta:item.arguments});
         }else{

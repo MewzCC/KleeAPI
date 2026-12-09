@@ -893,7 +893,7 @@ export async function createGateway({
       });
       if (!authorized(token(req)))
         throw new ApiError("Invalid API key", 401, "invalid_api_key");
-      if(req.method==='POST'&&['/v1/chat/completions','/v1/images/generations','/codex/v1/chat/completions','/codex/v1/images/generations'].includes(path))releaseRequest=requests.acquire();
+      if(req.method==='POST'&&['/v1/chat/completions','/v1/responses','/v1/images/generations','/codex/v1/chat/completions','/codex/v1/responses','/codex/v1/images/generations'].includes(path))releaseRequest=requests.acquire();
       if (await codex.handle(req,res,path)) return;
       if (path === '/api/gateway/auto-models' && req.method === 'GET') return json(res, 200, await autoModelSnapshot());
       if (path === '/api/gateway/auto-models' && req.method === 'POST') {

@@ -3,7 +3,7 @@ import {isIP} from 'node:net';
 import {ApiError} from './http.mjs';
 
 const loopback=new Set(['127.0.0.1','::1','::ffff:127.0.0.1']);
-const apiPaths=new Set(['','/codex'].flatMap(prefix=>['/models','/chat/completions','/images/generations'].map(path=>prefix+'/v1'+path)));
+const apiPaths=new Set(['','/codex'].flatMap(prefix=>['/models','/chat/completions','/responses','/images/generations'].map(path=>prefix+'/v1'+path)));
 /** 扩展来源不属于 HTTP Origin；只接受浏览器生成的完整扩展 ID，且只放行模型接口。 */
 export function allowsExtensionOrigin(origin,path){
   return apiPaths.has(path)&&typeof origin==='string'&&(

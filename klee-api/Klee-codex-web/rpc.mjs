@@ -6,7 +6,8 @@ export const canceled = () => new ApiError('Codex 请求已取消',499,'request_
 /** 只传递结构化结果；运行时 stderr 和原始 RPC 错误不进入页面或日志。 */
 export function createCodexRpc({executable,args=['app-server','--stdio'],env,cwd,timeoutMs=30000,maxFrameBytes=64*1024*1024}={}) {
   let child,starting,sequence=0,buffer='',closed=false;
-  const pending=new Map(),listeners=new Set(),lifetimes=new Map();
+  const pending=new Map(),listeners=new Set(),lifetimes=new Map(),toolHandlers=new Set();
+  let serverRequests=0;
   const notify=message=>{for(const listener of listeners)listener(message);};
   const error=(message,code)=>new ApiError(message,503,code);
   function fail(reason,process=child) {
@@ -18,7 +19,24 @@ export function createCodexRpc({executable,args=['app-server','--stdio'],env,cwd
   }
   function send(message) {
     if(!child?.stdin.writable)throw error('Codex 运行时未连接','codex_runtime_exit');
-    child.stdin.write(JSON.stringify(message)+'\n');
+    const frame=JSON.stringify(message)+'\n';
+    if(Buffer.byteLength(frame)>maxFrameBytes)throw new ApiError('Codex 请求超过运行时协议帧上限',413,'body_too_large');
+    child.stdin.write(frame);
+  }
+  async function serverRequest(message,process) {
+    let response={id:message.id,error:{code:-32601,message:'Client method disabled'}};
+    if(message.method==='item/tool/call'&&serverRequests<128){
+      serverRequests++;
+      try{
+        for(const handler of toolHandlers){
+          const result=await handler(message.params);
+          if(result!==undefined&&result!==null){response={id:message.id,result};break;}
+        }
+      }catch{response={id:message.id,error:{code:-32603,message:'Client tool handoff failed'}};}
+      finally{serverRequests--;}
+    }
+    // A late tool reply must never be written into a replacement process.
+    if(child===process)try{send(response);}catch{}
   }
   function call(method,params={}, {signal,timeout=timeoutMs}={}) {
     if(signal?.aborted)return Promise.reject(canceled());
@@ -53,8 +71,8 @@ export function createCodexRpc({executable,args=['app-server','--stdio'],env,cwd
           let message;try{message=JSON.parse(line);}catch{return fail(error('Codex 返回了无效协议数据','codex_protocol_error'),process);}
           if(!message||typeof message!=='object')return fail(error('Codex 返回了无效协议数据','codex_protocol_error'),process);
           if(message.method&&message.id!==undefined) {
-            // 此桥接不执行审批、动态工具或来自运行时的任意客户端请求。
-            try{send({id:message.id,error:{code:-32601,message:'Client method disabled'}});}catch{}
+            // Only explicitly registered client tool handoffs are allowed. Approvals stay disabled.
+            void serverRequest(message,process);
           }else if(message.id!==undefined) {
             const entry=pending.get(message.id);
             if(message.error)entry?.reject(error('Codex 请求失败，请检查登录、权限及运行时版本','codex_rpc_error'));
@@ -71,6 +89,7 @@ export function createCodexRpc({executable,args=['app-server','--stdio'],env,cwd
     start,
     async request(method,params,options){await start();return call(method,params,options);},
     subscribe(listener){listeners.add(listener);return()=>listeners.delete(listener);},
+    onToolCall(handler){toolHandlers.add(handler);return()=>toolHandlers.delete(handler);},
     async close(){closed=true;if(child)fail(error('Codex 接入已关闭','codex_runtime_closed'));await Promise.all(lifetimes.values());},
   };
 }

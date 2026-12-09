@@ -47,7 +47,7 @@ test('canceling one Codex request does not reset or cancel its parallel peers',a
 });
 test('parallel cold preparation sanitizes once and never restarts peers when metadata changes',async t=>{
  const base=await mkdtemp(join(tmpdir(),'klee-codex-prepare-'));let closes=0;
- const config={features:{shell_tool:false,unified_exec:false,code_mode_host:false,apps:false,plugins:false},mcp_servers:{},notify:[],project_doc_max_bytes:0};
+ const config={features:{shell_tool:false,unified_exec:false,code_mode_host:false,apps:false,plugins:false},mcp_servers:{},notify:[],project_doc_max_bytes:0,skills:{include_instructions:false}};
  const runtime=createCodexRuntime({base,executable:process.execPath,rpcFactory:()=>({start:async()=>({}),subscribe:()=>()=>{},close:async()=>{closes++;await new Promise(resolve=>setTimeout(resolve,5));},request:async()=>({config})})});
  t.after(async()=>{await runtime.close();await rm(base,{recursive:true,force:true});});await mkdir(runtime.home,{recursive:true});
  await writeFile(join(runtime.home,'models_cache.json'),JSON.stringify({models:[{slug:'gpt-test'}]}));

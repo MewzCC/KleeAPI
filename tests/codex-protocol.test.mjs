@@ -67,3 +67,75 @@ test('official Codex multi-account pool isolates native homes, quotas and simult
  for(const upstream of upstreams){upstream.state.holdResponses=false;for(const release of upstream.state.pending.splice(0))release();}
  assert.deepEqual((await peers).map(result=>result.text),['Hello','Hello']);assert.ok(upstreams.every(upstream=>!upstream.state.externalConnections.length));
 });
+
+test('official Codex runtime hands caller tools back and forwards tool results, inline images and output schemas',{skip:process.env.KLEE_CODEX_PROTOCOL_TEST!=='1',timeout:30000},async t=>{
+ const base=await mkdtemp(join(tmpdir(),'klee-native-client-tool-')),upstream=await codexUpstream(base);
+ const runtime=createCodexRuntime({base,rpcFactory:upstream.rpcFactory}),provider=createCodexProvider({base,runtime,timeoutMs:15000});
+ t.after(async()=>{await provider.close();await upstream.close();await rm(base,{recursive:true,force:true});});
+ await mkdir(runtime.home,{recursive:true});await writeFile(join(runtime.home,'models_cache.json'),JSON.stringify({models:[offlineModel]}));
+ const tool={type:'function',function:{name:'lookup',description:'Look up an offline fixture value',parameters:{type:'object',properties:{key:{type:'string'}},required:['key'],additionalProperties:false}}};
+ const effectiveConfig=await runtime.request('config/read',{includeLayers:false});
+ t.diagnostic('Native config skills.include_instructions is false: '+(effectiveConfig.config?.skills?.include_instructions===false));
+ const first={model:'codex/gpt-klee-probe',tools:[tool],messages:[{role:'user',content:'Look up the demo fixture value'}]};
+ upstream.state.mode='client-tool';
+ const handedOff=await provider.chat({body:first});
+ assert.equal(handedOff.finishReason,'tool_calls');assert.equal(handedOff.text,'');
+ assert.equal(handedOff.toolCalls.length,1);assert.equal(handedOff.toolCalls[0].function.name,'lookup');
+ assert.deepEqual(JSON.parse(handedOff.toolCalls[0].function.arguments),{key:'demo'});
+ assert.ok(upstream.state.tools.some(tools=>tools.includes('functions.lookup')),JSON.stringify(upstream.state.tools));
+ const nativeTool=upstream.state.requests[0].input.filter(item=>item.type==='additional_tools').flatMap(item=>item.tools).flatMap(tool=>tool.type==='namespace'?tool.tools:[tool]).find(tool=>tool.name==='lookup');
+ assert.deepEqual(nativeTool.parameters,tool.function.parameters);
+ upstream.state.mode='text';
+ const resumed=await provider.chat({body:{...first,messages:[...first.messages,
+  {role:'assistant',content:null,tool_calls:handedOff.toolCalls},
+  {role:'tool',tool_call_id:handedOff.toolCalls[0].id,content:'{"value":42}'},
+ ]}});
+ assert.equal(resumed.text,'Hello');assert.equal(resumed.finishReason,'stop');
+ const resumedInput=upstream.state.inputs.at(-1);
+ assert.ok(resumedInput.some(item=>item.type==='function_call'&&item.call_id===handedOff.toolCalls[0].id&&item.name==='lookup'));
+ assert.ok(resumedInput.some(item=>item.type==='function_call_output'&&item.call_id===handedOff.toolCalls[0].id&&item.output==='{"value":42}'));
+ // A CRC-valid 2x2 RGBA fixture is required by the native image decoder.
+ const inputPng='iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=';
+ const imageUrl='data:image/png;base64,'+inputPng,schema={type:'object',properties:{answer:{type:'string'}},required:['answer'],additionalProperties:false};
+ const answer=await provider.chat({body:{model:first.model,messages:[{role:'user',content:[{type:'text',text:'Describe this offline image'},{type:'image_url',image_url:{url:imageUrl,detail:'high'}}]}],reasoning:{summary:'concise'},response_format:{type:'json_schema',json_schema:{name:'answer',schema,strict:true}}}});
+ assert.equal(answer.text,'Hello');
+ const imageRequest=upstream.state.requests.at(-1);
+ assert.ok(imageRequest.input.some(item=>item.type==='message'&&item.content?.some(part=>part.type==='input_image'&&part.image_url===imageUrl)));
+ assert.deepEqual(imageRequest.text?.format?.schema,schema);
+ assert.equal(imageRequest.reasoning?.summary,'concise');
+ assert.equal(imageRequest.reasoning?.effort,'low','The fixture model chooses its own advertised default; the caller did not set effort');
+ const hostInstructions=upstream.state.requests.flatMap(request=>request.input||[]).flatMap(item=>item.content||[]).filter(part=>part.type==='input_text').map(part=>part.text).join('\n');
+ assert.equal(/[\\/]\.agents[\\/]skills/.test(hostInstructions),false,'Personal skill inventory must not enter the model context');
+ t.diagnostic('Native usage: '+JSON.stringify({handoff:handedOff.usage??null,resumed:resumed.usage??null,image:answer.usage??null}));
+ t.diagnostic('Native handoff outputs: '+JSON.stringify(upstream.state.outputs));
+ assert.ok(upstream.state.tools.every(tools=>tools.every(name=>['functions.request_user_input','functions.lookup'].includes(name))));
+ assert.equal(upstream.state.imageRequests,0);assert.deepEqual(upstream.state.externalConnections,[]);
+});
+
+test('official Codex runtime collects delayed parallel caller tools before the model usage boundary',{skip:process.env.KLEE_CODEX_PROTOCOL_TEST!=='1',timeout:30000},async t=>{
+ const base=await mkdtemp(join(tmpdir(),'klee-native-tool-batch-')),upstream=await codexUpstream(base);
+ const runtime=createCodexRuntime({base,rpcFactory:upstream.rpcFactory}),provider=createCodexProvider({base,runtime,timeoutMs:15000});
+ t.after(async()=>{await provider.close();await upstream.close();await rm(base,{recursive:true,force:true});});
+ await mkdir(runtime.home,{recursive:true});await writeFile(join(runtime.home,'models_cache.json'),JSON.stringify({models:[offlineModel]}));
+ const events=[];
+ t.after(runtime.subscribe(message=>{if(message.method==='thread/tokenUsage/updated')events.push('usage');}));
+ const body={model:'codex/gpt-klee-probe',tools:[{type:'function',function:{name:'lookup',description:'Offline lookup',parameters:{type:'object',properties:{key:{type:'string'}},required:['key'],additionalProperties:false}}}],messages:[{role:'user',content:'Look up both values'}]};
+ upstream.state.mode='client-tool-parallel';
+ const result=await provider.chat({body,onToolCall:call=>events.push(JSON.parse(call.function.arguments).key)});
+ assert.equal(result.finishReason,'tool_calls');
+ assert.equal(result.toolCalls.length,2);assert.equal(new Set(result.toolCalls.map(call=>call.id)).size,2);
+ assert.deepEqual(result.toolCalls.map(call=>JSON.parse(call.function.arguments)),[{key:'first'},{key:'second'}]);
+ assert.deepEqual(events.slice(0,3),['first','second','usage']);
+ assert.deepEqual(result.usage,{prompt_tokens:7,completion_tokens:2,total_tokens:9});
+ upstream.state.mode='text';
+ const resumed=await provider.chat({body:{...body,messages:[...body.messages,{role:'assistant',content:null,tool_calls:result.toolCalls},
+  ...result.toolCalls.map((call,index)=>({role:'tool',tool_call_id:call.id,content:JSON.stringify({value:index+1})})),
+ ]}});
+ assert.equal(resumed.text,'Hello');
+ const outputs=upstream.state.inputs.at(-1).filter(item=>item.type==='function_call_output');
+ assert.deepEqual(outputs.map(item=>({callId:item.call_id,output:item.output})),[
+  {callId:result.toolCalls[0].id,output:'{"value":1}'},{callId:result.toolCalls[1].id,output:'{"value":2}'},
+ ]);
+ assert.ok(upstream.state.tools.every(tools=>tools.every(name=>['functions.request_user_input','functions.lookup'].includes(name))));
+ assert.deepEqual(upstream.state.externalConnections,[]);
+});

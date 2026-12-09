@@ -89,7 +89,7 @@ http {
   const base=`http://127.0.0.1:${port}`;
   try{
     await until(async()=>{try{const response=await fetch(base+'/health',{signal:AbortSignal.timeout(500)});await response.body?.cancel();return response.status===404;}catch{return false;}},'Nginx readiness timeout: '+errors);
-    for(const prefix of ['','/codex'])for(const path of ['/models','/chat/completions','/images/generations']){
+    for(const prefix of ['','/codex'])for(const path of ['/models','/chat/completions','/responses','/images/generations']){
       const response=await fetch(base+prefix+'/v1'+path,{method:path==='/models'?'GET':'POST',signal:AbortSignal.timeout(3000)});
       assert.equal(response.status,401,'Nginx forwards allowed API route and preserves authentication');await response.body?.cancel();
     }

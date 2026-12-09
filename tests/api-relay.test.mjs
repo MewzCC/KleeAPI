@@ -57,13 +57,13 @@ test('management, key recovery, encoded paths and alternate methods never reach 
   assert.equal(hits,0);
 });
 
-test('all supported chat and image paths preserve JSON bodies and Origin',async t=>{
+test('all supported chat, Responses and image paths preserve JSON bodies and Origin',async t=>{
   const {send}=await setup(t,(req,res)=>{
     assert.equal(req.headers.origin,'https://untrusted.example');
     const chunks=[];req.on('data',chunk=>chunks.push(chunk));
     req.on('end',()=>{res.writeHead(200,{'Content-Type':'application/json'});res.end(Buffer.concat(chunks));});
   });
-  for(const prefix of ['/v1','/codex/v1'])for(const route of ['/chat/completions','/images/generations']){
+  for(const prefix of ['/v1','/codex/v1'])for(const route of ['/chat/completions','/responses','/images/generations']){
     const body=JSON.stringify({model:'fixture',stream:true});
     const result=await send(prefix+route,'POST',{'Content-Type':'application/json',Origin:'https://untrusted.example'},body);
     assert.equal(result.status,200);assert.equal(result.body,body);

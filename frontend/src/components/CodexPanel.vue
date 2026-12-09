@@ -120,7 +120,7 @@ defineExpose({state,error,reading,refresh})
       <el-alert v-if="state?.modelsError" :title="state.modelsError" type="warning" :closable="false" />
       <div v-if="state?.models?.length" class="codex-models"><el-button v-for="model in state.models.filter(m => m.id !== 'Klee-C/image-generation')" :key="model.id" @click="copy(model.id)">{{ model.name || model.id }} · 复制 ID</el-button></div>
       <p><strong>单张生图：</strong><code>/images/generations</code>，模型填写 <code>Klee-C/image-generation</code>，返回 <code>data[0].b64_json</code>。</p>
-      <p class="muted">{{ state?.imageGeneration ? '运行时声明支持内置生图；实际可用性以账号权限和生成结果为准。' : '当前尚未确认生图能力；登录后刷新状态。' }} 首版支持文本对话和单张文生图；size、quality、图片编辑和任意工具调用会明确报错。</p>
+      <p class="muted">{{ state?.imageGeneration ? '运行时声明支持内置生图；实际可用性以账号权限和生成结果为准。' : '当前尚未确认生图能力；登录后刷新状态。' }} 对话接口支持客户端函数工具、内联图片、推理设置与 JSON Schema 输出。工具由客户端执行；size、quality 和图片编辑尚不支持。</p>
       <div class="actions"><el-button @click="copy(example)">复制 PowerShell 生图示例</el-button></div>
       <pre class="codex-example"><code>{{ example }}</code></pre>
       <p class="muted">将示例中的占位 Key 替换为自己的网关 Key。图片保存在本地 Gateway-Chat/data/Gateway/codex/output/ 下，保留 14 天；服务启动时及每天自动清理过期图片。需要长期保存的图片请提前另存。调用统计仅保存 Codex 请求元数据。</p>

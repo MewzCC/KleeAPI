@@ -131,7 +131,7 @@ export function createCodexPool({base,executable,providerFactory=createCodexProv
     entry(uid);if(typeof enabled!=='boolean')throw new ApiError('enabled 必须为布尔值',400,'codex_invalid_request');
     persist(entries.map(row=>row.uid===uid?{...row,enabled}:row));return {ok:true};
   });}
-  async function run(kind,{body,signal,onDelta,onAccount}={}){
+  async function run(kind,{body,signal,onDelta,onReasoning,onToolCall,onFirstOutput,onAccount}={}){
     if(closed)throw new ApiError('GPT 号池已关闭',503,'codex_runtime_closed');if(signal?.aborted)throw canceled(signal);
     const release=slots.acquire();let selected;
     try{
@@ -145,7 +145,7 @@ export function createCodexPool({base,executable,providerFactory=createCodexProv
       if(!selected)throw new ApiError('GPT 号池没有具备所选模型权限和可用额度的已启用账号',503,'codex_no_available_account');
       busy.set(selected.uid,(busy.get(selected.uid)||0)+1);turns.set(selected.uid,++sequence);
       onAccount?.({uid:selected.uid,nickname:selected.account?.email||selected.uid});
-      return await provider(entry(selected.uid))[kind]({body,signal,onDelta});
+      return await provider(entry(selected.uid))[kind]({body,signal,onDelta,onReasoning,onToolCall,onFirstOutput});
     }catch(error){
       if(selected&&['codex_quota_exhausted','codex_login_required'].includes(error.code))restricted.set(selected.uid,{until:clock()+30000,message:error.message});
       throw error;

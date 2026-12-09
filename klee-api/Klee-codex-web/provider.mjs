@@ -6,6 +6,7 @@ import {canceled} from './rpc.mjs';
 import {ApiError} from '../app/http.mjs';
 import {codexPoolAccount,codexQuotaWindows,selectCodexRateLimits} from './quota.mjs';
 import {createConcurrencyLimiter,modelConcurrency} from '../app/concurrency.mjs';
+import {normalizeCodexChat} from './chat-request.mjs';
 
 const imageModel='codex/image-generation',maxImageBytes=32*1024*1024;
 const bad=message=>new ApiError(message,400,'codex_invalid_request');
@@ -51,7 +52,7 @@ export function createCodexProvider({base,executable,home,runtime=createCodexRun
     const entries=[];let cursor=null;
     for(let page=0;page<20;page++){
       const result=await rpc('model/list',{limit:100,...(cursor?{cursor}:{})},signal);
-      for(const model of result?.data||[])if(typeof model.model==='string'&&model.model.length<=256&&!model.hidden)entries.push({id:'codex/'+model.model,name:typeof model.displayName==='string'?model.displayName:model.model,object:'model',owned_by:'codex',availableAccounts:1,canonicalIds:['codex/'+model.model],default:model.isDefault===true});
+      for(const model of result?.data||[])if(typeof model.model==='string'&&model.model.length<=256&&!model.hidden)entries.push({id:'codex/'+model.model,name:typeof model.displayName==='string'?model.displayName:model.model,object:'model',owned_by:'codex',availableAccounts:1,canonicalIds:['codex/'+model.model],default:model.isDefault===true,...(Array.isArray(model.inputModalities)?{inputModalities:model.inputModalities.filter(value=>['text','image'].includes(value))}:{}),...(Array.isArray(model.supportedReasoningEfforts)?{supportedReasoningEfforts:model.supportedReasoningEfforts.map(value=>value.reasoningEffort).filter(value=>typeof value==='string')}:{})});
       cursor=result.nextCursor;if(!cursor)break;
     }
     return entries;
@@ -115,65 +116,89 @@ export function createCodexProvider({base,executable,home,runtime=createCodexRun
     const release=slots.acquire(),controller=new AbortController();controllers.add(controller);
     const timer=setTimeout(()=>controller.abort(new ApiError('Codex 请求超时，未自动重试',504,'codex_timeout')),timeoutMs);
     const abort=()=>controller.abort(abortError(external));external?.addEventListener('abort',abort,{once:true});
-    try{return await operation(controller.signal);}catch(error){throw controller.signal.aborted?abortError(controller.signal):error;}
+    try{return await operation(controller.signal,()=>clearTimeout(timer));}catch(error){throw controller.signal.aborted?abortError(controller.signal):error;}
     finally{clearTimeout(timer);external?.removeEventListener('abort',abort);controllers.delete(controller);release();if(!slots.active){warmup?.controller.abort();warmup=null;}}
   }
-  async function runTurn({model,history=[],text,signal,onDelta,image=false,outputDir}){
+  async function runTurn({model,history=[],input,text,tools=[],turnOptions={},signal,onDelta,onReasoning,onToolCall,onFirstOutput,image=false,outputDir}){
     const models=await initialize(signal),selected=model||models.find(m=>m.default)?.id.slice(6)||models[0]?.id.slice(6);
     if(!selected||!models.some(m=>m.id==='codex/'+selected))throw new ApiError('此账号没有该 Codex 模型',404,'codex_model_unavailable');
+    const metadata=models.find(m=>m.id==='codex/'+selected);
+    if(turnOptions.effort&&metadata.supportedReasoningEfforts&&!metadata.supportedReasoningEfforts.includes(turnOptions.effort))throw bad('所选 Codex 模型不支持此 reasoning effort');
+    if((input?.some(item=>item.type==='image')||history.some(item=>item.content?.some?.(part=>part.type==='input_image')))&&metadata.inputModalities&&!metadata.inputModalities.includes('image'))throw bad('所选 Codex 模型不支持图片输入');
+    if(tools.length&&!runtime.onToolCall)throw new ApiError('当前 Codex 运行时不支持客户端工具，请升级运行时',503,'codex_tools_unavailable');
     await waitFor(runtime.prepare(selected,signal),signal);
     if(signal.aborted)throw abortError(signal);
-    const start=await rpc('thread/start',{model:selected,modelProvider:'openai',cwd:outputDir||runtime.workspace,ephemeral:true,approvalPolicy:'never',sandbox:'read-only',environments:[],runtimeWorkspaceRoots:[outputDir||runtime.workspace],config:{'features.image_generation':image},baseInstructions:image?'Generate exactly one image with the built-in image generation tool. Do not use shell, files, MCP or API keys. If the image tool is unavailable, report that failure.':'Answer the supplied conversation directly. Do not use tools.',developerInstructions:'Only the current request is authorized. Do not execute commands or access local files.'},signal);
+    const start=await rpc('thread/start',{model:selected,modelProvider:'openai',cwd:outputDir||runtime.workspace,ephemeral:true,approvalPolicy:'never',sandbox:'read-only',environments:[],runtimeWorkspaceRoots:[outputDir||runtime.workspace],config:{'features.image_generation':image},...(tools.length?{dynamicTools:tools}:{}),baseInstructions:image?'Generate exactly one image with the built-in image generation tool. Do not use shell, files, MCP or API keys. If the image tool is unavailable, report that failure.':tools.length?'Answer the supplied conversation. You may request the caller-provided function tools; the API caller executes them and supplies their results in the next request. Never execute host tools.':'Answer the supplied conversation directly. Do not use tools.',developerInstructions:'Only the current request is authorized. Do not execute commands or access local files.'},signal);
     const threadId=start?.thread?.id;
     if(!threadId||start.modelProvider!=='openai'||start.model!==selected||start.sandbox?.type!=='readOnly'||start.instructionSources?.length)throw new ApiError('Codex 未确认受限会话配置，已停止提交请求',503,'codex_safety_unverified');
-    let turnId,reply='',usage,finished=false,success=false,completion,fail;
+    let turnId,reply='',reasoning='',usage,finished=false,handedOff=false,handoffClosed=false,success=false,completion,fail,outputStarted=false;
+    const toolCalls=[],firstOutput=()=>{if(!outputStarted){outputStarted=true;onFirstOutput?.();}};
     const pictures=new Map();
     const result=new Promise((resolve,reject)=>{completion=resolve;fail=reject;});
     // 先处理通知，再发送 turn/start：通知可以先于 RPC 响应到达。
     const stop=runtime.subscribe(message=>{
       const params=message.params||{};
       if(message.method==='runtime/exit')return fail(new ApiError('Codex 运行时已断开',503,'codex_runtime_exit'));
-      if(params.threadId!==threadId||finished)return;
+      if(params.threadId!==threadId)return;
+      if(message.method==='thread/tokenUsage/updated'){
+        const value=params.tokenUsage?.last;
+        if(value&&['inputTokens','outputTokens','totalTokens'].every(key=>Number.isSafeInteger(value[key])&&value[key]>=0)){
+          usage={prompt_tokens:value.inputTokens,completion_tokens:value.outputTokens,total_tokens:value.totalTokens};
+          // The runtime reports usage after the model's output batch, including parallel calls.
+          if(handedOff){handoffClosed=true;completion();}
+        }
+      }
+      if(handedOff&&message.method==='turn/completed'){finished=true;handoffClosed=true;turnId=params.turn?.id||turnId;return params.turn?.status==='completed'?completion():fail(turnError(params.turn?.error));}
+      if(message.method==='error'&&(handedOff||params.willRetry!==true))return fail(turnError(params.error));
+      if(finished||handedOff)return;
       if(message.method==='turn/started')turnId=params.turn?.id||turnId;
       if(message.method==='item/agentMessage/delta'&&typeof params.delta==='string'){
         reply+=params.delta;if(reply.length>4*1024*1024)return fail(new ApiError('Codex 回复过长',502,'codex_output_limit'));
-        try{onDelta?.(params.delta);}catch(error){fail(error);}
+        try{if(params.delta)firstOutput();onDelta?.(params.delta);}catch(error){fail(error);}
+      }
+      if(message.method==='item/reasoning/summaryTextDelta'&&typeof params.delta==='string'){
+        reasoning+=params.delta;if(reasoning.length>4*1024*1024)return fail(new ApiError('Codex 推理摘要过长',502,'codex_output_limit'));
+        try{if(params.delta)firstOutput();onReasoning?.(params.delta);}catch(error){fail(error);}
       }
       if(message.method==='item/completed'&&params.item?.type==='imageGeneration')pictures.set(params.item.id,params.item);
-      if(message.method==='thread/tokenUsage/updated'){
-        const value=params.tokenUsage?.last;
-        if(value&&['inputTokens','outputTokens','totalTokens'].every(key=>Number.isSafeInteger(value[key])&&value[key]>=0))usage={prompt_tokens:value.inputTokens,completion_tokens:value.outputTokens,total_tokens:value.totalTokens};
-      }
       if(message.method==='turn/completed'){
         finished=true;turnId=params.turn?.id||turnId;
         if(params.turn?.status==='completed')completion();else fail(turnError(params.turn?.error));
       }
-      if(message.method==='error'&&params.willRetry!==true)fail(turnError(params.error));
     });
+    const stopTools=tools.length?runtime.onToolCall(params=>{
+      if(params?.threadId!==threadId)return null;
+      if(finished||handoffClosed)return {success:false,contentItems:[{type:'inputText',text:'Client tool batch has already closed'}]};
+      if(toolCalls.length>=128){fail(new ApiError('Codex 单次工具调用过多',502,'codex_tool_calls_limit'));return {success:false,contentItems:[{type:'inputText',text:'Too many client tool calls'}]};}
+      if(params.namespace||!tools.some(tool=>tool.name===params.tool)||typeof params.callId!=='string'||!params.callId||params.callId.length>128||toolCalls.some(call=>call.id===params.callId))return {success:false,contentItems:[{type:'inputText',text:'Unknown or duplicate client tool call'}]};
+      const args=JSON.stringify(params.arguments);
+      if(!validObject(params.arguments)||!args||Buffer.byteLength(args)>1024*1024){fail(new ApiError('Codex 工具参数无效或过大',502,'codex_tool_arguments_invalid'));return {success:false,contentItems:[{type:'inputText',text:'Invalid client tool arguments'}]};}
+      turnId=params.turnId||turnId;handedOff=true;
+      const call={id:params.callId,type:'function',function:{name:params.tool,arguments:args}};toolCalls.push(call);
+      try{firstOutput();onToolCall?.(call);}catch(error){fail(error);}
+      // Wait for the model's batch boundary; the first call may precede later parallel calls.
+      return {success:false,contentItems:[{type:'inputText',text:'Tool execution delegated to the API caller. No tool has been executed; continue only after the caller supplies the result.'}]};
+    }):()=>{};
     const abort=()=>fail(abortError(signal));signal.addEventListener('abort',abort,{once:true});
     // 防止 start/inject 失败时，随后到来的运行时断开产生无人处理的拒绝。
     result.catch(()=>{});
     try{
       if(history.length)await runtime.request('thread/inject_items',{threadId,items:history},{signal});
       if(signal.aborted)throw abortError(signal);
-      const started=await runtime.request('turn/start',{threadId,input:[{type:'text',text}]},{timeout:5000});turnId=started?.turn?.id||turnId;
+      const started=await runtime.request('turn/start',{threadId,input:input||[{type:'text',text}],...turnOptions},{timeout:5000});turnId=started?.turn?.id||turnId;
       await result;if(signal.aborted)throw abortError(signal);
-      if(!image&&!reply)throw new ApiError('Codex 未返回文本',502,'codex_empty_response');
-      success=true;return {text:reply,usage,pictures:[...pictures.values()],threadId,release:()=>runtime.request('thread/unsubscribe',{threadId},{timeout:5000}).catch(()=>{})};
+      if(!image&&!reply&&!toolCalls.length)throw new ApiError('Codex 未返回文本或工具调用',502,'codex_empty_response');
+      if(handedOff&&!finished&&turnId){await runtime.request('turn/interrupt',{threadId,turnId},{timeout:5000}).catch(()=>{});finished=true;}
+      if(signal.aborted)throw abortError(signal);
+      success=true;return {text:reply,...(reasoning?{reasoning}:{}),...(toolCalls.length?{toolCalls}:{}),finishReason:toolCalls.length?'tool_calls':'stop',usage,pictures:[...pictures.values()],threadId,release:()=>runtime.request('thread/unsubscribe',{threadId},{timeout:5000}).catch(()=>{})};
     }catch(error){
       if(!finished&&turnId)await runtime.request('turn/interrupt',{threadId,turnId},{timeout:5000}).catch(()=>{});
       throw signal.aborted?abortError(signal):error;
-    }finally{stop();signal.removeEventListener('abort',abort);if(!image||!success)await runtime.request('thread/unsubscribe',{threadId},{timeout:5000}).catch(()=>{});}
+    }finally{stop();stopTools();signal.removeEventListener('abort',abort);if(!image||!success)await runtime.request('thread/unsubscribe',{threadId},{timeout:5000}).catch(()=>{});}
   }
-  async function chat({body,signal,onDelta}={}){
-    fields(body,['model','messages','stream','stream_options']);
-    if(typeof body.model!=='string'||!body.model.startsWith('codex/')||body.model===imageModel||!Array.isArray(body.messages)||!body.messages.length||body.messages.at(-1)?.role!=='user'||(body.stream!==undefined&&typeof body.stream!=='boolean'))throw bad('需要 Codex 文本模型和以 user 结束的非空文本消息');
-    if(body.stream_options!==undefined&&(!validObject(body.stream_options)||Object.keys(body.stream_options).some(k=>k!=='include_usage')||typeof body.stream_options.include_usage!=='boolean'))throw bad('仅支持 stream_options.include_usage');
-    const messages=body.messages.map(message=>{
-      fields(message,['role','content']);if(!['system','developer','user','assistant'].includes(message.role)||typeof message.content!=='string'||!message.content.trim())throw bad('首版仅支持 system、developer、user、assistant 的非空文本内容');
-      const role=message.role==='system'?'developer':message.role;return {type:'message',role,content:[{type:role==='assistant'?'output_text':'input_text',text:message.content}]};
-    });
-    return execute(current=>runTurn({model:body.model.slice(6),history:messages.slice(0,-1),text:body.messages.at(-1).content,signal:current,onDelta}),signal);
+  async function chat({body,signal,onDelta,onReasoning,onToolCall,onFirstOutput}={}){
+    const request=normalizeCodexChat(body);
+    return execute((current,started)=>runTurn({...request,signal:current,onDelta,onReasoning,onToolCall,onFirstOutput:()=>{started();onFirstOutput?.();}}),signal);
   }
   async function image({body,signal}={}){
     fields(body,['model','prompt','n','response_format']);

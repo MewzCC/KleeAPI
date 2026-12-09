@@ -20,6 +20,11 @@ test('Codex RPC bounds waiting and never exposes upstream error text',async t=>{
   await assert.rejects(rpc.request('failure',{}),error=>error.code==='codex_rpc_error'&&!error.message.includes('secret'));
   await assert.rejects(rpc.request('silent',{}),error=>error.code==='codex_rpc_timeout');
 });
+test('Codex RPC bounds outbound protocol frames without disconnecting other requests',async t=>{
+  const rpc=client(t,{maxFrameBytes:1024});
+  await assert.rejects(rpc.request('echo',{value:'x'.repeat(1100)}),error=>error.status===413&&error.code==='body_too_large');
+  assert.deepEqual(await rpc.request('echo',{value:'small'}),{value:'small'});
+});
 for(const method of ['exit','malformed','large'])test(`Codex RPC rejects pending requests after ${method}`,async t=>{
   const rpc=client(t,{maxFrameBytes:1024});
   await assert.rejects(rpc.request(method,{}),error=>['codex_runtime_exit','codex_protocol_error'].includes(error.code));
@@ -32,4 +37,13 @@ test('Codex RPC rejects server requests and supports cancellation',async t=>{
   let timer;try{await Promise.race([rejected,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Missing rejection acknowledgement')),2000);})]);}finally{clearTimeout(timer);}
   abort.abort();await assert.rejects(task,error=>error.code==='request_canceled');
   assert.equal(events.find(event=>event.method==='rejected')?.params.code,-32601);
+});
+test('Codex RPC hands off only registered dynamic tools and unregisters handlers',async t=>{
+  const rpc=client(t),replies=[];let wake;
+  rpc.subscribe(message=>{if(message.method==='tool-reply'){replies.push(message.params);wake?.();}});
+  async function request(){const ready=new Promise(resolve=>{wake=resolve;});await rpc.request('tool-request');let timer;try{await Promise.race([ready,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('missing tool reply')),1000);})]);}finally{clearTimeout(timer);}}
+  const remove=rpc.onToolCall(params=>{assert.equal(params.threadId,'thread-1');return {success:false,errorMessage:'delegated'};});
+  await request();assert.deepEqual(replies[0].result,{success:false,errorMessage:'delegated'});
+  remove();await request();assert.equal(replies[1].error.code,-32601);
+  rpc.onToolCall(()=>{throw Error('private-secret');});await request();assert.equal(replies[2].error.code,-32603);assert.equal(JSON.stringify(replies[2]).includes('private-secret'),false);
 });

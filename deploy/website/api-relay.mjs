@@ -5,6 +5,7 @@ import {resolve} from 'node:path';
 const methods=new Map(['','/codex'].flatMap(prefix=>[
   [prefix+'/v1/models','GET'],
   [prefix+'/v1/chat/completions','POST'],
+  [prefix+'/v1/responses','POST'],
   [prefix+'/v1/images/generations','POST'],
 ]));
 const forwardedHeaders=['authorization','content-type','accept','origin','user-agent'];

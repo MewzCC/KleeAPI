@@ -1,10 +1,12 @@
 import {mkdirSync} from 'node:fs';import {join} from 'node:path';
 export const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zf3sAAAAASUVORK5CYII=';
 export function fakeRuntime(base,{mode='text',accountType='chatgpt'}={}) {
-  const listeners=new Set(),calls=[];let id=0;
+  const listeners=new Set(),toolHandlers=new Set(),calls=[];let id=0;
   const runtime={home:base,workspace:join(base,'workspace'),calls,mode,enabled:()=>true,enable(){},
     start:async()=>({userAgent:'codex/0.171.0-alpha.13.2'}),prepare:async()=>{},close:async()=>{},
     subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);},
+    onToolCall(fn){toolHandlers.add(fn);return()=>toolHandlers.delete(fn);},
+    async callTool(params){for(const handler of toolHandlers){const result=await handler(params);if(result)return result;}return null;},
     emit(method,params){for(const listener of listeners)listener({method,params});},
     async request(method,params={}){
       calls.push({method,params});

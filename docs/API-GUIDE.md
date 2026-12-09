@@ -239,12 +239,30 @@ curl 'http://127.0.0.1:18887/v1/chat/completions' \
 | `PATCH /api/codex/accounts/:uid`，请求体 `{"enabled":true}` | 启用或暂停指定账号调度，不中断已开始的请求 |
 | `GET /codex/v1/models` | 各已启用 ChatGPT 账号的模型合集，`availableAccounts` 为具备权限和可用额度的账号数 |
 | `POST /codex/v1/chat/completions` | 使用显式 `Klee-C/` 文本模型（兼容旧 `codex/` ID），支持流式与非流式 |
+| `POST /codex/v1/responses` | Codex 无状态 Responses 兼容接口，支持流式与非流式 |
 | `POST /codex/v1/images/generations` | ChatGPT 专属单张文生图 |
 | `GET /v1/models` | 登录后加入 `Klee-C/<真实模型ID>` 与生图桥接模型 |
-| `POST /v1/chat/completions` | 使用显式 `codex/` 文本模型 |
+| `POST /v1/chat/completions` | 使用显式 `Klee-C/` 文本模型 |
+| `POST /v1/responses` | 与专属 Responses 入口相同，仅支持 Codex 模型 |
 | `POST /v1/images/generations` | 单张文生图，返回 `data[0].b64_json` |
 
-上述接口都需要网关 Key。文本请求支持 `model`、`messages`、`stream` 和 `stream_options.include_usage`；消息只接受 `system`、`developer`、`user`、`assistant` 的非空字符串内容，最后一条必须是 `user`。上下文通过运行时的原始消息注入保留角色，每次请求新建独立会话。`temperature`、客户端工具调用、图片消息及其他未支持参数会返回 400。
+上述接口都需要网关 Key。Chat Completions 支持文本、用户图片、客户端函数工具、推理设置及 JSON Schema 输出。消息角色支持 `system`、`developer`、`user`、`assistant`、`tool`，最后一条为用户消息或完整工具结果。每次请求新建独立受限会话，之前的消息、工具调用 ID 和结果通过运行时原始记录注入；调用方须传回完整上下文。
+
+| 参数或能力 | Codex 支持范围 |
+| --- | --- |
+| `stream`、`stream_options.include_usage` | 流式文字、工具调用及已确认用量 |
+| `tools` | 调用方提供的 `type=function` 工具，返回 `tool_calls`、`finish_reason=tool_calls`；客户端执行后以 `role=tool` 和匹配的 `tool_call_id` 回传结果 |
+| `tool_choice` | `auto` 或 `none`；强制调用、指定工具及工具 `strict=true` 暂不支持 |
+| 图片消息 | `content` 数组中的 `image_url`，仅内联 `data:image/png/jpeg/webp;base64,...`；单图最多 8 MiB、每请求最多 16 张；不下载远程 URL、不接受本地路径 |
+| `reasoning_effort` 或 `reasoning.effort` | 按所选模型实际公布的推理强度校验；`reasoning.summary` 可设置 `auto/concise/detailed/none`，仅转发运行时实际提供的可见摘要 |
+| `response_format` | `type=json_schema`，把对象 Schema 传给运行时 `outputSchema`；不支持的 Schema 字段会明确拒绝 |
+| `max_tokens`、`max_completion_tokens`、`temperature` 等 | 当前运行时无法可靠映射，返回 400；不会接收后忽略输出上限 |
+
+模型工具仅交给客户端执行，同次模型输出中的多个工具调用会收齐后再交接。服务端仍禁用 Shell、MCP、补丁和本地文件工具，也禁用个人技能说明注入。首段有效文本、推理摘要或工具调用到达后解除首包等待超时，后续任务继续运行至正常结束、客户端取消或运行时失败。HTTP 总请求体继续遵循网关配置；Codex RPC 单帧最多 64 MiB，超出会明确返回 413。
+
+Responses 接受 `input`、`instructions`、函数工具与结果、`reasoning`、`text.format=json_schema`，并提供对应 SSE 事件。仅支持无状态调用：`store=false`，下一次把完整 `input` 和上次 `output` 一起回放；可见推理摘要作为上下文保留。`previous_response_id`、加密推理回放、服务端内置工具、`max_output_tokens` 尚不支持，返回 400。
+
+接入 NewAPI 时选 **OpenAI 兼容渠道**，上游地址填 `http://KleeAPI主机:18887/codex`（NewAPI 会追加 `/v1/...`），密钥填网关 Key，模型填目录中的完整 `Klee-C/模型名`。本次 NewAPI 渠道测试会解析模型映射，Codex 文本默认使用 Chat Completions，生图模型使用图片接口；不再自动添加 Token 上限。客户端主动提供的参数仍原样处理，需移除上述不支持字段。两台服务分开部署时，KleeAPI 需开启局域网访问或使用既有 API 代理地址。
 
 生图只接受 `model="Klee-C/image-generation"`、非空 `prompt`、可选 `n=1` 和 `response_format="b64_json"`。这个 ID 表示 Codex 内置工具桥接，不代表可自行选择底层图片模型。`size`、`quality`、批量生成和图片编辑尚未支持。
 

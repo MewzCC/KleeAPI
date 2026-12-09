@@ -19,7 +19,7 @@ test('Codex catalog removes shell, patch and code-mode execution metadata withou
 });
 for(const version of ['0.171.0-alpha.13','0.171.0-alpha.13.2','1.0.0'])test('Codex admits compatible runtime '+version+' based on effective isolation',async t=>{
  const base=await mkdtemp(join(tmpdir(),'klee-version-compat-'));let reads=0;
- const config={features:{shell_tool:false,unified_exec:false,code_mode_host:false,apps:false,plugins:false},mcp_servers:{},notify:[],project_doc_max_bytes:0};
+ const config={features:{shell_tool:false,unified_exec:false,code_mode_host:false,apps:false,plugins:false},mcp_servers:{},notify:[],project_doc_max_bytes:0,skills:{include_instructions:false}};
  const runtime=createCodexRuntime({base,executable:process.execPath,rpcFactory:()=>({
   start:async()=>({userAgent:`codex/${version} (Windows)`}),subscribe:()=>()=>{},close:async()=>{},
   request:async method=>{assert.equal(method,'config/read');reads++;return {config};},
@@ -31,9 +31,11 @@ for(const version of ['0.171.0-alpha.13','0.171.0-alpha.13.2','1.0.0'])test('Cod
  await assert.rejects(runtime.prepare('gpt-test'),error=>error.code==='codex_safety_unverified');
 });
 test('Codex refuses effective configuration that retains global MCP or notification commands',()=>{
- const config={features:{shell_tool:false,unified_exec:false,code_mode_host:false,apps:false,plugins:false},mcp_servers:{},notify:[],project_doc_max_bytes:0};
+ const config={features:{shell_tool:false,unified_exec:false,code_mode_host:false,apps:false,plugins:false},mcp_servers:{},notify:[],project_doc_max_bytes:0,skills:{include_instructions:false}};
  assert.doesNotThrow(()=>assertIsolatedConfig(config));
  assert.throws(()=>assertIsolatedConfig({...config,mcp_servers:{other:{command:'untrusted'}}}),e=>e.code==='codex_safety_unverified');
  assert.throws(()=>assertIsolatedConfig({...config,notify:['untrusted']}),e=>e.code==='codex_safety_unverified');
  assert.throws(()=>assertIsolatedConfig({...config,features:{...config.features,shell_tool:true}}),e=>e.code==='codex_safety_unverified');
+ assert.throws(()=>assertIsolatedConfig({...config,skills:{include_instructions:true}}),e=>e.code==='codex_safety_unverified');
+ assert.throws(()=>assertIsolatedConfig({...config,skills:undefined}),e=>e.code==='codex_safety_unverified');
 });

@@ -8,7 +8,7 @@ import {atomicWrite} from '../app/store.mjs';
 
 // 兼容性以实际协议、模型元数据及生效的隔离配置为准，不按版本号拒绝运行时。
 export function assertIsolatedConfig(config){
-  if(!config||['shell_tool','unified_exec','code_mode_host','apps','plugins'].some(key=>config.features?.[key]!==false)||config.project_doc_max_bytes!==0||Object.values(config.mcp_servers||{}).some(server=>server.enabled!==false)||(config.notify?.length||0)>0)throw new ApiError('运行时仍有全局工具或命令配置，已停止模型请求',503,'codex_safety_unverified');
+  if(!config||['shell_tool','unified_exec','code_mode_host','apps','plugins'].some(key=>config.features?.[key]!==false)||config.project_doc_max_bytes!==0||config.skills?.include_instructions!==false||Object.values(config.mcp_servers||{}).some(server=>server.enabled!==false)||(config.notify?.length||0)>0)throw new ApiError('运行时仍有全局工具、技能说明或命令配置，已停止模型请求',503,'codex_safety_unverified');
 }
 export function codexEnvironment(input,home) {
   return {...Object.fromEntries(Object.entries(input).filter(([key])=>! /^(OPENAI_|CODEX_)/i.test(key))),CODEX_HOME:home};
@@ -40,7 +40,7 @@ export async function resolveCodexExecutable({configured,env=process.env,platfor
 export function createCodexRuntime({base,executable,home:accountHome,rpcFactory=createCodexRpc}={}) {
   const home=accountHome||join(base,'Gateway-Chat','data','Gateway','codex'),workspace=join(home,'workspace');
   const catalogFile=join(home,'safe-models.json');
-  const listeners=new Set();let rpc,creating,preparing,unsubscribe,prepared=null,closed=false;
+  const listeners=new Set(),toolHandlers=new Set();let rpc,creating,preparing,unsubscribe,prepared=null,closed=false;
   async function make() {
     if(closed)throw new ApiError('Codex 接入已关闭',503,'codex_runtime_closed');
     if(rpc)return rpc;
@@ -49,7 +49,7 @@ export function createCodexRuntime({base,executable,home:accountHome,rpcFactory=
     const file=await resolveCodexExecutable({configured:executable});
     if(closed)throw new ApiError('Codex 接入已关闭',503,'codex_runtime_closed');
     mkdirSync(workspace,{recursive:true,mode:0o700});
-    const args=['app-server','--stdio','--strict-config','-c','model_provider="openai"','-c','analytics.enabled=false','-c','project_doc_max_bytes=0','-c','mcp_servers={}','-c','notify=[]','-c','web_search="disabled"','-c','approval_policy="never"','-c','sandbox_mode="read-only"'];
+    const args=['app-server','--stdio','--strict-config','-c','model_provider="openai"','-c','analytics.enabled=false','-c','project_doc_max_bytes=0','-c','skills.include_instructions=false','-c','mcp_servers={}','-c','notify=[]','-c','web_search="disabled"','-c','approval_policy="never"','-c','sandbox_mode="read-only"'];
     for(const flag of ['shell_tool','unified_exec','shell_snapshot','code_mode_host','apps','plugins','remote_plugin','browser_use','browser_use_external','in_app_browser','computer_use','multi_agent','multi_agent_v2','skill_search','skill_mcp_dependency_install','hooks','memories','goals','workspace_dependencies','view_image','sleep_tool','tool_suggest'])args.push('--disable',flag);
     args.push('--enable','skip_host_skill_discovery','--enable','image_generation');
     if(prepared){
@@ -58,6 +58,10 @@ export function createCodexRuntime({base,executable,home:accountHome,rpcFactory=
       args.push('-c','model_catalog_json='+JSON.stringify(catalogFile));
     }
     rpc=rpcFactory({executable:file,args,env:codexEnvironment(process.env,home),cwd:workspace});
+    rpc.onToolCall?.(async params=>{
+      for(const handler of toolHandlers){const result=await handler(params);if(result!==undefined&&result!==null)return result;}
+      return null;
+    });
     unsubscribe=rpc.subscribe(message=>{for(const listener of listeners)listener(message);});return rpc;
     })();
     try{return await creating;}finally{creating=null;}
@@ -69,6 +73,7 @@ export function createCodexRuntime({base,executable,home:accountHome,rpcFactory=
     async start(){return (await make()).start();},
     async request(...args){return (await make()).request(...args);},
     subscribe(listener){listeners.add(listener);return()=>listeners.delete(listener);},
+    onToolCall(handler){toolHandlers.add(handler);return()=>toolHandlers.delete(handler);},
     async reset({catalog=false}={}){await preparing?.catch(()=>{});await creating?.catch(()=>{});unsubscribe?.();const previous=rpc;rpc=null;await previous?.close();if(catalog)prepared=null;},
     async prepare(model,signal) {
       const check=()=>{if(signal?.aborted)throw signal.reason instanceof ApiError?signal.reason:canceled();};check();
