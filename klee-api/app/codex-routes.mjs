@@ -13,7 +13,7 @@ function publicModels(state){
 }
 
 /** Codex 使用账号限额窗口，与原有积分号池独立调度。 */
-export function createCodexRoutes({base,executable,provider=createCodexPool({base,executable}),usageLog,controllers,timeoutMs,maxRequestBytes=32*1024*1024}={}) {
+export function createCodexRoutes({base,executable,imageConcurrency,provider=createCodexPool({base,executable,imageConcurrency}),usageLog,controllers,timeoutMs,maxRequestBytes=32*1024*1024}={}) {
   async function completion(req,res,body,image=false,responses=false){
     const requestBody=responses?codexResponsesRequest(body):body;
     const upstreamBody={...requestBody,model:typeof body?.model==='string'?body.model.replace(/^Klee-C\//,'codex/'):body?.model};
@@ -89,7 +89,7 @@ export function createCodexRoutes({base,executable,provider=createCodexPool({bas
         if(typeof body?.model!=='string'||!normalizeGatewayModel(body.model).startsWith('Klee-C/')||normalizeGatewayModel(body.model)==='Klee-C/image-generation')throw new ApiError('ChatGPT 专属接口需要 Klee-C/ 文本模型 ID',400,'codex_invalid_request');
         await completion(req,res,body);return true;
       }
-      if(['/v1/responses','/codex/v1/responses'].includes(path)&&req.method==='POST'){
+      if(path==='/codex/v1/responses'&&req.method==='POST'){
         const body=await readBody(req,maxRequestBytes);
         if(typeof body?.model!=='string'||!normalizeGatewayModel(body.model).startsWith('Klee-C/')||normalizeGatewayModel(body.model)==='Klee-C/image-generation')throw new ApiError('Codex Responses 接口需要 Klee-C/ 文本模型 ID',400,'codex_invalid_request');
         await completion(req,res,body,false,true);return true;

@@ -83,7 +83,7 @@ test('Codex Responses supports authenticated discovery bases and rejects unsuppo
   const stream=await send(path,{...body,stream:true});assert.equal(stream.status,200);assert.match(stream.text,/event: response.completed/);
   assert.equal((await send(path,body,{Authorization:''})).status,401);
   assert.equal((await send(path,{...body,previous_response_id:'resp_old'})).data.error.code,'codex_invalid_request');
-  assert.equal((await send(path,{...body,model:'Klee-T/cn/demo'})).status,400);
+  assert.equal((await send(path,{...body,model:'Klee-T/cn/demo'})).status,path==='/codex/v1/responses'?400:404);
  }
 });
 test('Codex Responses streams a typed failure after partial output and records failure',async()=>{

@@ -62,7 +62,7 @@ Codex 生成图片在本机保留 14 天，服务启动时及运行期间每天�
 
 ## 公网 API
 
-在配置了可信 HTTPS 证书的 Nginx `server` 块中引入 `deploy/nginx-api.conf`。样例只开放模型列表、聊天、Codex Responses 和图像生成接口（含 `/codex/v1` 入口），保留 Bearer API Key，支持 SSE，其余路径返回 404。不要将整个 `/admin` 或 `/api` 目录代理到公网。浏览器 Origin 校验仍由应用执行；反向代理不移除 Origin，也不无条件放开跨站访问。
+在配置了可信 HTTPS 证书的 Nginx `server` 块中引入 `deploy/nginx-api.conf`。样例只开放模型列表、Chat Completions、Responses 和图像生成接口（含 `/codex/v1` 入口），保留 Bearer API Key，支持 SSE，其余路径返回 404。不要将整个 `/admin` 或 `/api` 目录代理到公网。浏览器 Origin 校验仍由应用执行；反向代理不移除 Origin，也不无条件放开跨站访问。
 
 此样例适用于 KleeAPI 直接运行在 Linux 服务器。Windows 本机通过 Tailscale 转发时，上游应改为 `http://<Windows_Tailscale_IP>:18889`，并设置 `proxy_set_header Host <Windows_MagicDNS名称>:18889`；该地址对应另外配置的 API-only relay，不是原始管理端口。机器名/IP/端口改变后同步修改。
 

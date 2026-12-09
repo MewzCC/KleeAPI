@@ -19,6 +19,7 @@ import { createAutoModelStore } from './auto-models.mjs';
 import { gatewayModelId, normalizeGatewayModel } from './gateway-models.mjs';
 import { createCodexRoutes } from './codex-routes.mjs';
 import { gatewayNetwork } from './network.mjs';
+import { responsesRequest, createResponsesOutput } from './responses.mjs';
 
 const platforms = { workbuddy: "WorkBuddy", trae: "Trae", qoder: "Qoder" };
 const keyPattern = /^klee-[\x21-\x7e]{3,251}$/;
@@ -132,7 +133,7 @@ async function write(res, value, signal) {
 }
 
 /** 只改写 OpenAI 帧的 model；保留 choices、工具调用、usage 和结束标志。 */
-async function relay(response, res, request, signal, observe, strict = false, onFirstOutput, platform) {
+async function relay(response, res, request, signal, observe, strict = false, onFirstOutput, platform, output) {
   if (
     !(response.headers.get("content-type") || "").includes("text/event-stream")
   ) {
@@ -147,6 +148,7 @@ async function relay(response, res, request, signal, observe, strict = false, on
     onFirstOutput?.();
     observe(data);
     data.model = request.model;
+    if(output){await output.observe(data);return output.finish();}
     if (request.stream !== true) return json(res, 200, data);
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
@@ -186,12 +188,12 @@ async function relay(response, res, request, signal, observe, strict = false, on
     if (event.data === "[DONE]") {
       if (strict && !generated) throw new ApiError('Platform stream contained no completion', 502, 'invalid_platform_response');
       done = true;
-      if (!res.headersSent)
+      if (!output && !res.headersSent)
         res.writeHead(200, {
           "Content-Type": "text/event-stream; charset=utf-8",
           "Cache-Control": "no-cache",
         });
-      await write(res, "data: [DONE]\n\n", signal);
+      if(output)await output.finish();else await write(res, "data: [DONE]\n\n", signal);
       break;
     }
     let data;
@@ -221,24 +223,24 @@ async function relay(response, res, request, signal, observe, strict = false, on
       throw new ApiError('Platform stream contained an invalid completion', 502, 'invalid_platform_response');
     observe(data);
     data.model = request.model;
-    const frame = 'data: ' + JSON.stringify(data) + '\n\n';
+    const frame = output ? data : 'data: ' + JSON.stringify(data) + '\n\n';
     if (strict && !generated) {
       generated = data.choices.some(c => hasModelOutput(c.delta));
-      pendingSize += frame.length;
+      pendingSize += output ? JSON.stringify(data).length : frame.length;
       if (pendingSize > 65536) throw new ApiError('Platform stream did not begin a completion', 502, 'invalid_platform_response');
       pending.push(frame);
       if (!generated) continue;
       onFirstOutput?.();
     }
-    if (!res.headersSent)
+    if (!output && !res.headersSent)
       res.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache",
         "X-Accel-Buffering": "no",
       });
     if (pending.length) {
-      for (const buffered of pending.splice(0)) await write(res, buffered, signal);
-    } else await write(res, frame, signal);
+      for (const buffered of pending.splice(0)) {if(output)await output.observe(buffered);else await write(res, buffered, signal);}
+    } else if(output)await output.observe(data);else await write(res, frame, signal);
   }
   if (!done)
     throw new ApiError(
@@ -246,7 +248,7 @@ async function relay(response, res, request, signal, observe, strict = false, on
       502,
       "upstream_stream_error",
     );
-  res.end();
+  if(!output)res.end();
 }
 
 /** 聚合平台进程的只读快照并按 UID 调用；不加载账号存储、不修改选中账号。
@@ -316,8 +318,9 @@ export async function createGateway({
   let sequence = 0;
   let checking = false;
   const controllers = new Set();
-  const codex = createCodexRoutes({base,executable:config.codex.executable,provider:codexProvider,usageLog,controllers,timeoutMs:requestTimeoutMs,maxRequestBytes:config.chatRequestMaxBytes});
+  const codex = createCodexRoutes({base,executable:config.codex.executable,imageConcurrency:config.codex.imageConcurrency,provider:codexProvider,usageLog,controllers,timeoutMs:requestTimeoutMs,maxRequestBytes:config.chatRequestMaxBytes});
   const requests = createConcurrencyLimiter();
+  const imageRequests = createConcurrencyLimiter({limit:config.codex.imageConcurrency,code:'image_concurrency_limit',message:`生图并发已达到配置上限 ${config.codex.imageConcurrency}，请稍后重试`});
 
   async function call(platform, path, init = {}) {
     if (init.signal?.aborted) throw abortError(init.signal);
@@ -640,7 +643,7 @@ export async function createGateway({
   }
 
   /** 槽位持续占用到响应结束；只有平台明确确认未生成的拒绝才允许换号。 */
-  async function chat(req, res, request) {
+  async function chat(req, res, request, responses = false) {
     const autoGroup = autoModels.get(request.model);
     if (autoGroup && !autoGroup.enabled) throw new ApiError('自动模型组已停用', 503, 'auto_model_disabled');
     const recordVersion = usageLog.recordVersion();
@@ -665,8 +668,9 @@ export async function createGateway({
     const timeoutMs = autoGroup ? Math.min(requestTimeoutMs, autoGroup.totalTimeoutMs) : requestTimeoutMs;
     const deadline = started + timeoutMs;
     const totalTimeoutError = () => new ApiError(autoGroup ? '自动模型组等待首个有效输出的总时限已用尽' : 'Platform completion timed out', 504, 'upstream_timeout');
-    let usage = null;
+    let usage = null, receivedOutput = false;
     const controller = new AbortController();
+    const output=responses?createResponsesOutput(res,{model:request.model,stream:request.stream===true,signal:controller.signal}):null;
     controllers.add(controller);
     const timer = setTimeout(() => controller.abort(totalTimeoutError()), timeoutMs);
     const abort = () => controller.abort();
@@ -754,10 +758,11 @@ export async function createGateway({
             usage = mergeCompletionUsage(usage, data);
             if (capture) conversation?.observe(data);
           }, !!autoGroup, autoGroup ? () => {
+            receivedOutput = true;
             clearTimeout(attemptTimer);
             clearTimeout(timer);
             attemptRecord.firstOutputMs = Math.round(performance.now() - attemptStarted);
-          } : undefined, candidate.account.platform);
+          } : undefined, candidate.account.platform, output);
           if (autoGroup) {
             autoHealth.set(candidateId(candidate), { model: candidate.canonicalId, lastSuccessAt: Date.now(), cooldownUntil: 0, errorCode: null });
           }
@@ -782,7 +787,7 @@ export async function createGateway({
             if (autoHealth.size >= 5000) autoHealth.delete(autoHealth.keys().next().value);
             autoHealth.set(candidateId(candidate), { ...autoHealth.get(candidateId(candidate)), model: candidate.canonicalId, lastFailureAt: Date.now(), errorCode: attemptRecord.errorCode, cooldownUntil: retryable && !qoderLimited ? Date.now() + autoGroup.cooldownMs : 0 });
           }
-          if (controller.signal.aborted || res.headersSent || res.destroyed || !retryable) throw failure;
+          if (controller.signal.aborted || receivedOutput || res.headersSent || res.destroyed || !retryable) throw failure;
         } finally {
           if (attemptTimer) clearTimeout(attemptTimer);
           attemptController?.abort();
@@ -809,6 +814,7 @@ export async function createGateway({
       record.httpStatus = failure instanceof ApiError ? failure.status : 502;
       record.errorCode = failure instanceof ApiError ? logLabel(failure.code) : "gateway_error";
       record.status = record.httpStatus === 499 ? "canceled" : "failed";
+      if(output&&res.headersSent&&!res.destroyed){await output.fail(failure);return;}
       throw failure;
     } finally {
       clearTimeout(timer);
@@ -893,7 +899,8 @@ export async function createGateway({
       });
       if (!authorized(token(req)))
         throw new ApiError("Invalid API key", 401, "invalid_api_key");
-      if(req.method==='POST'&&['/v1/chat/completions','/v1/responses','/v1/images/generations','/codex/v1/chat/completions','/codex/v1/responses','/codex/v1/images/generations'].includes(path))releaseRequest=requests.acquire();
+      if(req.method==='POST'&&['/v1/chat/completions','/v1/responses','/codex/v1/chat/completions','/codex/v1/responses'].includes(path))releaseRequest=requests.acquire();
+      if(req.method==='POST'&&['/v1/images/generations','/codex/v1/images/generations'].includes(path))releaseRequest=imageRequests.acquire();
       if (await codex.handle(req,res,path)) return;
       if (path === '/api/gateway/auto-models' && req.method === 'GET') return json(res, 200, await autoModelSnapshot());
       if (path === '/api/gateway/auto-models' && req.method === 'POST') {
@@ -979,8 +986,10 @@ export async function createGateway({
               },
         );
       }
-      if (req.method === "POST" && path === "/v1/chat/completions") {
-        const body = await readBody(req, config.chatRequestMaxBytes);
+      if (req.method === "POST" && ['/v1/chat/completions','/v1/responses'].includes(path)) {
+        const responses=path==='/v1/responses',input=await readBody(req, config.chatRequestMaxBytes);
+        if(responses&&typeof input?.model==='string'&&normalizeGatewayModel(input.model).startsWith('Klee-C/'))return await codex.completion(req,res,input,false,true);
+        const body=responses?responsesRequest(input):input;
         if (
           !body ||
           Array.isArray(body) ||
@@ -1003,7 +1012,7 @@ export async function createGateway({
             "invalid_request",
           );
         if(normalizeGatewayModel(body.model).startsWith('Klee-C/')) return await codex.completion(req,res,body);
-        return await chat(req, res, body);
+        return await chat(req, res, body, responses);
       }
       throw new ApiError("Endpoint not found", 404, "not_found");
     } catch (error) {

@@ -5,6 +5,7 @@ import {promisify} from 'node:util';
 import {createCodexRpc,canceled} from './rpc.mjs';
 import {ApiError} from '../app/http.mjs';
 import {atomicWrite} from '../app/store.mjs';
+import {defaultImageConcurrency} from '../app/config.mjs';
 
 // 兼容性以实际协议、模型元数据及生效的隔离配置为准，不按版本号拒绝运行时。
 export function assertIsolatedConfig(config){
@@ -37,7 +38,7 @@ export async function resolveCodexExecutable({configured,env=process.env,platfor
   }
   throw new ApiError('未检测到可用的 Codex 运行时，请安装官方 Codex 应用后刷新重试',503,'codex_runtime_unavailable');
 }
-export function createCodexRuntime({base,executable,home:accountHome,rpcFactory=createCodexRpc}={}) {
+export function createCodexRuntime({base,executable,home:accountHome,imageConcurrency=defaultImageConcurrency,rpcFactory=createCodexRpc}={}) {
   const home=accountHome||join(base,'Gateway-Chat','data','Gateway','codex'),workspace=join(home,'workspace');
   const catalogFile=join(home,'safe-models.json');
   const listeners=new Set(),toolHandlers=new Set();let rpc,creating,preparing,unsubscribe,prepared=null,closed=false;
@@ -57,7 +58,9 @@ export function createCodexRuntime({base,executable,home:accountHome,rpcFactory=
       if(!existsSync(catalogFile)||readFileSync(catalogFile,'utf8')!==text)atomicWrite(catalogFile,text);
       args.push('-c','model_catalog_json='+JSON.stringify(catalogFile));
     }
-    rpc=rpcFactory({executable:file,args,env:codexEnvironment(process.env,home),cwd:workspace});
+    // 生成线程和取消/清理 RPC 均需余量，避免旧的 256 条待处理请求限制挡住生图并发。
+    const maxPending=imageConcurrency===0?0:Math.min(Number.MAX_SAFE_INTEGER,Math.max(256,imageConcurrency*4+256));
+    rpc=rpcFactory({executable:file,args,env:codexEnvironment(process.env,home),cwd:workspace,maxPending});
     rpc.onToolCall?.(async params=>{
       for(const handler of toolHandlers){const result=await handler(params);if(result!==undefined&&result!==null)return result;}
       return null;

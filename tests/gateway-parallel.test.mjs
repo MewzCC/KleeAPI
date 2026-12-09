@@ -13,7 +13,7 @@ test('gateway runs three dialogs on one account, rejects fourth without queue, a
  const send=(path,payload)=>new Promise((resolve,reject)=>{const req=httpRequest({host:'127.0.0.1',port:gateway.server.address().port,path,method:payload?'POST':'GET',headers:{Host:'127.0.0.1:18887',Authorization:'Bearer klee-parallel-key','Content-Type':'application/json'}},res=>{let text='';res.on('data',chunk=>text+=chunk);res.on('end',()=>resolve({status:res.statusCode,data:JSON.parse(text)}))});req.on('error',reject);req.end(payload?JSON.stringify(payload):undefined)});
  const pending=Promise.all([send('/v1/chat/completions',body),send('/v1/chat/completions',body),send('/v1/chat/completions',body)]);
  await until(()=>started===3);
- const rejected=await send('/codex/v1/images/generations',{model:'codex/image-generation',prompt:'must not start'});assert.equal(rejected.status,429);assert.equal(rejected.data.error.code,'concurrency_limit');
+ const rejected=await send('/v1/chat/completions',body);assert.equal(rejected.status,429);assert.equal(rejected.data.error.code,'concurrency_limit');
  const status=await send('/api/gateway/status');assert.equal(status.data.accounts.find(account=>account.platform==='trae').inFlight,3);
  finish();assert.ok((await pending).every(result=>result.status===200));assert.equal(started,3,'Rejected request never dispatches later');
  assert.equal((await send('/v1/chat/completions',body)).status,200);assert.equal(started,4);

@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {ApiError,json} from './http.mjs';
+import {createResponsesOutput} from './responses.mjs';
 
 export const qoderResourceLimitError = () => new ApiError('Qoder 模型资源暂不可用（10605），请稍后重试。', 429, 'qoder_resource_limit');
 
@@ -64,23 +65,25 @@ export const hasModelOutput = message => !!message && typeof message === 'object
 );
 
 /** 将平台 SSE 统一成 OpenAI 格式，同时支持流式与完整响应，不重试请求。 */
-export async function relayCompletion(response,res,{stream=false,model,format='openai',platform,signal,finalizeUsage,onFirstOutput}={}){
+export async function relayCompletion(response,res,{stream=false,model,format='openai',platform,signal,finalizeUsage,onFirstOutput,responseFormat='chat'}={}){
   const send=value=>write(res,value,signal);
+  const output=responseFormat==='responses'?createResponsesOutput(res,{model,stream,signal}):null;
   if(!response.ok){await response.body?.cancel();throw new ApiError('上游返回 HTTP '+response.status,response.status,'upstream_http_error');}
   if(!(response.headers.get('content-type')||'').includes('text/event-stream')){
     const data=await readJSON(response,signal);
     if(data.error||!Array.isArray(data.choices))throw new ApiError('平台拒绝对话请求',502,'upstream_chat_error');
     const usage=finalizeUsage?await finalizeUsage(mergeCompletionUsage(null,data)):mergeCompletionUsage(null,data);
     if(usage)data.usage=usage;
+    if(output){try{await output.observe(data);return await output.finish();}catch(error){return output.fail(error);}}
     if(!stream)return json(res,200,data);
     res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache'});
     await send('data: '+JSON.stringify({id:data.id,object:'chat.completion.chunk',created:data.created,model:data.model||model,choices:data.choices.map(c=>({index:c.index,delta:c.message,finish_reason:c.finish_reason}))})+'\n\n');
     if(usage)await send('data: '+JSON.stringify({id:data.id,object:'chat.completion.chunk',created:data.created,model:data.model||model,choices:[],usage})+'\n\n');
     res.end('data: [DONE]\n\n');return;
   }
-  const id='chatcmpl-'+randomUUID(),created=Math.floor(Date.now()/1000);let content='',reasoning='',finish='stop',usage=null,started=false,total=0,terminal=false;const tools=[];
+  const id='chatcmpl-'+randomUUID(),created=Math.floor(Date.now()/1000);let content='',reasoning='',refusal='',finish='stop',usage=null,started=false,total=0,terminal=false;const tools=[];
   const chunk=(delta,reason=null)=>({id,object:'chat.completion.chunk',created,model,choices:[{index:0,delta,finish_reason:reason}]});
-  const emit=async delta=>{if(!stream)return;if(!started){res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache','X-Accel-Buffering':'no'});started=true;await send('data: '+JSON.stringify(chunk({role:'assistant'}))+'\n\n');}await send('data: '+JSON.stringify(chunk(delta))+'\n\n');};
+  const emit=async delta=>{if(!stream)return;if(output)return output.observe(chunk(delta));if(!started){res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache','X-Accel-Buffering':'no'});started=true;await send('data: '+JSON.stringify(chunk({role:'assistant'}))+'\n\n');}await send('data: '+JSON.stringify(chunk(delta))+'\n\n');};
   try{
     for await(const event of parseEvents(response.body,{signal})){
       if(event.data==='[DONE]'){terminal=true;break;}
@@ -96,14 +99,19 @@ export async function relayCompletion(response,res,{stream=false,model,format='o
         if(event.event==='done'){finish=data.finish_reason||'stop';terminal=true;}
       }else{const choice=data.choices?.[0];if(choice){delta=choice.delta||choice.message||{};if(choice.finish_reason){finish=choice.finish_reason;terminal=true;}}usage=mergeCompletionUsage(usage,data);}
       if(onFirstOutput&&hasModelOutput(delta)){onFirstOutput();onFirstOutput=undefined;}
-      if(delta.content)content+=delta.content;if(delta.reasoning_content)reasoning+=delta.reasoning_content;
+      if(delta.content)content+=delta.content;if(delta.reasoning_content)reasoning+=delta.reasoning_content;if(delta.refusal)refusal+=delta.refusal;
       for(const tool of delta.tool_calls||[]){const index=tool.index??0;const old=tools[index]||{id:tool.id||'call-'+index,type:'function',function:{name:'',arguments:''}};if(tool.id)old.id=tool.id;if(tool.function?.name)old.function.name+=tool.function.name;if(tool.function?.arguments)old.function.arguments+=tool.function.arguments;tools[index]=old;}
       total+=JSON.stringify(delta).length;if(total>16*1024*1024)throw new ApiError('对话响应过大',502);
       if(Object.keys(delta).length)await emit(delta);
     }
     if(!terminal)throw new ApiError('上游对话流提前结束',502,'incomplete_stream');
     if(finalizeUsage)usage=await finalizeUsage(usage);
+    if(output){
+      if(stream)await output.observe({...chunk({},finish),...(usage?{usage}:{})});
+      else await output.observe({choices:[{index:0,message:{role:'assistant',content,...(reasoning?{reasoning_content:reasoning}:{}),...(refusal?{refusal}:{}),...(tools.length?{tool_calls:tools.filter(Boolean)}:{})},finish_reason:finish}],...(usage?{usage}:{})});
+      return await output.finish();
+    }
     if(stream){if(!started)await emit({});await send('data: '+JSON.stringify(chunk({},finish))+'\n\n');if(usage)await send('data: '+JSON.stringify({id,object:'chat.completion.chunk',created,model,choices:[],usage})+'\n\n');res.end('data: [DONE]\n\n');}
     else json(res,200,{id,object:'chat.completion',created,model,choices:[{index:0,message:{role:'assistant',content,...(reasoning?{reasoning_content:reasoning}:{}),...(tools.length?{tool_calls:tools.filter(Boolean)}:{})},finish_reason:finish}],...(usage?{usage}:{})});
-  }catch(error){if(res.headersSent){if(!res.destroyed)res.end('data: '+JSON.stringify({error:{message:error.message,code:error.code||'upstream_stream_error'}})+'\n\n');}else throw error;}
+  }catch(error){if(output&&res.headersSent&&!res.destroyed)return output.fail(error);if(res.headersSent){if(!res.destroyed)res.end('data: '+JSON.stringify({error:{message:error.message,code:error.code||'upstream_stream_error'}})+'\n\n');}else throw error;}
 }

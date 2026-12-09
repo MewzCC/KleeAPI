@@ -11,6 +11,7 @@ import {loadConfig,root} from './config.mjs';
 import {AccountStore,atomicWrite} from './store.mjs';
 import {ApiError,json,readBody} from './http.mjs';
 import {relayCompletion} from './stream.mjs';
+import {responsesRequest} from './responses.mjs';
 import {createPool} from './pool.mjs';
 import {checkinTarget,checkinFailure} from './checkin.mjs';
 import workbuddy from '../Klee-workbuddy-web/provider.mjs';
@@ -355,10 +356,14 @@ export async function createService({platform,base=root,adapter=adapters[platfor
       const login=path.match(/^\/api\/login\/([a-f\d-]+)$/i);
       if(login&&req.method==='GET')return json(res,200,await pollLogin(login[1]));
       if(login&&req.method==='DELETE'){pending.delete(login[1]);return json(res,200,{ok:true});}
-      if(req.method==='POST'&&path==='/v1/chat/completions'){
-        const body=await readBody(req,config.chatRequestMaxBytes);if(!Array.isArray(body.messages)||!body.messages.length||!body.messages.every(m=>m&&typeof m==='object'&&!Array.isArray(m)&&typeof m.role==='string')||typeof body.model!=='string'||!body.model.trim())throw new ApiError('需要 model 和有效的非空 messages 数组');
-        const controller=new AbortController();req.on('aborted',()=>controller.abort());res.on('close',()=>{if(!res.writableEnded)controller.abort();});
-        const account=await fresh(store.selected()),response=await adapter.chat(account,body,{signal:controller.signal});return await relayCompletion(response,res,{stream:body.stream===true,model:body.model,format:adapter.streamFormat,platform});
+      if(req.method==='POST'&&['/v1/chat/completions','/v1/responses'].includes(path)){
+        const responses=path==='/v1/responses',input=await readBody(req,config.chatRequestMaxBytes),body=responses?responsesRequest(input):input;
+        if(!Array.isArray(body?.messages)||!body.messages.length||!body.messages.every(m=>m&&typeof m==='object'&&!Array.isArray(m)&&typeof m.role==='string')||typeof body.model!=='string'||!body.model.trim())throw new ApiError('需要 model 和有效的非空 messages 数组');
+        const controller=new AbortController(),abort=()=>controller.abort(),close=()=>{if(!res.writableEnded)controller.abort();};req.on('aborted',abort);res.on('close',close);
+        try{
+          const account=await fresh(store.selected()),response=await adapter.chat(account,body,{signal:controller.signal});
+          return await relayCompletion(response,res,{stream:body.stream===true,model:body.model,format:adapter.streamFormat,platform,signal:controller.signal,responseFormat:responses?'responses':'chat'});
+        }finally{req.off('aborted',abort);res.off('close',close);}
       }
       if(req.method==='GET'&&path==='/status')return json(res,200,{platform,accounts:store.list()});
       throw new ApiError('接口不存在',404,'not_found');

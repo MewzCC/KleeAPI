@@ -2,7 +2,7 @@
 
 把 WorkBuddy、Trae、Qoder 的账号放到一个本地页面里管理，再通过同一个 API 地址调用它们的模型。
 
-统一网关另提供 **ChatGPT / Codex** 入口：通过官方 Codex 运行时登录自己的 ChatGPT 账号，使用账号可用的 Codex 额度接入文本聊天与单张生图。多个 ChatGPT 账号可加入共享号池，每个账号独立保存授权、套餐、5 小时及周额度，与桌面 Codex 分开管理。网关支持最多 3 个模型请求同时运行，GPT 文本与生图共享名额，超出立即返回繁忙提示。首次请查看[接入步骤](docs/TUTORIAL.md#chatgpt--codex-接入)。
+统一网关另提供 **ChatGPT / Codex** 入口：通过官方 Codex 运行时登录自己的 ChatGPT 账号，使用账号可用的 Codex 额度接入文本聊天与单张生图。多个 ChatGPT 账号可加入共享号池，每个账号独立保存授权、套餐、5 小时及周额度，与桌面 Codex 分开管理。文本请求共享 3 个并发名额；Codex 生图独立计算，默认最多 1000 个并发，可通过 `klee-config.json` 的 `codex.imageConcurrency` 调整，设为 `0` 表示不设本地生图并发上限。上游额度和限流仍然生效。首次请查看[接入步骤](docs/TUTORIAL.md#chatgpt--codex-接入)。
 
 如果你平时在几个平台之间来回切换，KleeAPI 可以帮你把账号登录、签到、余额和模型接入放到一起。浏览器里能完成日常管理，也能直接打开测试聊天，确认模型可以使用后，再接到自己的客户端。
 

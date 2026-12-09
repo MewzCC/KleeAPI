@@ -1,6 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {dirname,join,isAbsolute} from 'node:path';
+export const defaultImageConcurrency=1000;
 export const root=dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 export const defaultChatRequestMaxMiB=32;
 
@@ -30,6 +31,8 @@ export function parseConfig(input={}){
   const checkinAt=input.trae?.checkinAt??null;
   if(checkinAt!==null&&(typeof checkinAt!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(checkinAt)))throw Error('trae.checkinAt 必须为北京时间 HH:MM 或 null');
   const codex=input.codex??{};
-  if(!codex||Array.isArray(codex)||typeof codex!=='object'||Object.keys(codex).some(key=>key!=='executable')||(codex.executable!==undefined&&(typeof codex.executable!=='string'||!isAbsolute(codex.executable)||codex.executable.length>4096)))throw Error('codex.executable 必须为官方 Codex 可执行文件的绝对路径');
-  return {ports,callbackPort:18080,chatRequestMaxBytes:chatRequestMaxMiB*1024*1024,gateway:{aliases,lanAccess},trae:{checkinAt},codex:{executable:codex.executable}};
+  if(!codex||Array.isArray(codex)||typeof codex!=='object'||Object.keys(codex).some(key=>!['executable','imageConcurrency'].includes(key))||(codex.executable!==undefined&&(typeof codex.executable!=='string'||!isAbsolute(codex.executable)||codex.executable.length>4096)))throw Error('codex.executable 必须为官方 Codex 可执行文件的绝对路径');
+  const imageConcurrency=Object.hasOwn(codex,'imageConcurrency')?codex.imageConcurrency:defaultImageConcurrency;
+  if(!Number.isSafeInteger(imageConcurrency)||imageConcurrency<0)throw Error('codex.imageConcurrency 必须为非负安全整数，0 表示不限本地生图并发');
+  return {ports,callbackPort:18080,chatRequestMaxBytes:chatRequestMaxMiB*1024*1024,gateway:{aliases,lanAccess},trae:{checkinAt},codex:{executable:codex.executable,imageConcurrency}};
 }

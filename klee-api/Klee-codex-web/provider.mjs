@@ -6,6 +6,7 @@ import {canceled} from './rpc.mjs';
 import {ApiError} from '../app/http.mjs';
 import {codexPoolAccount,codexQuotaWindows,selectCodexRateLimits} from './quota.mjs';
 import {createConcurrencyLimiter,modelConcurrency} from '../app/concurrency.mjs';
+import {defaultImageConcurrency} from '../app/config.mjs';
 import {normalizeCodexChat} from './chat-request.mjs';
 
 const imageModel='codex/image-generation',maxImageBytes=32*1024*1024;
@@ -35,9 +36,11 @@ function checkedImage(value){
 }
 function within(root,file){const target=realpathSync(file),parent=realpathSync(root),path=relative(parent,target);if(!path||path.startsWith('..')||isAbsolute(path)||!statSync(target).isFile()||statSync(target).size>maxImageBytes)throw Error();return target;}
 
-export function createCodexProvider({base,executable,home,runtime=createCodexRuntime({base,executable,home}),timeoutMs=300000}={}) {
+export function createCodexProvider({base,executable,home,imageConcurrency=defaultImageConcurrency,runtime=createCodexRuntime({base,executable,home,imageConcurrency}),timeoutMs=300000}={}) {
   let loginState=null,authChanging=false,closed=false,startingLogin=false,warmup=null;
-  const slots=createConcurrencyLimiter({code:'codex_concurrency_limit',message:'GPT 对话与生图最多同时执行 3 个请求，请稍后重试'});
+  const slots=createConcurrencyLimiter({code:'codex_concurrency_limit',message:'GPT 文本对话最多同时执行 3 个请求，请稍后重试'});
+  const images=createConcurrencyLimiter({limit:imageConcurrency,code:'codex_image_concurrency_limit',message:`GPT 生图并发已达到配置上限 ${imageConcurrency}，请稍后重试`});
+  const activity=()=>({inFlight:slots.active+images.active,concurrencyLimit:modelConcurrency,textInFlight:slots.active,imageInFlight:images.active,imageConcurrencyLimit:imageConcurrency});
   const earlyLogins=new Map();
   const controllers=new Set();
   const unsubscribe=runtime.subscribe(message=>{
@@ -73,12 +76,12 @@ export function createCodexProvider({base,executable,home,runtime=createCodexRun
         if(capabilities.status==='fulfilled'&&capabilities.value?.imageGeneration===true){result.imageGeneration=true;result.models.push({id:imageModel,name:'Codex 内置生图',object:'model',owned_by:'codex',availableAccounts:1,canonicalIds:[imageModel]});}
       }
       if(result.account&&typeof result.rateLimits?.planType==='string'&&result.rateLimits.planType&&result.rateLimits.planType!=='unknown')result.account.plan=result.rateLimits.planType;
-      result.quotaWindows=codexQuotaWindows(result.rateLimits);result.inFlight=slots.active;result.concurrencyLimit=modelConcurrency;
+      result.quotaWindows=codexQuotaWindows(result.rateLimits);Object.assign(result,activity());
       return result;
-    }catch(error){return {available:false,connected:false,inFlight:slots.active,concurrencyLimit:modelConcurrency,account:null,login:loginState,models:[],rateLimits:null,imageGeneration:false,error:{code:error instanceof ApiError?error.code:'codex_unavailable',message:error instanceof ApiError?error.message:'Codex 暂不可用'}};}
+    }catch(error){return {available:false,connected:false,...activity(),account:null,login:loginState,models:[],rateLimits:null,imageGeneration:false,error:{code:error instanceof ApiError?error.code:'codex_unavailable',message:error instanceof ApiError?error.message:'Codex 暂不可用'}};}
   }
   async function changeAuth(operation){
-    if(slots.active||authChanging)throw new ApiError('Codex 请求正在执行，请完成或取消后再更改登录',409,'codex_busy');
+    if(slots.active||images.active||authChanging)throw new ApiError('Codex 请求正在执行，请完成或取消后再更改登录',409,'codex_busy');
     authChanging=true;try{return await operation();}finally{authChanging=false;}
   }
   async function login(){return changeAuth(async()=>{
@@ -109,15 +112,15 @@ export function createCodexProvider({base,executable,home,runtime=createCodexRun
     }
     return waitFor(warmup.promise,signal);
   }
-  async function execute(operation,external){
+  async function execute(operation,external,image=false){
     if(closed)throw new ApiError('Codex 接入已关闭',503,'codex_runtime_closed');
     if(external?.aborted)throw abortError(external);
     if(authChanging||loginState?.status==='pending')throw new ApiError('请先完成或取消 ChatGPT 登录',409,'codex_login_pending');
-    const release=slots.acquire(),controller=new AbortController();controllers.add(controller);
+    const release=(image?images:slots).acquire(),controller=new AbortController();controllers.add(controller);
     const timer=setTimeout(()=>controller.abort(new ApiError('Codex 请求超时，未自动重试',504,'codex_timeout')),timeoutMs);
     const abort=()=>controller.abort(abortError(external));external?.addEventListener('abort',abort,{once:true});
     try{return await operation(controller.signal,()=>clearTimeout(timer));}catch(error){throw controller.signal.aborted?abortError(controller.signal):error;}
-    finally{clearTimeout(timer);external?.removeEventListener('abort',abort);controllers.delete(controller);release();if(!slots.active){warmup?.controller.abort();warmup=null;}}
+    finally{clearTimeout(timer);external?.removeEventListener('abort',abort);controllers.delete(controller);release();if(!slots.active&&!images.active){warmup?.controller.abort();warmup=null;}}
   }
   async function runTurn({model,history=[],input,text,tools=[],turnOptions={},signal,onDelta,onReasoning,onToolCall,onFirstOutput,image=false,outputDir}){
     const models=await initialize(signal),selected=model||models.find(m=>m.default)?.id.slice(6)||models[0]?.id.slice(6);
@@ -230,11 +233,11 @@ export function createCodexProvider({base,executable,home,runtime=createCodexRun
       const {bytes,extension}=checkedImage(data);writeFileSync(join(outputDir,'image.'+extension),bytes,{flag:'wx',mode:0o600});
       return {created:Math.floor(Date.now()/1000),data:[{b64_json:bytes.toString('base64')}],...(result.usage?{usage:result.usage}:{})};
       }finally{await result.release();}
-    },signal);
+    },signal,true);
   }
   async function snapshot(){
     if(!runtime.enabled())return {accounts:[],models:[],error:null};
-    const state=await status(),account=codexPoolAccount(state,slots.active);
+    const state=await status(),account=codexPoolAccount(state,slots.active+images.active);
     const available=account?.status==='ready'&&!account.quotaError&&!account.modelsError;
     return {accounts:account?[account]:[],models:account?state.models.map(model=>({...model,availableAccounts:available?1:0})):[],error:state.error?.message||null};
   }

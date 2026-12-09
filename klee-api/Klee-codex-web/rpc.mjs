@@ -4,7 +4,8 @@ import {ApiError} from '../app/http.mjs';
 export const canceled = () => new ApiError('Codex 请求已取消',499,'request_canceled');
 
 /** 只传递结构化结果；运行时 stderr 和原始 RPC 错误不进入页面或日志。 */
-export function createCodexRpc({executable,args=['app-server','--stdio'],env,cwd,timeoutMs=30000,maxFrameBytes=64*1024*1024}={}) {
+export function createCodexRpc({executable,args=['app-server','--stdio'],env,cwd,timeoutMs=30000,maxFrameBytes=64*1024*1024,maxPending=256}={}) {
+  if(!Number.isSafeInteger(maxPending)||maxPending<0)throw new ApiError('无效的 Codex RPC 并发上限',500,'invalid_config');
   let child,starting,sequence=0,buffer='',closed=false;
   const pending=new Map(),listeners=new Set(),lifetimes=new Map(),toolHandlers=new Set();
   let serverRequests=0;
@@ -40,7 +41,7 @@ export function createCodexRpc({executable,args=['app-server','--stdio'],env,cwd
   }
   function call(method,params={}, {signal,timeout=timeoutMs}={}) {
     if(signal?.aborted)return Promise.reject(canceled());
-    if(pending.size>=256)return Promise.reject(error('Codex 管理请求过多','codex_rpc_busy'));
+    if(maxPending>0&&pending.size>=maxPending)return Promise.reject(error('Codex 管理请求过多','codex_rpc_busy'));
     return new Promise((resolve,reject)=>{
       const id=++sequence;
       const finish=(callback,value)=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);pending.delete(id);callback(value);};

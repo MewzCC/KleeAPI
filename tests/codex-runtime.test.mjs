@@ -15,6 +15,12 @@ test('Codex RPC initializes once and preserves interleaved notifications',async 
   assert.equal(events.filter(event=>event.method==='notice').length,2);
   assert.match((await rpc.start()).userAgent,/0\.171/);
 });
+
+test('Codex RPC can serve more than 1000 concurrent management calls when the limit is disabled',async t=>{
+ const rpc=client(t,{maxPending:0,timeoutMs:10000});
+ const values=await Promise.all(Array.from({length:1100},(_,index)=>rpc.request('echo',{index})));
+ assert.equal(values.length,1100);assert.equal(values[1099].index,1099);
+});
 test('Codex RPC bounds waiting and never exposes upstream error text',async t=>{
   const rpc=client(t);
   await assert.rejects(rpc.request('failure',{}),error=>error.code==='codex_rpc_error'&&!error.message.includes('secret'));

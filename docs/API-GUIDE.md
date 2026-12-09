@@ -119,7 +119,7 @@ Authorization: Bearer klee-YOUR_API_KEY
 
 网关目录与自动模型候选列表统一显示新前缀。已有自动组、配置别名目标和旧客户端请求中的 `trae/`、`workbuddy/`、`qoder/` ID 会自动映射到新 ID，保留原有区域与模型名。Codex 的统一网关与专属入口均显示 `Klee-C/`，旧 `codex/` 请求仍兼容。WorkBuddy、Trae、Qoder 平台直连模型 ID 不变。
 
-网关按账号验证通用余额或明确无限额度；未确认用途的专属资源包不计为所有模型通用的额度。额度未知、零余额、账号失效或停用时跳过。元数据有短期缓存，最终资格仍由平台在派发前再次检查。统一网关全部模型请求共享 3 个并发名额，文本和生图合计计算；同一账号允许最多 3 个号池请求。第四个网关请求立即返回 HTTP 429 `concurrency_limit`，不进入等待队列。名额从读取请求到响应结束持续占用，成功、失败、超时或取消后释放。单条请求仍受五分钟上限约束；客户端断开会取消对应上游请求。管理和模型目录读取不占用模型名额。
+网关按账号验证通用余额或明确无限额度；未确认用途的专属资源包不计为所有模型通用的额度。额度未知、零余额、账号失效或停用时跳过。元数据有短期缓存，最终资格仍由平台在派发前再次检查。统一网关文本请求共享 3 个并发名额，同一账号允许最多 3 个文本号池请求。第四个文本请求立即返回 HTTP 429 `concurrency_limit`，不进入等待队列。Codex 生图独立使用 `codex.imageConcurrency` 配置的名额，默认 1000，`0` 表示不设本地上限，达到上限返回 429 `image_concurrency_limit`。名额从读取请求到响应结束持续占用，成功、失败、超时或取消后释放。单条请求仍受五分钟上限约束；客户端断开会取消对应上游请求。管理和模型目录读取不占用模型名额。
 
 普通模型与静态别名只对明确未开始生成的可重试拒绝切换账号，最多尝试三个不同账号；账号达到并发上限时返回 `account_busy`，不等待它释放。此模式下超时、断流及不确定错误不重试。客户端自身的超时若短于网关上限，会先取消生成。并行请求重叠时，平台总余额差无法准确归属于单条请求，因此不生成余额差额估算；上游明确返回的积分与 Token 用量仍会记录。
 
@@ -152,7 +152,7 @@ Qoder 返回资源限制 `10605` 时，网关将同一地区的该模型冷却 3
 
 ## 对话参数
 
-聊天请求体上限默认是 32 MiB，按整份 JSON 的 UTF-8 字节数计算，包括历史消息、工具定义和内联附件。需要调大时，在 `klee-config.json` 顶层设置 `"chatRequestMaxMiB": 64`，保留原有配置，然后重启 KleeAPI。允许 1–128 的整数，适用于统一网关和平台直连的 `/v1/chat/completions`。超出上限返回 HTTP 413 `body_too_large`。模型的上下文容量由上游决定。
+聊天请求体上限默认是 32 MiB，按整份 JSON 的 UTF-8 字节数计算，包括历史消息、工具定义和内联附件。需要调大时，在 `klee-config.json` 顶层设置 `"chatRequestMaxMiB": 64`，保留原有配置，然后重启 KleeAPI。允许 1–128 的整数，适用于统一网关和平台直连的 `/v1/chat/completions` 与 `/v1/responses`。超出上限返回 HTTP 413 `body_too_large`。模型的上下文容量由上游决定。
 
 ```json
 {
@@ -177,6 +177,26 @@ Qoder 返回资源限制 `10605` 时，网关将同一地区的该模型冷却 3
 | `temperature` / `top_p` | number，可选 | WorkBuddy、Trae 随请求转交上游；Qoder 当前未映射这两个字段，不能用于控制 Qoder 采样。 |
 
 扩展字段是否生效以对应适配器和上游模型为准。Qoder 图片消息要求模型具备视觉能力，图片通过 `data:` URL 内联。
+
+## Responses 接口（所有对话模型）
+
+统一网关 `POST /v1/responses` 支持 WorkBuddy、Trae、Qoder、ChatGPT/Codex 的全部对话模型，也支持现有自动模型组、业务别名和无歧义裸模型名。WorkBuddy、Trae、Qoder 的平台直连端口同样提供 `/v1/responses`，沿用各自 API Key 和当前选中账号。`/codex/v1/responses` 仍只接入 ChatGPT/Codex。生图模型继续使用 `/v1/images/generations`。
+
+两种协议共用原有账号调度、自动切换、并发限制及调用统计，不额外调用模型。Responses 不会增加上游模型本身没有的工具、视觉或推理能力。
+
+```json
+{
+  "model": "Klee-Q/cn/目录中的模型名",
+  "input": "你好，请介绍你自己",
+  "stream": true,
+  "store": false,
+  "max_output_tokens": 512
+}
+```
+
+`input` 可为文本或完整历史数组；支持 `instructions`、消息、内联图片、`function_call`、`function_call_output` 及可见推理摘要。函数工具由客户端执行，下一轮把原始 `input`、上次 `output` 和对应工具结果一起提交。仅支持无状态调用，`previous_response_id`、`store=true`、加密推理续接、服务端内置工具会返回 400。
+
+非 Codex 模型的 `max_output_tokens` 转为 `max_tokens`，`reasoning.effort` 转为 `reasoning_effort`，`text.format` 转为 Chat 的 `response_format`，其他已支持参数按平台能力处理。Codex 仍遵循下方的限制，不能设置输出 Token 上限。流式响应使用 `response.*` 事件：正常完成为 `response.completed`，达到输出上限为 `response.incomplete`，已输出后的失败为 `response.failed`。开始有效输出后不跨模型重试，避免拼接不同模型的结果。
 
 ## Windows PowerShell 示例
 
@@ -219,7 +239,7 @@ curl 'http://127.0.0.1:18887/v1/chat/completions' \
 - 模型不可用：重新刷新当前账号的模型目录，并复制完整模型 ID。
 - 缺少参数或 JSON 无效：检查 `model`、非空 `messages`、字段类型及 JSON 格式。
 - 上游额度、认证、限流或活动错误：根据返回信息检查官方账号。平台直连不会自动重试或换号。
-- 网关最多同时执行 3 个模型请求，超出立即返回 429 `concurrency_limit`；账号名额已满或冷却中会返回 `account_busy`，上游也可能独立限流。504 表示请求超时；503 表示没有可确认合格的账号；404 表示模型未知或裸 ID 存在歧义。查看网关页的平台错误和账号资格说明，必要时刷新号池。网关只按上面的严格条件换号，平台直连不自动换号。
+- 网关最多同时执行 3 个文本请求，超出立即返回 429 `concurrency_limit`；Codex 生图使用独立配置的名额。账号名额已满或冷却中会返回 `account_busy`，上游也可能独立限流。504 表示请求超时；503 表示没有可确认合格的账号；404 表示模型未知或裸 ID 存在歧义。查看网关页的平台错误和账号资格说明，必要时刷新号池。网关只按上面的严格条件换号，平台直连不自动换号。
 
 
 ## ChatGPT / Codex
@@ -243,7 +263,7 @@ curl 'http://127.0.0.1:18887/v1/chat/completions' \
 | `POST /codex/v1/images/generations` | ChatGPT 专属单张文生图 |
 | `GET /v1/models` | 登录后加入 `Klee-C/<真实模型ID>` 与生图桥接模型 |
 | `POST /v1/chat/completions` | 使用显式 `Klee-C/` 文本模型 |
-| `POST /v1/responses` | 与专属 Responses 入口相同，仅支持 Codex 模型 |
+| `POST /v1/responses` | 全平台对话模型的统一 Responses 入口 |
 | `POST /v1/images/generations` | 单张文生图，返回 `data[0].b64_json` |
 
 上述接口都需要网关 Key。Chat Completions 支持文本、用户图片、客户端函数工具、推理设置及 JSON Schema 输出。消息角色支持 `system`、`developer`、`user`、`assistant`、`tool`，最后一条为用户消息或完整工具结果。每次请求新建独立受限会话，之前的消息、工具调用 ID 和结果通过运行时原始记录注入；调用方须传回完整上下文。
@@ -283,7 +303,7 @@ $result = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:18887/v1/images/
 
 网关返回的图片也保留在 `Gateway-Chat/data/Gateway/codex/output/<任务ID>/`。Codex 调用统计只保存模型、结果和已确认的 Token 等元数据，不保存提示词、图片 Base64 或 OAuth 凭据。限额窗口不换算为平台积分。
 
-GPT 文本与生图可在独立临时线程并行，合计最多 3 个同时运行；`/v1` 和 `/codex/v1` 与其他网关模型共享这 3 个名额。超出立即返回 429 `concurrency_limit`，不排队；直接调用桥接提供方时对应错误码为 `codex_concurrency_limit`。取消和超时只停止对应回合，不影响其他线程，不由桥接自动重试。更换登录或退出指定账号时若该账号有任务正在执行，返回 `codex_busy`；其他账号的任务不受影响。网页登录因共用官方回调端口同一时间只发起一个，新增账号时已有账号仍可对话。
+GPT 文本与生图可在独立临时线程并行。`/v1` 和 `/codex/v1` 的文本请求与其他网关文本共享 3 个名额，超出立即返回 429 `concurrency_limit`，直接调用桥接提供方时对应错误码为 `codex_concurrency_limit`。Codex 生图不占用文本名额，两个生图接口共用独立上限；在根目录 `klee-config.json` 配置 `{"codex":{"imageConcurrency":1000}}`，默认 1000，设为 `0` 不设本地上限，保存并重启网关后生效。必须为非负安全整数，超出正整数上限返回 429 `image_concurrency_limit`，直接调用桥接提供方时为 `codex_image_concurrency_limit`，不排队。状态接口新增 `textInFlight`、`imageInFlight`、`imageConcurrencyLimit`，`inFlight` 是两类任务总数，`concurrencyLimit` 仍表示文本上限。官方额度、上游限流和资源限制仍然生效。取消和超时只停止对应回合，不影响其他线程，不由桥接自动重试。更换登录或退出指定账号时若该账号有任务正在执行，返回 `codex_busy`；其他账号的任务不受影响。网页登录因共用官方回调端口同一时间只发起一个，新增账号时已有账号仍可对话。
 
 | 错误码 | 处理方式 |
 | --- | --- |
@@ -306,4 +326,4 @@ GPT 文本与生图可在独立临时线程并行，合计最多 3 个同时运�
 
 `GET /api/codex/status` 的 `accounts` 数组逐账号返回安全状态；顶层 `account`、`rateLimits`、`quotaWindows` 保持 null，避免将多个账号混成一个余额。账号行中的 `account.plan`、`quotaWindows.fiveHour`、`quotaWindows.weekly` 与重置时间均属于该账号；重复身份标记 `duplicateOf` 并排除调度。未知额度不会当作满额。
 
-文本和生图由 GPT 号池选择已启用、支持所选模型且额度可确认的账号，优先分配给当前负载少、近期较少使用的账号。调用开始后不因失败、取消、超时或限流自动换号重试；日志中的 `account` 记录实际处理请求的账号，全部账号仍共享网关总计 3 个并行名额。`codex_no_available_account` 表示没有满足条件的账号，请逐项检查授权、启停、模型权限和独立额度。
+文本和生图由 GPT 号池选择已启用、支持所选模型且额度可确认的账号，优先分配给当前负载少、近期较少使用的账号。调用开始后不因失败、取消、超时或限流自动换号重试；日志中的 `account` 记录实际处理请求的账号。全部账号合计共享网关 3 个文本并发名额和独立配置的生图名额，生图不受单账号 3 个文本请求的限制。`codex_no_available_account` 表示没有满足条件的账号，请逐项检查授权、启停、模型权限和独立额度。

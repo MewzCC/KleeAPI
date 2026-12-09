@@ -74,7 +74,7 @@ defineExpose({state,error,reading,refresh})
       <el-alert v-if="!session.keys.gateway" title="先在连接设置中保存网关 API Key，再登录 ChatGPT。" type="info" :closable="false" />
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <el-alert v-if="state?.error && safe(state.error.message) !== error" :title="safe(state.error.message)" type="warning" :closable="false" />
-      <p class="muted codex-account-intro">每个账号独立保存授权、套餐和额度。对话与生图共享 3 个并发名额。</p>
+      <p class="muted codex-account-intro">每个账号独立保存授权、套餐和额度。文本对话最多 {{ state?.concurrencyLimit ?? 3 }} 个并发；生图{{ state?.imageConcurrencyLimit === 0 ? '不设本地并发上限' : '最多 ' + (state?.imageConcurrencyLimit ?? 1000) + ' 个并发' }}，独立计算。</p>
       <div class="codex-account-toolbar"><el-button type="primary" :disabled="!session.keys.gateway || pending || !!busy" :loading="busy==='login'" @click="action('login')"><ConsoleIcon v-if="busy!=='login'" name="add" :size="16" />添加 ChatGPT 账号</el-button><span class="muted">已连接 {{ connected.length }} 个账号</span></div>
       <section v-if="preparingLogin || pending" class="codex-auth-status" role="status" aria-live="polite" aria-label="ChatGPT 网页授权状态">
         <div class="codex-auth-heading"><div class="codex-auth-title"><ConsoleIcon name="key" :size="20" /><h3>{{ pending ? '等待完成网页授权' : '正在准备网页登录' }}</h3></div><el-tag :type="pending ? 'warning' : 'info'" effect="plain">{{ pending ? '等待授权' : '准备中' }}</el-tag></div>

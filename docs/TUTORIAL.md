@@ -410,4 +410,16 @@ node --test tests/codex-protocol.test.mjs
 Remove-Item Env:KLEE_CODEX_PROTOCOL_TEST
 ```
 
-网关对话与生图最多同时执行 3 个请求，含 ChatGPT 专属 `/codex/v1` 接口。可以在多个客户端或对话中同时使用；第 4 个请求返回 HTTP 429 `concurrency_limit`，请等一个请求完成后重试。取消一个请求不会停止其他并行请求；上游账号仍可能独立限流。
+网关文本对话最多同时执行 3 个请求，含 ChatGPT 专属 `/codex/v1` 接口；第 4 个文本请求返回 HTTP 429 `concurrency_limit`。Codex 生图使用独立名额，默认 1000 个并发，两个生图接口共用该上限。取消一个请求不会停止其他并行请求；上游账号仍可能独立限流。
+
+在项目根目录的 `klee-config.json` 合并以下配置，保存并重启网关后生效（保留文件中的其他设置）：
+
+```json
+{
+  "codex": {
+    "imageConcurrency": 1000
+  }
+}
+```
+
+`imageConcurrency` 接受非负安全整数：`0` 表示不设本地并发上限，正整数表示所有 GPT 账号合计的生图并发上限。达到上限立即返回 HTTP 429 `image_concurrency_limit`，不排队。此配置仅控制本地接入，不增加官方额度、不解除上游限流；实际吞吐仍取决于官方运行时、账号和机器资源。Windows、Linux 和 Docker 使用同一配置项，Docker 编辑其持久化配置文件后重启容器。
