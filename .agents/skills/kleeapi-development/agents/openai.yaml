@@ -1,0 +1,4 @@
+interface:
+  display_name: "KleeAPI 开发规范"
+  short_description: "规范 KleeAPI 代码、模型 ID、账号隔离、验证与 Git 提交"
+  default_prompt: "请使用 $kleeapi-development 完成本次 KleeAPI 修改，遵循项目代码与提交规范，并报告实际验证结果。"
