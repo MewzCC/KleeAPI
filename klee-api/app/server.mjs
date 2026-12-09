@@ -26,22 +26,10 @@ export async function createService({platform,base=root,adapter=adapters[platfor
   if(!adapter||!Object.hasOwn(folder,platform))throw Error('Unknown platform');
   const config=loadConfig(base),port=config.ports[platform],dir=join(base,folder[platform]+'-Chat','data',folder[platform]);
   const store=await new AccountStore({platform,dir,normalize:adapter.normalize,protectKey}).init();
-  const sharedDeviceFile=join(dir,'checkin-device.json');
   function deviceContext(input){
     if(!input||![1,2].includes(input.reqSource)||typeof input.deviceId!=='string'||!input.deviceId.trim()||!/^[\x20-\x7e]{1,512}$/.test(input.deviceId))return null;
     return Object.fromEntries(deviceFields.filter(field=>field==='reqSource'||typeof input[field]==='string'&&/^[\x20-\x7e]{1,512}$/.test(input[field])).map(field=>[field,input[field]]));
   }
-  let sharedDevice=null;
-  if(platform==='trae'){
-    try{sharedDevice=deviceContext(JSON.parse(readFileSync(sharedDeviceFile,'utf8')));}catch{}
-    sharedDevice??=deviceContext(store.state.accounts.find(account=>account.desktopBound===true));
-    if(sharedDevice)atomicWrite(sharedDeviceFile,JSON.stringify(sharedDevice));
-  }
-  const withSharedDevice=account=>{
-    const result={...account};
-    for(const field of deviceFields)delete result[field];
-    return {...result,...sharedDevice};
-  };
   const pending=new Map(),refreshing=new Map();let checking=false,modelCache=null,callbackAvailable=false;
   const pool=createPool({platform,store,adapter,fresh});
   const origins=new Set(Object.values(config.ports).flatMap(p=>['http://127.0.0.1:'+p,'http://localhost:'+p]));
@@ -59,7 +47,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     if(!refreshing.has(account.uid))refreshing.set(account.uid,(async()=>{
       const original=structuredClone(account),changes=await adapter.refresh(account,options),next={...account,...changes};
       // 令牌刷新未修改的设备字段交给当前存储，避免覆盖刷新期间刚同步的绑定。
-      for(const key of deviceFields)if(next[key]===original[key])delete next[key];
+      for(const key of [...deviceFields,'machineId','devicePrivateKey','deviceRegistered','oauthClientId'])if(next[key]===original[key])delete next[key];
       return store.saveRefreshed(original,next);
     })().finally(()=>refreshing.delete(account.uid)));
     return refreshing.get(account.uid);
@@ -125,7 +113,6 @@ export async function createService({platform,base=root,adapter=adapters[platfor
   const checkinReads=new Map();
   /** Qoder 只共享同一凭据正在执行的查询，领取前后的复查始终直接请求上游。 */
   function readCheckin(account){
-    if(platform==='trae'&&sharedDevice)account=withSharedDevice(account);
     if(platform!=='qoder')return adapter.checkin(account);
     const key=JSON.stringify([account.uid,account.region,account.providerUid,account.deviceToken,account.accessToken]);
     if(!checkinReads.has(key)){
@@ -156,7 +143,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
   async function checkinStatus(){
     const accounts=await mapAccountReads(async summary=>{
       const row={...summary,checkedIn:null,status:'unknown',message:'签到状态尚未确认'};
-      if(platform==='trae')row.checkinDeviceReady=!!sharedDevice;
+      if(platform==='trae')row.checkinDeviceReady=summary.deviceRegistered===true||summary.desktopBound===true;
       if(!summary.enabled){row.status='skipped';row.message='账号已停用';return row;}
       try{
         const account=await fresh(store.get(summary.uid)),daily=await readCheckin(account);
@@ -164,7 +151,6 @@ export async function createService({platform,base=root,adapter=adapters[platfor
         if(typeof daily?.checkedIn==='boolean')row.checkedIn=daily.checkedIn;
         if(typeof daily?.deviceCheckedIn==='boolean')row.deviceCheckedIn=daily.deviceCheckedIn;
         if(daily?.checkedIn===true){row.status='already';row.message=platform==='qoder'?'本轮已签到':'今日已签到';}
-        else if(platform==='trae'&&daily?.deviceCheckedIn===true){row.status='skipped';row.message='本机设备今日已领取，此账号今日未签到';}
         else if(daily?.enabled===false){row.status='no_activity';row.message='当前没有可领取的签到活动';}
         else if(daily?.enabled===true&&daily?.checkedIn===false){row.status='available';row.message=platform==='qoder'?'本轮未签到':'今日未签到';}
       }catch(error){checkinFailure(row,platform==='qoder'&&upstreamUnauthorized(error)?deviceReauth():error instanceof ApiError?error:new Error('签到状态查询失败，请稍后刷新'));}
@@ -173,16 +159,11 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     return {platform,fetchedAt:Date.now(),accounts};
   }
 
-  async function checkinOne(input,{confirmBalance=false,poolSweep=false,device=null}={}){
+  async function checkinOne(input,{confirmBalance=false,poolSweep=false}={}){
     const result={uid:input.uid,nickname:input.nickname,region:input.region,status:'failed',checkedIn:null,message:'签到失败',balanceBefore:null,balanceAfter:null};
     if(input.enabled===false)return {...result,status:'skipped',message:'账号已停用'};
     let account;try{
       let initial=await fresh(input);
-      if(device){
-        initial={...initial};
-        for(const field of deviceFields)delete initial[field];
-        Object.assign(initial,device);
-      }
       if(poolSweep)account=initial;
       const {account:authorized,data:before}=await readWithDeviceRecovery(initial,current=>adapter.checkin(current));
       account=authorized;
@@ -190,7 +171,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
       if(poolSweep&&typeof before.deviceCheckedIn==='boolean')result.deviceCheckedIn=before.deviceCheckedIn;
       for(const key of ['reward','campaignId','startsAt','endsAt'])if(before[key]!==undefined)result[key]=before[key];
       if(before.checkedIn){result.status='already';result.message='今日已签到';}
-      else if(poolSweep&&before.deviceCheckedIn===true){result.status='skipped';result.message='本机设备今日已领取';}
+      else if(poolSweep&&before.deviceCheckedIn===true){checkinFailure(result,new ApiError('签到设备今日已领取，当前账号未确认签到',502,'trae_9095'));}
       else if(!before.enabled){result.status='no_activity';result.message='当前没有可领取的签到活动';}
       else if(poolSweep&&(before.checkedIn!==false||before.enabled!==true)){result.status='unknown';result.message='签到状态尚未确认';}
       else{
@@ -235,32 +216,24 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     if(checking)throw new ApiError('签到正在进行，请等待本次结果',409);
     checking=true;
     try{
-      let device=sharedDevice;
-      if(accountId!==undefined){
-        const reference=store.get(accountId);
-        device=reference.desktopBound===true?deviceContext(reference):null;
-      }
-      if(!device)throw new ApiError('请先同步一次本机设备，所有账号签到会共用此设备身份',409,'trae_device_binding_required');
+      // 兼容旧脚本的 accountId 参数，只校验账号存在，不再借用它的设备。
+      if(accountId!==undefined)store.get(accountId);
       const accounts=[];
-      let stopped=false;
       const summaries=targetUid?[store.list().find(account=>account.uid===targetUid)]:store.list();
       if(targetUid&&!summaries[0])throw new ApiError('账号不存在',404);
       for(const {uid,nickname} of summaries){
         const account=store.state.accounts.find(item=>item.uid===uid);
         let reason;
-        if(stopped)reason='本机设备今日已领取，批次已停止';
-        else if(!account)reason='账号已删除';
+        if(!account)reason='账号已删除';
         else if(account.enabled===false)reason='账号已停用';
-        else if(typeof account.refreshToken!=='string'||!account.refreshToken.trim())reason='缺少刷新令牌';
         if(reason){
-          accounts.push({uid,nickname,enabled:account?.enabled!==false,status:'skipped',checkedIn:null,message:reason,...(stopped?{errorCode:'trae_device_batch_stopped'}:{})});
+          accounts.push({uid,nickname,enabled:account?.enabled!==false,status:'skipped',checkedIn:null,message:reason});
           continue;
         }
-        const result=await checkinOne(structuredClone(account),{confirmBalance:true,poolSweep:true,device});
+        const result=await checkinOne(structuredClone(account),{confirmBalance:true,poolSweep:true});
         accounts.push({...result,enabled:true});
-        stopped=result.deviceCheckedIn===true||result.errorCode==='trae_9095';
       }
-      return {platform,fetchedAt:Date.now(),accounts,stopped};
+      return {platform,fetchedAt:Date.now(),accounts,stopped:false};
     }finally{checking=false;}
   }
 
@@ -314,7 +287,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
       if(req.method==='POST'&&path==='/api/key/local')return await localKey(req,res,origins,()=>store.apiKey,value=>store.replaceKey(value,store.apiKey));
       if(!store.authorized(token(req)))throw new ApiError('API Key 无效',401,'invalid_api_key');
       if(req.method==='POST'&&path==='/api/onboarding')return json(res,200,saveOnboarding(base,platform,await readBody(req,4096)));
-      if(req.method==='GET'&&path==='/api/accounts')return json(res,200,{accounts:store.list().map(account=>platform==='trae'?{...account,checkinDeviceReady:!!sharedDevice}:account),activeUid:store.state.activeUid,warning:store.warning||undefined});
+      if(req.method==='GET'&&path==='/api/accounts')return json(res,200,{accounts:store.list().map(account=>platform==='trae'?{...account,checkinDeviceReady:account.deviceRegistered===true||account.desktopBound===true}:account),activeUid:store.state.activeUid,warning:store.warning||undefined});
       if(req.method==='POST'&&path==='/api/key'){const body=await readBody(req,4096);store.replaceKey(body.apiKey,token(req));return json(res,200,{ok:true});}
       if(req.method==='POST'&&path==='/api/accounts/import'){const body=await readBody(req,6*1024*1024);return json(res,200,await importAccount(body.json));}
       if(req.method==='POST'&&path==='/api/accounts/desktop'){if(!adapter.desktop)throw new ApiError('此平台不支持读取桌面登录');return json(res,200,await importAccount(await adapter.desktop()));}
@@ -330,14 +303,10 @@ export async function createService({platform,base=root,adapter=adapters[platfor
           await readBody(req,4096);
           const old=store.get(uid),binding=await adapter.syncDevice(old);
           if(typeof binding?.deviceId!=='string'||!binding.deviceId||![1,2].includes(binding.reqSource))throw new ApiError('官方设备信息无效',502);
+          if(platform==='trae'&&!deviceContext(binding))throw new ApiError('本机设备信息无效',502);
+          if(platform==='trae'&&old.deviceRegistered&&binding.deviceId!==old.deviceId)throw new ApiError('此账号已绑定独立授权设备，无需同步另一台设备；如需更换，请重新官方登录',409,'trae_device_identity_mismatch');
           const changes=Object.fromEntries(deviceFields.filter(key=>binding[key]!==undefined).map(key=>[key,binding[key]]));
           await store.saveRefreshed(old,{...changes,uid,...(platform==='trae'?{desktopBound:true}:{})});pool.invalidate(uid);
-          if(platform==='trae'){
-            const context=deviceContext(binding);
-            if(!context)throw new ApiError('本机设备信息无效',502);
-            atomicWrite(sharedDeviceFile,JSON.stringify(context));
-            sharedDevice=context;
-          }
           return json(res,200,{ok:true,account:store.list().find(a=>a.uid===uid)});
           }finally{checking=false;}
         }

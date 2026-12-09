@@ -11,7 +11,7 @@ import { loadConfig } from './klee-api/app/config.mjs';
 
 try {
   const [accountId, ...extra] = process.argv.slice(2);
-  if (extra.length) throw new Error('用法：bash signin.sh [设备参考账号 ID]');
+  if (extra.length) throw new Error('用法：bash signin.sh [旧版兼容账号 ID，可省略]');
   const { ports } = loadConfig();
   const key = (await readFile('Trae-Chat/data/Trae/api-key.txt', 'utf8')).trim();
   if (!key) throw new Error('Trae 服务 Key 为空，请先启动 KleeAPI。');
@@ -29,7 +29,6 @@ try {
     console.log(row.uid + ' · ' + row.message + balance + (row.balanceError ? ' · ' + row.balanceError : ''));
     if (['failed', 'pending', 'unknown'].includes(row.status) || row.balanceError) process.exitCode = 1;
   }
-  if (result.stopped) console.log('本机设备今日已领取，批次已停止。');
 } catch (error) {
   console.error(error.code === 'ENOENT' || error.cause?.code === 'ECONNREFUSED'
     ? '请先启动当前目录的 KleeAPI Trae 服务。'

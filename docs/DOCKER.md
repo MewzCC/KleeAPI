@@ -52,7 +52,7 @@ docker compose exec app codex --version
 docker compose exec app qodercli --version
 ```
 
-Qoder 身份组件由官方 CLI 提供和初始化，使用容器用户的 HOME；版本检查本身不保证已初始化身份组件。需要时执行 `docker compose exec app qodercli` 并按官方交互完成初始化，或在 Compose 的 environment 中添加 `QODER_RUNTIME_INFO` / `QODERCN_RUNTIME_INFO` 的容器内官方可执行文件绝对路径。Trae 的本机设备同步要求同一环境中已登录的官方桌面客户端，普通无桌面容器不具备此设备注册能力，因此 Trae 签到仍有这个限制，不能用网页授权替代。真实账号的额度、模型和登录流程需自行在目标环境确认。
+Qoder 身份组件由官方 CLI 提供和初始化，使用容器用户的 HOME；版本检查本身不保证已初始化身份组件。需要时执行 `docker compose exec app qodercli` 并按官方交互完成初始化，或在 Compose 的 environment 中添加 `QODER_RUNTIME_INFO` / `QODERCN_RUNTIME_INFO` 的容器内官方可执行文件绝对路径。Trae 的可选本机设备同步仍要求同一环境中已登录的官方桌面客户端。批量签到已改为每账号独立的授权设备，不再要求容器内安装桌面客户端；仍需有效授权，领取成功以平台状态和实际到账为准。真实账号的额度、模型和登录流程需自行在目标环境确认。
 
 ## 数据、图片与更新
 

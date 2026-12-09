@@ -34,6 +34,12 @@ Windows Docker Desktop 使用 Linux containers，Linux 服务器使用 Docker En
 
 > 请按 `docs/AGENT-DEPLOY.md` 在当前目标机完整部署 KleeAPI。先确认源码版本、Docker Linux 引擎和现有实例，保留已有数据及 Windows 原生服务；构建后完成隔离验收，再启动正式 Compose 项目并验证 healthy、管理页面和鉴权。保持本机端口绑定及网络隔离。账号授权由用户在官方流程完成，付费调用遵循用户授权。持续处理到验收通过或有明确阻塞，最后报告实际入口、镜像、数据卷、测试结果和待用户完成的步骤。
 
+## 公开模型与额度展示网站
+
+服务器只部署静态 HTML/CSS/JS，展示模型目录、操作教程、平台剩余额度及独立的 GPT 5 小时/周额度；KleeAPI 和账号仍留在自己的 Windows 电脑。见 **[公开展示站 Agent 部署指南](docs/WEBSITE-AGENT.md)**，内含可直接交给服务器 Agent 的任务、[二次元 HTML 模板](docs/website/index.html)、本机只读数据桥，以及 HTTPS、加密隧道、脱敏、缓存和防刷验收步骤。公开网站不提供聊天、生图或管理接口，前端不接触真实 Key。
+
+本机展示桥的后台任务、自启、巡检恢复及暂停方法见 [Windows 常驻维护](docs/WEBSITE-RESIDENT.md)。本机配置和状态保存在已忽略的 `runtime/website-service/`，不要放入公开网站或部署包。
+
 ## 可以做什么
 
 | 功能 | 说明 |

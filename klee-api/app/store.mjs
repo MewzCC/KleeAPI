@@ -275,7 +275,7 @@ export class AccountStore {
       credits: typeof a.credits === "number" ? a.credits : null,
       source: a.source || "bound",
       ...(this.platform === "trae"
-        ? { desktopBound: a.desktopBound === true }
+        ? { desktopBound: a.desktopBound === true, deviceRegistered: a.deviceRegistered === true }
         : {}),
       status:
         a.enabled === false

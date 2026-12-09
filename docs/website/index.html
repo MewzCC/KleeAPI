@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="KleeAPI 模型补给站：模型目录、接入教程、Klee 剩余额度与 ChatGPT 独立额度。">
+  <title>KleeAPI · 模型补给站</title>
+  <link rel="stylesheet" href="./site.css">
+  <script src="./site.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#models">跳到模型目录</a>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="flower" viewBox="0 0 24 24"><path d="M12 8C5-2-2 8 8 12-2 19 8 26 12 16c7 10 17 0 4-4C26 5 16-2 12 8Z" fill="currentColor"/><circle cx="12" cy="12" r="2.3" fill="white"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="3"/><path d="M15 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6Z"/><path d="m8 12 3 3 5-6"/></symbol>
+  </svg>
+  <header class="topbar wrap">
+    <a class="brand" href="#" aria-label="KleeAPI 首页"><span class="brand-icon"><svg><use href="#flower"/></svg></span><span>KleeAPI<small>模型补给站</small></span></a>
+    <nav aria-label="主导航"><a href="#models">模型目录</a><a href="#guide">操作教程</a><a href="#platforms">Klee 状态</a><a href="#gpt">GPT 额度</a></nav>
+    <span class="read-only"><svg><use href="#shield"/></svg>只读展示</span>
+  </header>
+  <main>
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <span class="bookmark"><svg><use href="#flower"/></svg>给每一次灵感，一点模型补给</span>
+        <h1 id="hero-title">灵感就位，<br>随时开聊。</h1>
+        <p class="hero-intro">发现可用模型，查看平台额度，<br class="desktop-break">把喜欢的 AI 接入你熟悉的客户端。</p>
+        <div class="hero-actions"><a class="button primary" href="#models">翻开模型目录<svg><use href="#arrow"/></svg></a><a class="button subtle" href="#guide">第一次接入？看这里</a></div>
+        <div class="hero-foot"><span class="mini-flower">✦</span> Klee-W / Klee-T / Klee-Q / GPT<span class="scribble">你的灵感同伴</span></div>
+      </div>
+      <div class="hero-art">
+        <span class="orbit orbit-one" aria-hidden="true">✧</span><span class="orbit orbit-two" aria-hidden="true">✦</span>
+        <span class="art-note">今天也要，<br>创造一点新东西。</span>
+        <svg class="navigator" viewBox="0 0 480 420" role="img" aria-label="抱着模型手册的原创二次元导航员插画">
+          <ellipse cx="254" cy="377" rx="151" ry="19" fill="#d9e8e4"/>
+          <path d="M113 151c-13-93 48-126 114-111 80-25 143 24 137 112l-19 154H115Z" fill="#bbb6d8" stroke="#5d547d" stroke-width="3"/>
+          <path d="M136 139c-43 26-43 130-69 175 32 9 61-11 82-46M327 141c47 26 46 141 78 169-45 10-64-18-82-42" fill="#d6cfee" stroke="#5d547d" stroke-width="3"/>
+          <path d="M150 123c-3 38-6 94 14 119 37 45 101 46 140 0 24-28 20-76 14-119Z" fill="#fff0e6" stroke="#5d547d" stroke-width="3"/>
+          <path d="M132 158c3-62 20-105 90-105 73 0 110 32 111 104-30-7-57-28-67-55-1 23-18 45-42 55l-4-39c-20 29-45 42-88 40Z" fill="#e1dcf3" stroke="#5d547d" stroke-width="3"/>
+          <path d="M158 152c21-13 35-31 47-53M282 78c25 16 40 42 43 62M134 189c-3 54-2 103-21 133M337 180c4 61 7 112 26 145" fill="none" stroke="#b9add8" stroke-width="5" stroke-linecap="round"/>
+          <path d="m183 170 18-5m62 0 18 5" fill="none" stroke="#5d547d" stroke-width="3" stroke-linecap="round"/>
+          <ellipse cx="192" cy="190" rx="11" ry="18" fill="#66547f"/><ellipse cx="273" cy="190" rx="11" ry="18" fill="#66547f"/>
+          <ellipse cx="194" cy="195" rx="7" ry="9" fill="#bb83a2"/><ellipse cx="275" cy="195" rx="7" ry="9" fill="#bb83a2"/>
+          <circle cx="188" cy="183" r="4" fill="white"/><circle cx="269" cy="183" r="4" fill="white"/>
+          <path d="m178 174 5 3m77 0 5-3" stroke="#5d547d" stroke-width="3" stroke-linecap="round"/>
+          <ellipse cx="166" cy="215" rx="15" ry="7" fill="#f5bec6"/><ellipse cx="298" cy="215" rx="15" ry="7" fill="#f5bec6"/>
+          <path d="M223 219q9 13 19 0" fill="none" stroke="#b76a7f" stroke-width="3" stroke-linecap="round"/>
+          <path d="M209 250v20h48v-20" fill="#fff0e6" stroke="#5d547d" stroke-width="3"/>
+          <path d="M153 282q26-22 58-20l21 29 24-29q42 1 61 20l24 87H124Z" fill="#fcfaff" stroke="#5d547d" stroke-width="3"/>
+          <path d="m173 272 27-7 32 26-29 25-30-44m115 0-29-8-27 27 26 25 30-44" fill="#d9eae5" stroke="#5d547d" stroke-width="2.5"/>
+          <path d="m229 288-26 18 24 10 6-12 7 12 25-10-28-18Z" fill="#cd6d91" stroke="#945574" stroke-width="2"/>
+          <path d="m138 305-34 47 35 18 29-38m144-27 40 46-29 21-34-41" fill="#fcfaff" stroke="#5d547d" stroke-width="3"/>
+          <path d="m145 314 20 10m147-12-18 12" stroke="#c5bddc" stroke-width="3"/>
+          <g transform="rotate(-7 234 336)"><rect x="152" y="290" width="159" height="97" rx="10" fill="#da8ca6" stroke="#6c5579" stroke-width="3"/><rect x="162" y="298" width="139" height="78" rx="5" fill="#fff4ec"/><path d="M231 299v75" stroke="#e6c5d0" stroke-width="2"/><path d="M174 314h43m-43 12h32m33-12h43m-43 12h31" stroke="#b8c9c6" stroke-width="4" stroke-linecap="round"/><path d="m195 342 5 10 11 1-8 8 2 10-10-5-10 5 2-10-8-8 11-1Z" fill="#e2b2a5"/><path d="M245 345h34m-34 11h27" stroke="#d6c9dd" stroke-width="4" stroke-linecap="round"/></g>
+          <path d="M141 342c-15-12-22-6-15 4-15-3-21 3-10 11l22 12 18-17" fill="#fff0e6" stroke="#5d547d" stroke-width="2.5"/>
+          <path d="M316 340c15-12 22-6 15 4 15-3 21 3 10 11l-22 12-18-17" fill="#fff0e6" stroke="#5d547d" stroke-width="2.5"/>
+          <path d="M132 122c-26-2-35-21-23-35 8-10 23-7 29 3 3-19 23-24 32-11 8 13-4 29-38 43Z" fill="#cf7996" stroke="#945574" stroke-width="3"/>
+          <circle cx="133" cy="114" r="8" fill="#f4d9b2" stroke="#945574" stroke-width="2"/>
+          <path d="m338 67 5 11 13 2-10 9 2 13-11-6-11 6 2-13-10-9 14-2Z" fill="#efd4a4" stroke="#b69162" stroke-width="2"/>
+        </svg>
+        <span class="art-ticket"><svg><use href="#flower"/></svg>模型手册 · 随时查阅</span>
+      </div>
+    </section>
+    <div class="wrap"><div class="data-banner" id="data-banner" role="status"><span class="status-dot"></span><span id="data-state">正在读取展示数据…</span><time id="updated-at"></time></div></div>
+    <section class="wrap section" id="platforms" aria-labelledby="platform-title">
+      <div class="section-heading"><div><span class="section-kicker">补给状态</span><h2 id="platform-title">Klee 还有多少额度？</h2></div><p>各 Klee 通道按区域、计量单位分别汇总。<br>未知余额单独标注，不计入已知合计。</p></div>
+      <div id="platform-grid" class="platform-grid" aria-live="polite"></div>
+      <p class="fineprint">状态来自账号与额度快照，表示本站接入状态，不代表平台官方 SLA 或实际请求必定成功。</p>
+    </section>
+    <section class="wrap section gpt-section" id="gpt" aria-labelledby="gpt-title">
+      <div class="section-heading"><div><span class="section-kicker">独立额度窗口</span><h2 id="gpt-title">GPT 的专属补给</h2></div><span class="gpt-label">Klee-C / GPT</span></div>
+      <p class="section-intro">5 小时与周额度按匿名通道独立展示，不与其他 Klee 通道积分相加。缺失窗口保持未知。</p>
+      <div id="gpt-grid" class="gpt-grid" aria-live="polite"></div>
+      <p class="fineprint">这是 Codex 使用窗口，文本和生图可能共享额度。重置后以平台新快照为准。</p>
+    </section>
+    <section class="wrap section" id="models" aria-labelledby="models-title">
+      <div class="section-heading"><div><span class="section-kicker">挑选你的灵感同伴</span><h2 id="models-title">模型目录</h2></div><span class="catalog-total" id="model-total">正在读取目录</span></div>
+      <div class="catalog-controls"><div class="model-filters" role="group" aria-label="筛选 Klee 通道"><button type="button" class="selected" data-platform="all" aria-pressed="true">全部</button><button type="button" data-platform="Klee-W" aria-pressed="false">Klee-W</button><button type="button" data-platform="Klee-T" aria-pressed="false">Klee-T</button><button type="button" data-platform="Klee-Q" aria-pressed="false">Klee-Q</button><button type="button" data-platform="Klee-C" aria-pressed="false">GPT</button></div><label class="search-box"><svg><use href="#search"/></svg><input id="model-search" type="search" maxlength="120" placeholder="搜索名称或完整模型 ID" aria-label="搜索模型"></label></div>
+      <div class="catalog-scroll" tabindex="0" role="region" aria-label="模型目录表格"><table><thead><tr><th scope="col">模型</th><th scope="col">完整模型 ID</th><th scope="col">Klee 通道</th><th scope="col">接入状态</th></tr></thead><tbody id="model-rows"></tbody></table></div>
+      <p id="model-empty" class="empty" hidden>没有找到匹配的模型，试试其他关键词。</p>
+      <div class="catalog-footer"><p>复制完整 ID 到客户端。本站不提供在线调用。</p><div class="pagination"><button type="button" id="prev-page" aria-label="上一页模型">上一页</button><span id="page-label">1 / 1</span><button type="button" id="next-page" aria-label="下一页模型">下一页</button></div></div>
+    </section>
+    <section class="guide-band" id="guide" aria-labelledby="guide-title"><div class="wrap section">
+      <div class="section-heading"><div><span class="section-kicker">从这里开始</span><h2 id="guide-title">第一次接入，也很简单。</h2></div><p>准备客户端、授权地址和自己的 Key。<br>Key 只填写在你信任的客户端里。</p></div>
+      <div class="guide-steps">
+        <article><span class="step-number">1</span><h3>获取接入配置</h3><p>向站点管理员获取你有权限使用的 Base URL 和独立 Key。展示站的域名不等于调用地址。</p></article>
+        <article><span class="step-number">2</span><h3>挑一个模型</h3><p>在上方按 Klee 通道筛选，复制完整模型 ID。前缀与区域也是 ID 的一部分，请一并保留。</p></article>
+        <article><span class="step-number">3</span><h3>填入客户端</h3><p>选择 OpenAI 兼容服务，填写地址、Key 和模型 ID。GPT 专属接入地址由管理员另外提供。</p></article>
+        <article><span class="step-number">4</span><h3>发送一条测试消息</h3><p>在自己的客户端发送简短问题，确认返回。真实调用会消耗额度，遇到限流请稍后重试。</p></article>
+      </div>
+      <div class="guide-details"><details><summary>完整模型 ID 怎么看？</summary><p>例如 <code>Klee-T/cn/模型名</code>。Klee 通道前缀、区域与模型名共同组成完整 ID，请直接复制目录中的内容，避免自行删改。</p></details><details><summary>为什么额度未知，或模型暂不可用？</summary><p>本机服务断线、账号授权失效、额度查询失败或快照超过 5 分钟时，数据会显示未知。缺失窗口不代表满额，请等待管理员检查并同步。</p></details><details><summary>我应该把 Key 填到这个页面吗？</summary><p>不需要。这里是公开的只读目录，没有登录、充值、聊天或生图功能。请勿向陌生网站提交 Key、账号密码或授权文件。</p></details></div>
+    </div></section>
+  </main>
+  <footer class="wrap footer"><a class="brand footer-brand" href="#"><span class="brand-icon"><svg><use href="#flower"/></svg></span><span>KleeAPI<small>愿每个灵感，都能顺利出发。</small></span></a><p>公开展示模型与额度快照<br>页面每分钟读取一次，时间按浏览器当地时区显示。</p></footer>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <noscript><p class="noscript">请启用 JavaScript 以查看模型目录与额度。操作教程仍可直接阅读。</p></noscript>
+</body>
+</html>

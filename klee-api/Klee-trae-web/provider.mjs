@@ -1,4 +1,4 @@
-import {randomBytes} from 'node:crypto';
+import {randomBytes, createHash, generateKeyPairSync, createPrivateKey, createPublicKey, sign} from 'node:crypto';
 import {requestJSON, upstreamFetch, ApiError} from '../app/http.mjs';
 import {ugDeviceContext, localDeviceContext, syncDevice} from './device.mjs';
 
@@ -6,6 +6,9 @@ const AGENT = 'https://trae-api-cn.mchost.guru';
 const OAUTH = 'https://api.trae.com.cn';
 const UG = 'https://api.trae.cn';
 const CLIENT_ID = 'en1oxy7wnw8j9n';
+const DEVICE_CLIENT_ID = 'ono9krqynydwx5';
+const DEVICE_EXCHANGE = '/trae/api/v3/oauth/ExchangeToken';
+const DEVICE_VERSION = '3.3.100';
 const VERSION = '0.1.52';
 const oauthHeaders = {'Content-Type':'application/json', Accept:'application/json', 'User-Agent':`Trae/${VERSION}`};
 const text = value => value == null ? '' : String(value);
@@ -19,11 +22,11 @@ const milliseconds = value => {
  */
 function checked(data, requireCode = false) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new ApiError('Trae 返回了无效数据', 502, 'upstream_error');
-  const code = data.code ?? data.Code;
+  const code = data.code ?? data.Code ?? data.ResponseMetadata?.Error?.Code ?? data.Error?.Code;
   if ((code != null && Number(code) !== 0) || data.ResponseMetadata?.Error || data.Error) {
     const crowded = '当前参与用户太多，请稍后再试';
     const checkinRejection = data.message === crowded ? crowded : '平台拒绝本次签到';
-    const messages = {9074:checkinRejection + '。奖励未确认到账',9095:'此设备今日已签到，当前账号未确认领取；请核对官方签到记录',1001:'登录已失效，请在账号管理中重新登录'};
+    const messages = {9074:checkinRejection + '。奖励未确认到账',9004:'此设备今日已签到，当前账号未确认领取；请核对官方签到记录',9095:'此设备今日已签到，当前账号未确认领取；请核对官方签到记录',1001:'登录已失效，请在账号管理中重新登录'};
     throw new ApiError(`Trae 拒绝请求（${text(code ?? 'error')}）：${messages[code] || '请在官方客户端核对'}`, code == 1001 ? 401 : 502, `trae_${code ?? 'error'}`);
   }
   if (requireCode && code == null) throw new ApiError('领取响应缺少业务码，请核对官方签到记录', 502, 'upstream_error');
@@ -89,7 +92,7 @@ function readInput(input) {
 function accountFields(input) {
   const reqSource = input.reqSource ?? input.req_source ?? 2;
   if (![1,2].includes(reqSource)) throw new ApiError('Trae reqSource 只能为 1（IDE）或 2（SOLO）');
-  return {
+  const account = {
     uid:text(input.uid ?? input.UserID), nickname:text(input.nickname ?? input.ScreenName), region:'cn',
     accessToken:text(input.accessToken ?? input.access_token ?? input.Token),
     refreshToken:text(input.refreshToken ?? input.refresh_token ?? input.RefreshToken),
@@ -100,8 +103,33 @@ function accountFields(input) {
     deviceBrand:text(input.deviceBrand ?? input.x_device_brand), deviceType:text(input.deviceType ?? input.x_device_type),
     osVersion:text(input.osVersion ?? input.x_os_version), appVersion:text(input.appVersion ?? input.x_app_version),
     reqSource,
+    devicePrivateKey:text(input.devicePrivateKey),
+    deviceRegistered:input.deviceRegistered===true,
+    oauthClientId:text(input.oauthClientId) || CLIENT_ID,
   };
+  if (account.oauthClientId && ![CLIENT_ID,DEVICE_CLIENT_ID].includes(account.oauthClientId)) throw new ApiError('Trae OAuth 客户端信息无效');
+  if (account.deviceRegistered || account.devicePrivateKey) deviceKey(account);
+  return account;
 }
+
+function deviceKey(account) {
+  try {
+    if (!account.deviceRegistered || !/^[1-9][0-9]{14,29}$/.test(account.deviceId) || account.oauthClientId !== DEVICE_CLIENT_ID || typeof account.devicePrivateKey !== 'string' || account.devicePrivateKey.length > 8192) throw Error();
+    const key = createPrivateKey(account.devicePrivateKey);
+    if (key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails?.namedCurve !== 'prime256v1') throw Error();
+    return key;
+  } catch { throw new ApiError('Trae 设备凭证无效，请使用官方登录重新授权',409,'trae_device_reauth_required'); }
+}
+
+function exchangedAccount(account, data) {
+  const result = checked(data).Result;
+  if (!result?.Token) throw new ApiError('Trae 授权响应缺少令牌，请重新登录',401,'refresh_failed');
+  let expiresAt = milliseconds(result.TokenExpireAt);
+  if ((!expiresAt || expiresAt <= Date.now()) && Number(result.TokenExpireDuration) > 0) expiresAt = Date.now() + Number(result.TokenExpireDuration) * 1000;
+  return {...account,accessToken:result.Token,refreshToken:result.RefreshToken || account.refreshToken,expiresAt};
+}
+
+const deviceOAuthHeaders = account => ({...oauthHeaders,'X-Cloudide-Token':'','X-Device-Id':account.deviceId,'X-Platform-Code':'IDE_PC','X-App-Id':'6eefa01c-1036-4c7e-9ca5-d891f63bfcd8'});
 
 function headers(account, kind = 'solo', stream = false) {
   const h = {...oauthHeaders};
@@ -137,15 +165,20 @@ async function post(host, path, account, body = {}, kind = 'solo') {
 async function refresh(account) {
   validateAccountSource(account);
   if (!account.refreshToken) throw new ApiError('账号缺少 refreshToken，请重新登录', 401);
-  const data = checked(await requestJSON(OAUTH + '/cloudide/api/v3/trae/oauth/ExchangeToken', {
+  if (account.deviceRegistered || account.devicePrivateKey) {
+    const key = deviceKey(account),Timestamp = Math.floor(Date.now()/1000),Nonce = randomBytes(16).toString('hex');
+    const message = ['POST',DEVICE_EXCHANGE,DEVICE_CLIENT_ID,account.refreshToken,Timestamp,Nonce].join('\n');
+    const Signature = sign('sha256',Buffer.from(message),{key,dsaEncoding:'ieee-p1363'}).toString('base64');
+    const data = await requestJSON(OAUTH + DEVICE_EXCHANGE,{method:'POST',headers:deviceOAuthHeaders(account),body:{
+      ClientID:DEVICE_CLIENT_ID,RefreshToken:account.refreshToken,DeviceID:account.deviceId,PlatformCode:'IDE_PC',DeviceProof:{Signature,Timestamp,Nonce},
+    }});
+    return exchangedAccount(account,data);
+  }
+  const data = await requestJSON(OAUTH + '/cloudide/api/v3/trae/oauth/ExchangeToken', {
     method:'POST', headers:oauthHeaders,
-    body:{ClientID:CLIENT_ID, RefreshToken:account.refreshToken, ClientSecret:'-', UserID:''},
-  }));
-  const result = data.Result;
-  if (!result?.Token) throw new ApiError('Trae 刷新失败：响应缺少令牌，请重新登录', 401, 'refresh_failed');
-  let expiresAt = milliseconds(result.TokenExpireAt);
-  if ((!expiresAt || expiresAt <= Date.now()) && Number(result.TokenExpireDuration) > 0) expiresAt = Date.now() + Number(result.TokenExpireDuration) * 1000;
-  return {...account, accessToken:result.Token, refreshToken:result.RefreshToken || account.refreshToken, expiresAt};
+    body:{ClientID:account.oauthClientId || CLIENT_ID, RefreshToken:account.refreshToken, ClientSecret:'-', UserID:''},
+  });
+  return exchangedAccount(account,data);
 }
 
 async function identify(account) {
@@ -209,20 +242,24 @@ async function quota(account) {
   return {remaining, limit:unlimited ? null : limit, used, unlimited, packages, unit:'积分'};
 }
 
-async function checkin(account) {
-  // 官方签到协议区分 IDE(1) 和 SOLO(2)；本项目网页登录使用 SOLO，不更换账号设备身份。
+function checkinRequest(account) {
   const reqSource = account.reqSource ?? 2;
   if (![1,2].includes(reqSource)) throw new ApiError('Trae 签到请求来源无效');
-  const data = await post(UG, '/trae/api/v2/ug/checkin_credits/status', account, {req_source:reqSource}, 'ug');
+  if (account.deviceRegistered) { deviceKey(account); return {account,body:{}}; }
+  return {account,body:{req_source:reqSource}};
+}
+
+async function checkin(account) {
+  const request = checkinRequest(account);
+  const data = await post(UG, '/trae/api/v2/ug/checkin_credits/status', request.account, request.body, 'ug');
   if (typeof data.checked_in !== 'boolean' || typeof data.enable !== 'boolean') throw new ApiError('Trae 签到状态字段缺失', 502);
   return {checkedIn:data.checked_in, enabled:data.enable, reward:data.credits ?? null,
     ...(typeof data.did_checked_in==='boolean'?{deviceCheckedIn:data.did_checked_in}:{})};
 }
 
 async function claim(account) {
-  const reqSource = account.reqSource ?? 2;
-  if (![1,2].includes(reqSource)) throw new ApiError('Trae 签到请求来源无效');
-  const data = checked(await post(UG, '/trae/api/v2/ug/checkin_credits/claim', account, {req_source:reqSource}, 'ug'), true);
+  const request = checkinRequest(account);
+  const data = checked(await post(UG, '/trae/api/v2/ug/checkin_credits/claim', request.account, request.body, 'ug'), true);
   return {claimed:true, reward:data.credits ?? null};
 }
 
@@ -233,17 +270,22 @@ async function startLogin({region = 'cn', callbackURL = 'http://127.0.0.1:18080/
   if (region !== 'cn') throw new ApiError('Trae 适配器仅支持中国区');
   const callback = new URL(callbackURL);
   if (callback.origin !== 'http://127.0.0.1:18080' || callback.pathname !== '/authorize' || callback.search || callback.hash || callback.username || callback.password) throw new ApiError('Trae 登录回调必须使用本机 18080 端口');
-  const machineId = randomBytes(16).toString('hex'), deviceId = randomBytes(16).toString('hex');
-  const deviceContext = await localDeviceContext({reqSource:2, deviceId});
-  const state = deviceId.slice(-16);
+  const machineId = randomBytes(16).toString('hex');
+  const deviceId = (BigInt('0x'+randomBytes(8).toString('hex')) % 900000000000000n + 100000000000000n).toString();
+  const {privateKey} = generateKeyPairSync('ec',{namedCurve:'prime256v1',privateKeyEncoding:{type:'pkcs8',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}});
+  const codeVerifier = randomBytes(32).toString('base64url');
+  const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
+  const deviceContext = await localDeviceContext({reqSource:1, deviceId});
+  const state = randomBytes(16).toString('hex');
   const url = new URL('https://www.trae.cn/authorization');
   url.search = new URLSearchParams({
-    login_version:'1', auth_from:'solo', login_channel:'native_ide', plugin_version:'2.3.62834',
-    auth_type:'local', client_id:CLIENT_ID, redirect:'0', login_trace_id:state, auth_callback_url:callbackURL,
+    login_version:'1', auth_from:'trae', login_channel:'native_ide', plugin_version:'2.3.83560',
+    auth_type:'local', client_id:DEVICE_CLIENT_ID, redirect:'0', login_trace_id:state, auth_callback_url:callbackURL,
     machine_id:machineId, device_id:deviceId, x_device_id:deviceId, x_machine_id:machineId,
-    x_device_brand:deviceContext.deviceBrand || '', x_device_type:deviceContext.deviceType || '', x_os_version:deviceContext.osVersion || '', x_app_version:deviceContext.appVersion || VERSION, x_app_type:'stable',
+    x_device_brand:deviceContext.deviceBrand || '', x_device_type:deviceContext.deviceType || '', x_os_version:deviceContext.osVersion || '', x_app_version:deviceContext.appVersion || DEVICE_VERSION, x_app_type:'stable',
+    code_challenge:codeChallenge,code_challenge_method:'S256',channel_name:'common',x_env:'',
   }).toString();
-  return {url:url.href, state, machineId, deviceId, deviceContext, callbackURL};
+  return {url:url.href,state,machineId,deviceId,deviceContext,callbackURL,codeVerifier,devicePrivateKey:privateKey};
 }
 
 /**
@@ -263,6 +305,24 @@ function matchesCallback(pending, rawURL) {
 
 async function completeLogin(pending, rawURL) {
   if (!matchesCallback(pending, rawURL)) throw new ApiError('登录回调与当前登录请求不匹配', 400, 'invalid_callback');
+  const query = new URL(rawURL).searchParams;
+  if (pending.codeVerifier) {
+    let host;try { host = new URL(query.get('host') || OAUTH); } catch { throw new ApiError('登录回调 API 地址无效',400,'invalid_callback'); }
+    if (![OAUTH,UG].includes(host.origin) || host.pathname !== '/' || host.username || host.password || host.search || host.hash) throw new ApiError('登录回调 API 地址无效',400,'invalid_callback');
+    const info = jsonParameter(query.get('authCodeInfo'));
+    const code = info.AuthCode || query.get('code');
+    if (typeof code !== 'string' || !code || code.length > 4096) throw new ApiError('登录回调缺少授权码，请重新官方登录',400,'invalid_callback');
+    let account = {...pending.deviceContext,deviceId:pending.deviceId,machineId:pending.machineId,devicePrivateKey:pending.devicePrivateKey,deviceRegistered:true,oauthClientId:DEVICE_CLIENT_ID,reqSource:1,region:'cn',domain:'trae.cn',endpoint:OAUTH};
+    const publicKey = createPublicKey(deviceKey(account)).export({type:'spki',format:'pem'});
+    const version = account.appVersion || DEVICE_VERSION;
+    const data = await requestJSON(host.origin + DEVICE_EXCHANGE,{method:'POST',headers:deviceOAuthHeaders(account),body:{
+      ClientID:DEVICE_CLIENT_ID,AuthCode:code,CodeVerifier:pending.codeVerifier,IDEVersion:version,
+      DeviceInfo:{DeviceID:account.deviceId,MachineID:account.machineId,PlatformCode:'IDE_PC',DeviceType:'PC',DeviceName:'',DeviceModel:'',ClientVersion:version,DevicePublicKey:publicKey,DeviceBrand:'',DeviceCPU:'',OSInfo:'',OSVersion:''},
+    }});
+    account = exchangedAccount(account,data);
+    if (!account.refreshToken) throw new ApiError('Trae 授权响应缺少刷新令牌，请重新登录',502,'refresh_failed');
+    return identify(account);
+  }
   let account = accountFields(readInput(rawURL));
   account.machineId = pending.machineId;
   account.deviceId = pending.deviceId;

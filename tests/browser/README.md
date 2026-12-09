@@ -1,5 +1,7 @@
 # 控制台离线浏览器检查
 
+公开静态展示站检查：先在项目根目录运行 `$env:KLEE_SITE_PORT='18990'; $env:KLEE_SITE_PREVIEW='1'; node deploy/website/server.mjs`，然后用独立 CLI 会话打开 `http://127.0.0.1:18990/` 并运行 `tests/browser/check-public-website.js`。浏览器检查自行拦截只读请求使用测试夹具，不使用真实 Key 或付费调用；日常预览读取真实数据，不含演示账号。覆盖 Klee 标识、未接入状态、模型筛选/复制、GPT 窗口、过期/断线、XSS 与严格 CSP。配套接口测试：`node --test tests/website-public.test.mjs`。
+
 Codex 模型前缀专项检查：`npx --yes --package @playwright/cli@0.1.24 playwright-cli run-code --filename=tests/browser/check-codex-model-prefix.js`。使用独立离线 mock，验证 `Klee-C/` 模型目录、复制 ID、选择模型后的流式测试请求，以及生图模型不进入文本目录；不调用真实账号。
 
 先构建前端并启动本地管理器，再使用独立的 Playwright CLI 浏览器会话。每项检查前重新安装 mock，避免上一项的领取结果影响下一项。所有 API / v1 请求由 mock 响应，外网请求一律取消；不使用真实账号、Key 或真实签到。

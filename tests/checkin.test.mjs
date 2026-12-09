@@ -84,8 +84,8 @@ test('platform targeted checkin preserves selected account and exposes actionabl
     quota: async () => ({ remaining: 5 }),
     claim: async a => {
       assert.equal(a.accessToken, 'second-token');
-      assert.equal(a.deviceId, 'local-device');
-      assert.equal(a.reqSource, 1);
+      assert.equal(a.deviceId, 'web-device');
+      assert.equal(a.reqSource, 2);
       claimed.push(a.uid);
       if (claimed.length > 1) { confirmed = true; return; }
       throw new ApiError('Trae 拒绝本次签到（9074），奖励未确认到账。', 502, 'trae_9074');
@@ -97,16 +97,13 @@ test('platform targeted checkin preserves selected account and exposes actionabl
   await service.store.save({ uid: 'second', accessToken: 'second-token', refreshToken: 'refresh', deviceId: 'web-device', reqSource: 2, enabled: true }, false);
   await new Promise(resolve => service.server.listen(0, '127.0.0.1', resolve));
   const request = body => localRequest(service.server, body, service.store.apiKey, '127.0.0.1:17864');
-  assert.equal((await request({ uid: 'second' })).status, 409);
-  assert.deepEqual(claimed, []);
-  await localRequest(service.server, {}, service.store.apiKey, '127.0.0.1:17864', '/api/accounts/first/device');
   const { data } = await request({ uid: 'second' });
   assert.deepEqual(claimed, ['second']);
   assert.equal(service.store.state.activeUid, 'first');
   assert.equal(data.accounts[0].status, 'failed');
   assert.equal(data.accounts[0].errorCode, 'trae_9074');
   assert.equal(data.accounts[0].checkedIn, false);
-  assert.match(data.accounts[0].hint, /稍后刷新签到状态/);
+  assert.match(data.accounts[0].hint, /重新使用「官方登录」建立设备绑定/);
   assert.doesNotMatch(data.accounts[0].hint, /同步本机设备/);
   const retried = await request({ uid: 'second' });
   assert.equal(retried.data.accounts[0].status, 'claimed');
@@ -118,7 +115,7 @@ test('platform targeted checkin preserves selected account and exposes actionabl
   assert.equal((await request({ all: 'yes' })).status, 400);
 });
 
-test('Trae desktop batch shares one saved device with web-only accounts and survives reauthorization and restart', async t => {
+test('Trae legacy desktop batch uses each saved identity and survives reauthorization and restart without sync', async t => {
   const base = await mkdtemp(join(tmpdir(), 'klee-desktop-checkin-'));
   const claimed = new Map();
   const adapter = {
@@ -127,8 +124,8 @@ test('Trae desktop batch shares one saved device with web-only accounts and surv
     checkin: async account => ({ enabled: true, checkedIn: claimed.has(account.uid), reward: 100 }),
     quota: async account => ({ remaining: claimed.has(account.uid) && account.uid === 'first' ? 100.25 : 0.25 }),
     claim: async account => {
-      assert.equal(account.deviceId, 'local-device');
-      assert.equal(account.reqSource, 1);
+      assert.equal(account.deviceId, 'web');
+      assert.equal(account.reqSource, 2);
       claimed.set(account.uid, true);
     },
   };
@@ -138,10 +135,8 @@ test('Trae desktop batch shares one saved device with web-only accounts and surv
   await new Promise(resolve => service.server.listen(0, '127.0.0.1', resolve));
   const request = (body, path) => localRequest(service.server, body, service.store.apiKey, '127.0.0.1:17864', path);
   const batch = () => request({ all: true }, '/api/checkin/desktop');
-  assert.equal((await batch()).status, 409);
   assert.equal((await request({ uid: 'first' }, '/api/checkin/desktop')).status, 400);
-  assert.equal((await request({}, '/api/accounts/first/device')).data.account.desktopBound, true);
-  await request({ json: { uid: 'web', accessToken: 'fake', desktopBound: true } }, '/api/accounts/import');
+  await request({ json: { uid: 'web', accessToken: 'fake', enabled: false, desktopBound: true } }, '/api/accounts/import');
   assert.equal(service.store.get('web').desktopBound, false);
   const result = await batch();
   assert.equal(result.status, 200);
@@ -149,7 +144,7 @@ test('Trae desktop batch shares one saved device with web-only accounts and surv
   assert.deepEqual(result.data.accounts.map(a => [a.status, a.balanceBefore, a.balanceAfter, a.message]), [
     ['claimed', 0.25, 100.25, '签到已确认，积分余额增加 100'],
     ['claimed', 0.25, 0.25, '签到已确认，到账金额待核对'],
-    ['skipped', undefined, undefined, '缺少刷新令牌'],
+    ['skipped', undefined, undefined, '账号已停用'],
   ]);
   assert.equal(service.store.state.activeUid, 'web');
   assert.equal(service.store.get('second').deviceId, 'web');
@@ -162,12 +157,12 @@ test('Trae desktop batch shares one saved device with web-only accounts and surv
   t.after(() => restarted.close());
   await new Promise(resolve => restarted.server.listen(0, '127.0.0.1', resolve));
   const saved = await localRequest(restarted.server, undefined, restarted.store.apiKey, '127.0.0.1:17864', '/api/accounts');
-  assert.ok(saved.data.accounts.every(a => a.checkinDeviceReady));
+  assert.ok(saved.data.accounts.every(a => a.checkinDeviceReady === false));
   const resumed = await localRequest(restarted.server, { uid: 'second' }, restarted.store.apiKey, '127.0.0.1:17864');
   assert.equal(resumed.data.accounts[0].status, 'already');
 });
 
-test('Trae pool sweep uses one verified device with each account credential and stops after 9095', async t => {
+test('Trae pool sweep keeps per-account identities and continues after 9095 and device-used status', async t => {
   const base = await mkdtemp(join(tmpdir(), 'klee-pool-sweep-'));
   const claims = [], statusReads = [];
   const credited = new Set();
@@ -178,7 +173,7 @@ test('Trae pool sweep uses one verified device with each account credential and 
     checkin: async account => {
       statusReads.push(account.uid);
       assert.equal(account.accessToken, account.uid + '-token');
-      assert.equal(account.deviceId, 'local-device');
+      assert.equal(account.deviceId, account.uid === 'no-device' ? '' : account.uid === 'other-device' ? 'other-device' : 'local-device');
       if (account.uid === 'status-error') throw new ApiError('Trae 状态查询失败', 502);
       return { enabled: !['inactive', 'no-device', 'other-device', 'web-only'].includes(account.uid), checkedIn: account.uid === 'already' || credited.has(account.uid), deviceCheckedIn: deviceUsed, reward: 100 };
     },
@@ -205,15 +200,15 @@ test('Trae pool sweep uses one verified device with each account credential and 
   await new Promise(resolve => service.server.listen(0, '127.0.0.1', resolve));
   await localRequest(service.server, {}, service.store.apiKey, '127.0.0.1:17864', '/api/accounts/recover/device');
   const batch = body => localRequest(service.server, body, service.store.apiKey, '127.0.0.1:17864', '/api/checkin/pool');
-  assert.equal((await batch({ accountId: 'web-only' })).status, 409);
+  assert.equal((await batch({ accountId: 'missing' })).status, 404);
   const { status, data } = await batch({ accountId: 'recover' });
   assert.equal(status, 200);
-  assert.equal(data.stopped, true);
-  assert.deepEqual(claims, ['recover', 'rejected']);
-  assert.deepEqual(statusReads, ['no-device', 'other-device', 'web-only', 'inactive', 'already', 'status-error', 'recover', 'recover', 'rejected', 'rejected']);
-  assert.deepEqual(data.accounts.map(a => a.status), ['skipped', 'skipped', 'no_activity', 'no_activity', 'no_activity', 'no_activity', 'already', 'failed', 'claimed', 'failed', 'skipped']);
+  assert.equal(data.stopped, false);
+  assert.deepEqual(claims, ['no-refresh', 'recover', 'rejected', 'later']);
+  assert.deepEqual(statusReads, ['no-refresh', 'no-refresh', 'no-device', 'other-device', 'web-only', 'inactive', 'already', 'status-error', 'recover', 'recover', 'rejected', 'rejected', 'later', 'later']);
+  assert.deepEqual(data.accounts.map(a => a.status), ['skipped', 'claimed', 'no_activity', 'no_activity', 'no_activity', 'no_activity', 'already', 'failed', 'claimed', 'failed', 'claimed']);
   assert.equal(data.accounts.find(a => a.uid === 'rejected').errorCode, 'trae_9095');
-  assert.equal(data.accounts.at(-1).errorCode, 'trae_device_batch_stopped');
+  assert.equal(data.accounts.at(-1).errorCode, undefined);
   assert.equal(service.store.get('recover').credits, 100);
   assert.equal(service.store.get('status-error').credits, 0);
   const recovered = (await service.pool.snapshot()).accounts.find(a => a.uid === 'recover');
@@ -225,20 +220,20 @@ test('Trae pool sweep uses one verified device with each account credential and 
   deviceUsed = true;
   statusReads.length = 0;
   const stoppedByStatus = (await batch({ accountId: 'recover' })).data;
-  assert.equal(stoppedByStatus.stopped, true);
-  assert.deepEqual(statusReads, ['no-device']);
+  assert.equal(stoppedByStatus.stopped, false);
+  assert.deepEqual(statusReads, ['no-refresh', 'no-device', 'other-device', 'web-only', 'inactive', 'already', 'status-error', 'recover', 'rejected', 'later']);
   const first = stoppedByStatus.accounts.find(a => a.uid === 'no-device');
   assert.equal(first.deviceCheckedIn, true);
   assert.equal(first.checkedIn, false);
-  assert.equal(stoppedByStatus.accounts.at(-1).errorCode, 'trae_device_batch_stopped');
-  assert.deepEqual(claims, ['recover', 'rejected']);
+  assert.equal(first.status, 'failed');
+  assert.equal(first.errorCode, 'trae_9095');
+  assert.deepEqual(claims, ['no-refresh', 'recover', 'rejected', 'later']);
   const current = await localRequest(service.server, undefined, service.store.apiKey, '127.0.0.1:17864');
   const webStatus = current.data.accounts.find(a => a.uid === 'web-only');
-  assert.equal(webStatus.checkinDeviceReady, true);
+  assert.equal(webStatus.checkinDeviceReady, false);
   assert.equal(webStatus.checkedIn, false);
   assert.equal(webStatus.deviceCheckedIn, true);
-  assert.equal(webStatus.status, 'skipped');
-  assert.match(webStatus.message, /本机设备今日已领取/);
+  assert.equal(webStatus.status, 'no_activity');
 });
 
 test('Trae check-in schedule is based on Beijing time and advances to the next day after the slot', () => {
@@ -379,4 +374,17 @@ test('an in-flight token refresh cannot roll back a newly synced device binding'
   assert.equal(current.accessToken, 'new-token');
   assert.equal(current.reqSource, 1);
   assert.equal(current.deviceId, 'new-device');
+});
+
+test('native sync cannot overwrite a device-bound OAuth identity with another device', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'klee-signed-device-sync-'));
+  const adapter = {normalize:async a=>a,syncDevice:async()=>({reqSource:1,deviceId:'another-native-device'})};
+  const service = await createService({platform:'trae',base,adapter,protectKey:false,callback:false});
+  t.after(async()=>{await service.close();await rm(base,{recursive:true,force:true});});
+  await service.store.save({uid:'signed',accessToken:'original',deviceId:'registered-device',deviceRegistered:true,devicePrivateKey:'fixture-key',reqSource:1});
+  await new Promise(resolve=>service.server.listen(0,'127.0.0.1',resolve));
+  const result = await localRequest(service.server,{},service.store.apiKey,'127.0.0.1:17864','/api/accounts/signed/device');
+  assert.equal(result.status,409);
+  assert.equal(service.store.get('signed').deviceId,'registered-device');
+  assert.equal(service.store.get('signed').devicePrivateKey,'fixture-key');
 });

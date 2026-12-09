@@ -75,13 +75,12 @@ export function useWorkspace(p: Platform) {
       const targetPlatform = typeof target === 'object' ? target.platform : platform
       if (targetPlatform === 'codex') throw new Error('ChatGPT / Codex 不提供平台签到，请到对应入口查看额度。')
       const key = session.keys[p]
-      const desktopOnly = p === 'trae' && target === true
       const body = typeof target === 'object'
         ? { uid: target.uid, ...(p === 'gateway' ? { platform: targetPlatform } : {}) }
         : { all: target, ...(platform ? { platform } : {}) }
       const data = target === undefined
         ? await request<Snapshot>(p, kind === 'quota' ? '/api/monitor' : '/api/checkin')
-        : await post<Snapshot>(p, desktopOnly ? '/api/checkin/desktop' : '/api/checkin', body)
+        : await post<Snapshot>(p, '/api/checkin', body)
       if (key !== session.keys[p]) return
       if (!Array.isArray(data.accounts)) throw new Error('服务返回的账号数据无效。')
       data.fetchedAt ||= new Date().toISOString()
@@ -95,9 +94,9 @@ export function useWorkspace(p: Platform) {
         })
       } else if (target === undefined) checkins.value = data
       else {
-        checkins.value = mergeCheckins(checkins.value, data, { ...body, desktopOnly })
+        checkins.value = mergeCheckins(checkins.value, data, body)
         const failures = data.accounts.filter(a => ['failed', 'pending', 'unknown'].includes(a.status || '')).length + (data.platforms?.filter(x => x.error).length || 0)
-        if (data.stopped) ElMessage.warning('本机设备今日已领取，批次已停止。')
+        if (data.stopped) ElMessage.warning('本次批次已停止，请核对结果后重试。')
         else if (failures) ElMessage.warning('本次有未完成或待确认的签到，请查看下方结果。')
         else ElMessage.success('签到处理完成，结果已更新。')
       }

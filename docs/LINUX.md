@@ -56,7 +56,7 @@ ChatGPT/Codex 接入依赖可用的官方 Linux Codex CLI。按官方文档安�
 
 Qoder 按官方 Linux CLI/客户端说明安装并初始化身份组件；现有发现逻辑支持官方 CLI 的 `.qoder/.bin/runtime-info-linux-<arch>-...` 缓存、`/opt/Qoder/resources/umid/runtime-info` 和对应国内版目录。通过 `QODER_RUNTIME_INFO` 或 `QODERCN_RUNTIME_INFO` 可指定官方身份程序的绝对路径。环境变量应写入 systemd 的服务配置，文件必须可执行。`npm run setup:qoder` 是 Windows 身份组件安装命令，Linux 不使用它。
 
-Trae 本机设备同步在 Linux 查找 `$XDG_CONFIG_HOME`（须为绝对路径）或 `~/.config` 下的官方客户端配置，在 Windows 使用 `%APPDATA%`，在 macOS 使用 `~/Library/Application Support`。必须由运行 KleeAPI 的同一系统用户登录本机官方客户端，且账号一致。systemd 的独立 HOME 不会自动读取桌面用户的配置。无桌面客户端的服务器不能自动注册签到设备，网页登录只能完成账号授权，不能替代设备同步；此时 Trae 签到不可用，其余功能按账号权限运行。
+Trae 本机设备同步在 Linux 查找 `$XDG_CONFIG_HOME`（须为绝对路径）或 `~/.config` 下的官方客户端配置，在 Windows 使用 `%APPDATA%`，在 macOS 使用 `~/Library/Application Support`。必须由运行 KleeAPI 的同一系统用户登录本机官方客户端，且账号一致。systemd 的独立 HOME 不会自动读取桌面用户的配置。无桌面客户端的服务器无法同步官方客户端设备。多账号签到现在使用独立的授权设备上下文，不再强制要求本机设备同步；有效授权仍是前提，平台是否接受领取需实际核对。
 
 Codex 生成图片在本机保留 14 天，服务启动时及运行期间每天检查过期文件，关闭服务期间不执行清理。清理覆盖本项目的图片输出目录及各隔离账号的 CLI 生图附件，跳过检测到的符号链接，在删除前复核目录祖先、文件身份和修改时间，不清理账号凭据或其他业务文件。目录须仅由服务用户维护；这不是防御同用户恶意进程反复替换目录的安全隔离机制。单个文件被占用或无权限时继续清理其他文件，并在日志中报告。需要长期保留的图片请另存到输出目录之外。Windows 和 Linux 使用相同规则。
 

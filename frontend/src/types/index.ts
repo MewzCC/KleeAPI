@@ -10,6 +10,7 @@ export interface Account {
   checkinError?: string;
   expiresAt?: number | string; email?: string; plan?: string; source?: string; providerUid?: string;
   desktopBound?: boolean;
+  deviceRegistered?: boolean;
   checkinDeviceReady?: boolean;
   models?: (string | { id: string; name?: string })[]; quotaError?: string; modelsError?: string; inFlight?: number;
   checkedIn?: boolean | null; message?: string; reward?: number | string; balanceBefore?: number; balanceAfter?: number;
