@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { findRuntimeInfo } from "./runtime-info.mjs";
 import { requestJSON, upstreamFetch, ApiError } from "../app/http.mjs";
 import { encodeBody, cosyHeaders, chatBody, openaiResponse } from "./codec.mjs";
+import { credentialRefreshWindowMs } from "../app/config.mjs";
 
 const SITES = {
   cn: {
@@ -278,7 +279,7 @@ async function refresh(account, { deviceOnly = false } = {}) {
       refreshWarning: "",
     };
   }
-  const due = (t) => !t || t <= Date.now() + 5 * 60 * 1000;
+  const due = (t) => !t || t < Date.now() + credentialRefreshWindowMs;
   const needsDevice =
     !!account.deviceRefreshToken &&
     (due(account.deviceExpiresAt) || !account.refreshToken);

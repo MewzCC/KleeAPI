@@ -813,6 +813,7 @@ export async function createGateway({
       if (autoGroup && !res.headersSent) failure.attempts = record.routeAttempts;
       record.httpStatus = failure instanceof ApiError ? failure.status : 502;
       record.errorCode = failure instanceof ApiError ? logLabel(failure.code) : "gateway_error";
+      if(failure instanceof ApiError&&failure.code==='invalid_upstream_response')record.errorMessage=logLabel(failure.message).slice(0,240);
       record.status = record.httpStatus === 499 ? "canceled" : "failed";
       if(output&&res.headersSent&&!res.destroyed){await output.fail(failure);return;}
       throw failure;
@@ -989,7 +990,19 @@ export async function createGateway({
       if (req.method === "POST" && ['/v1/chat/completions','/v1/responses'].includes(path)) {
         const responses=path==='/v1/responses',input=await readBody(req, config.chatRequestMaxBytes);
         if(responses&&typeof input?.model==='string'&&normalizeGatewayModel(input.model).startsWith('Klee-C/'))return await codex.completion(req,res,input,false,true);
-        const body=responses?responsesRequest(input):input;
+        let body;
+        try{body=responses?responsesRequest(input):input;}
+        catch(error){
+          if(responses&&error instanceof ApiError){
+            const target=typeof input?.model==='string'?normalizeGatewayModel(input.model):'',match=/^Klee-([WTQ])\/(cn|global)\//.exec(target);
+            const valueType=value=>value===null?'null':Array.isArray(value)?'array':typeof value;
+            const reasoning=input?.reasoning,reasoningObject=reasoning&&typeof reasoning==='object'&&!Array.isArray(reasoning);
+            const fields=reasoningObject?Object.keys(reasoning).slice(0,16).map(key=>({name:/^[A-Za-z_][A-Za-z0-9_]{0,47}$/.test(key)?key:'[非标准字段名]',type:valueType(reasoning[key])})):[];
+            // Validation failures never dispatch a model or capture request contents.
+            usageLog.add({id:randomUUID(),startedAt:Date.now(),model:logLabel(target),upstreamModel:null,platform:match?{W:'workbuddy',T:'trae',Q:'qoder'}[match[1]]:null,region:match?.[2]||null,account:null,stream:input?.stream===true,attempts:0,status:'failed',httpStatus:error.status,errorCode:logLabel(error.code),errorMessage:logLabel(error.message).slice(0,240),stage:'request_validation',reasoningDetails:{type:valueType(reasoning),fields},durationMs:0,...usageFields(null)},null,null,usageLog.recordVersion());
+          }
+          throw error;
+        }
         if (
           !body ||
           Array.isArray(body) ||

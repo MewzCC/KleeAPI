@@ -75,6 +75,57 @@ test('whole Chat JSON becomes Responses JSON with refusal and complete usage, re
   assert.deepEqual(responsesRequest({model:'business-alias',input:result.output}).messages,[{role:'assistant',content:null,refusal:'Cannot help'}]);
 });
 
+for(const field of ['tool_calls','function_call'])test(`nullable ${field} means no tools in ordinary Chat messages and deltas`,async()=>{
+  for(const stream of [false,true]){
+    const res=new Response(),output=createResponsesOutput(res,{model:'Klee-W/cn/flash',stream});
+    const message={role:'assistant',content:'Ordinary text answer',[field]:null};
+    await output.observe(stream?chunk(message,'stop'):{choices:[{index:0,message,finish_reason:'stop'}]});
+    await output.observe({choices:[],usage:{prompt_tokens:25511,completion_tokens:29,total_tokens:25540}});
+    const result=await output.finish();
+    assert.equal(result.status,'completed');assert.deepEqual(result.output.map(item=>item.type),['message']);
+    assert.equal(result.output[0].content[0].text,'Ordinary text answer');assert.equal(result.usage.input_tokens,25511);
+    if(stream){assert.equal(res.events.at(-1).type,'response.completed');assert.equal(res.events.some(event=>event.type==='response.failed'),false);}
+  }
+});
+
+test('a nullable message field does not turn streaming delta arguments into whole-message snapshots',async()=>{
+  const res=new Response(),output=createResponsesOutput(res,{model:'test',stream:true});
+  const frame=tool=>({choices:[{index:0,message:null,delta:{tool_calls:[{index:0,...tool}]},finish_reason:null}]});
+  await output.observe(frame({id:'call_delta',type:'function',function:{name:'lookup',arguments:'{"q":'}}));
+  await output.observe(frame({function:{arguments:'"value"}'}}));
+  const result=await output.finish();
+  assert.equal(result.output[0].arguments,'{"q":"value"}');
+});
+
+test('empty legacy function_call placeholders do not create phantom tools on text-only replies',async()=>{
+  for(const legacy of [{},{name:'',arguments:''},{name:null,arguments:null}])for(const stream of [false,true]){
+    const res=new Response(),output=createResponsesOutput(res,{model:'Klee-W/cn/flash',stream});
+    const message={role:'assistant',content:'Ordinary answer',function_call:legacy};
+    await output.observe(stream?chunk(message,'stop'):{choices:[{index:0,message,finish_reason:'stop'}]});
+    const result=await output.finish();
+    assert.equal(result.status,'completed');assert.deepEqual(result.output.map(item=>item.type),['message']);
+    assert.equal(result.output[0].content[0].text,'Ordinary answer');
+  }
+});
+
+test('a declared tool finish and an incomplete real legacy call still fail instead of pretending completion',async()=>{
+  for(const legacy of [{},{name:'',arguments:'{"x":1}'}]){
+    const output=createResponsesOutput(new Response(),{model:'test',stream:true});
+    await output.observe(chunk({content:'Partial',function_call:legacy},'function_call'));
+    await assert.rejects(output.finish(),{code:'invalid_upstream_response'});
+  }
+});
+
+test('Responses reasoning accepts null defaults and normalizes the deprecated summary alias',()=>{
+  const base={model:'Klee-T/cn/flash',input:'Hello'};
+  for(const reasoning of [null,{effort:null,summary:null},{effort:null,summary:null,generate_summary:null}]){
+    const request=responsesRequest({...base,reasoning});assert.equal(request.reasoning_effort,undefined);assert.equal(request.reasoning,undefined);
+  }
+  const mapped=responsesRequest({...base,reasoning:{effort:'high',generate_summary:'auto'}});
+  assert.equal(mapped.reasoning_effort,'high');assert.deepEqual(mapped.reasoning,{effort:'high',summary:'auto'});
+  assert.throws(()=>responsesRequest({...base,reasoning:{summary:'concise',generate_summary:'detailed'}}),{code:'invalid_request'});
+});
+
 test('stream starts at content, preserves indexed parallel fragments and emits typed completion',async()=>{
   const res=new Response(),output=createResponsesOutput(res,{model:'Klee-Q/global/test',stream:true});
   await output.observe(chunk({role:'assistant'}));

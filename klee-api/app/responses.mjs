@@ -93,14 +93,16 @@ export function responsesRequest(body){
     if(typeof body[key]!=='number'||!Number.isFinite(body[key])||body[key]<0||body[key]>max)throw bad(`${key} 超出允许范围`);
     chat[key]=body[key];
   }
-  if(body.reasoning!==undefined){
-    fields(body.reasoning,['effort','summary'],'reasoning');
-    if(body.reasoning.effort!==undefined){
+  if(body.reasoning!=null){
+    fields(body.reasoning,['effort','summary','generate_summary'],'reasoning');
+    if(body.reasoning.effort!=null){
       if(typeof body.reasoning.effort!=='string'||!/^[a-z][a-z0-9_-]{0,31}$/.test(body.reasoning.effort))throw bad('reasoning.effort 无效');
       chat.reasoning_effort=body.reasoning.effort;
     }
-    if(body.reasoning.summary!==undefined&&!['auto','concise','detailed'].includes(body.reasoning.summary))throw bad('reasoning.summary 无效');
-    if(body.reasoning.summary!==undefined)chat.reasoning={...body.reasoning};
+    for(const key of ['summary','generate_summary'])if(body.reasoning[key]!=null&&!['auto','concise','detailed'].includes(body.reasoning[key]))throw bad(`reasoning.${key} 无效`);
+    if(body.reasoning.summary!=null&&body.reasoning.generate_summary!=null&&body.reasoning.summary!==body.reasoning.generate_summary)throw bad('reasoning.summary 与 generate_summary 冲突');
+    const summary=body.reasoning.summary??body.reasoning.generate_summary;
+    if(summary!=null)chat.reasoning={...(body.reasoning.effort!=null?{effort:body.reasoning.effort}:{}),summary};
   }
   if(body.tools!==undefined){
     if(!Array.isArray(body.tools)||body.tools.length>maxTools)throw bad('tools 必须为至多 128 项的数组');
@@ -246,6 +248,7 @@ export function createResponsesOutput(res,{model,stream=false,signal}={}){
       }
       const value=choice.delta??choice.message;
       if(!record(value)){if(choice.finish_reason!=null)return;throw upstream('平台对话内容无效');}
+      const snapshot=choice.delta==null;
       if(value.content!=null){
         if(typeof value.content==='string')await append('text',value.content);
         else if(Array.isArray(value.content))for(const part of value.content){
@@ -256,17 +259,24 @@ export function createResponsesOutput(res,{model,stream=false,signal}={}){
       }
       if(value.reasoning_content!=null)await append('reasoning',value.reasoning_content);
       if(value.refusal!=null)await append('refusal',value.refusal);
-      if(value.tool_calls!==undefined){
+      // Chat serializers may include optional tool fields as null on text-only replies.
+      if(value.tool_calls!=null){
         if(!Array.isArray(value.tool_calls)||value.tool_calls.length>maxTools)throw upstream('平台工具调用过多或格式无效');
-        for(const [index,call] of value.tool_calls.entries())await tool(call,index,choice.message!==undefined);
+        for(const [index,call] of value.tool_calls.entries())await tool(call,index,snapshot);
       }
       // The obsolete function_call field still appears on some Chat compatible services.
-      if(value.function_call!==undefined)await tool({id:'call_'+id.slice(5),type:'function',function:value.function_call},0,choice.message!==undefined);
+      if(value.function_call!=null){
+        const legacy=value.function_call;
+        // Some providers attach an empty legacy placeholder to every ordinary text reply.
+        const empty=record(legacy)&&(legacy.name==null||legacy.name==='')&&(legacy.arguments==null||legacy.arguments==='');
+        if(!empty)await tool({id:'call_'+id.slice(5),type:'function',function:legacy},0,snapshot);
+      }
     },
     async finish(){
       canceled(signal,res);
       if(ended)return;
-      for(const entry of tools.values())if(!entry.item)throw upstream('平台工具调用缺少标识或名称');
+      for(const [index,entry] of tools)if(!entry.item)throw upstream(`平台工具调用缺少标识或名称（索引 ${index}，ID ${entry.id?'有':'无'}，名称 ${entry.name?'有':'无'}，参数 ${Buffer.byteLength(entry.arguments)} 字节）`);
+      if(!tools.size&&['tool_calls','function_call'].includes(finishReason))throw upstream('上游声明工具调用结束，但未返回有效工具调用');
       await start();
       const incomplete=finishReason==='length'||finishReason==='content_filter';
       for(const [index,item] of output.entries()){

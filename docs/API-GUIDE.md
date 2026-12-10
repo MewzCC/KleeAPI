@@ -16,6 +16,8 @@ Trae 新版「官方登录」为每次授权生成独立的 EC P-256 设备密�
 
 ## 签到管理接口
 
+WorkBuddy、Trae、Qoder 的按需授权续期阈值为剩余有效期 `< 5 × 24 小时`，复用现有刷新接口并持久化轮换后的凭据；同一账号的在途刷新合并，不切换当前账号。Qoder 同时检查 `deviceExpiresAt`。未配置新增定时任务，空闲服务不主动刷新。平台返回的新令牌若本身短于 5 天，会在本次服务运行期间复用到剩余 5 分钟以内，避免连续刷新。缺失或无效的刷新令牌仍需用户重新授权。账号的 `expiresAt` 是访问令牌到期时间，不是订阅到期时间。
+
 网关和各平台均提供受对应服务 Key 保护的 `GET /api/checkin`（只查询）与 `POST /api/checkin`（领取）。网关查询聚合三个平台；各平台的失败单独放在 `platforms[].error`，其他成功结果仍返回。网关总等待上限为 110 秒，超时后应先查询状态核对，避免重复领取。
 
 批量领取与状态查询按账号异步并发执行，每个平台最多同时处理 3 个账号，网关同时请求三个平台。每个账号内部仍按查询、领取、复查的顺序执行，结果按原账号顺序返回；单账号失败不影响其他账号。批次结束前保持重复提交保护，重叠领取请求返回 409。
@@ -196,7 +198,9 @@ Qoder 返回资源限制 `10605` 时，网关将同一地区的该模型冷却 3
 
 `input` 可为文本或完整历史数组；支持 `instructions`、消息、内联图片、`function_call`、`function_call_output` 及可见推理摘要。函数工具由客户端执行，下一轮把原始 `input`、上次 `output` 和对应工具结果一起提交。仅支持无状态调用，`previous_response_id`、`store=true`、加密推理续接、服务端内置工具会返回 400。
 
-非 Codex 模型的 `max_output_tokens` 转为 `max_tokens`，`reasoning.effort` 转为 `reasoning_effort`，`text.format` 转为 Chat 的 `response_format`，其他已支持参数按平台能力处理。Codex 仍遵循下方的限制，不能设置输出 Token 上限。流式响应使用 `response.*` 事件：正常完成为 `response.completed`，达到输出上限为 `response.incomplete`，已输出后的失败为 `response.failed`。开始有效输出后不跨模型重试，避免拼接不同模型的结果。
+非 Codex 模型的 `max_output_tokens` 转为 `max_tokens`，`reasoning.effort` 转为 `reasoning_effort`，`text.format` 转为 Chat 的 `response_format`。`reasoning` 及其可选字段允许 `null`，旧版 `generate_summary` 转为 `summary`；两者非空且值不一致时返回 400。其他已支持参数按平台能力处理。Codex 仍遵循下方的限制，不能设置输出 Token 上限。流式响应使用 `response.*` 事件：正常完成为 `response.completed`，达到输出上限为 `response.incomplete`，已输出后的失败为 `response.failed`。开始有效输出后不跨模型重试，避免拼接不同模型的结果。
+
+非 Codex Responses 请求在入口校验失败时也会记入有界调用统计，`stage=request_validation`、`attempts=0` 表示未调用上游；诊断仅保留错误原因、推理字段名及类型，不保存参数值或对话原文。普通文本回复中的空旧版 `function_call` 占位对象不会被误认成工具调用；实际工具参数缺少名称等错误仍明确返回失败。
 
 ## Windows PowerShell 示例
 

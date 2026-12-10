@@ -4,6 +4,7 @@ import {dirname,join,isAbsolute} from 'node:path';
 export const defaultImageConcurrency=1000;
 export const root=dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 export const defaultChatRequestMaxMiB=32;
+export const credentialRefreshWindowMs=5*24*60*60*1000;
 
 /** 单平台服务保持回环监听；网关可以显式开启局域网模型接口。 */
 export function loadConfig(base=root){

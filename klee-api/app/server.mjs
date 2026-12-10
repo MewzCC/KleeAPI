@@ -6,8 +6,8 @@ import {createServer} from 'node:http';
 import {readFileSync,existsSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {randomUUID} from 'node:crypto';
-import {loadConfig,root} from './config.mjs';
+import {randomUUID,createHash} from 'node:crypto';
+import {loadConfig,root,credentialRefreshWindowMs} from './config.mjs';
 import {AccountStore,atomicWrite} from './store.mjs';
 import {ApiError,json,readBody} from './http.mjs';
 import {relayCompletion} from './stream.mjs';
@@ -32,24 +32,43 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     return Object.fromEntries(deviceFields.filter(field=>field==='reqSource'||typeof input[field]==='string'&&/^[\x20-\x7e]{1,512}$/.test(input[field])).map(field=>[field,input[field]]));
   }
   const pending=new Map(),refreshing=new Map();let checking=false,modelCache=null,callbackAvailable=false;
+  const renewedShortTokens=new Map();
   const pool=createPool({platform,store,adapter,fresh});
   const origins=new Set(Object.values(config.ports).flatMap(p=>['http://127.0.0.1:'+p,'http://localhost:'+p]));
   if(process.env.KLEE_DEV_ORIGIN==='http://127.0.0.1:15173')origins.add(process.env.KLEE_DEV_ORIGIN);
   const token=req=>/^Bearer /i.test(req.headers.authorization||'')?req.headers.authorization.slice(7):'';
 
-  /** 只合并同一账号的令牌刷新，防止并发轮换 refreshToken；聊天请求仍独立执行。 */
+  const credentialStamp=(account,device=false)=>createHash('sha256').update(JSON.stringify(device
+    ?[account.deviceToken,account.deviceRefreshToken,account.deviceExpiresAt,account.region]
+    :[account.accessToken,account.refreshToken,account.expiresAt,account.region,account.deviceId])).digest('hex');
+  function renewalDue(account,device=false){
+    const expiresAt=Number(device?account.deviceExpiresAt:account.expiresAt),now=Date.now();
+    if(device&&(!Number.isFinite(expiresAt)||expiresAt<=0))return true;
+    if(!Number.isFinite(expiresAt)||expiresAt<=0||expiresAt>=now+credentialRefreshWindowMs)return false;
+    return expiresAt<=now+300000||renewedShortTokens.get(account.uid)?.[device?'device':'access']!==credentialStamp(account,device);
+  }
   async function fresh(account,force=false){
-    const due=(account.expiresAt&&account.expiresAt<=Date.now()+300000)||(platform==='qoder'&&account.deviceRefreshToken&&(!account.deviceExpiresAt||account.deviceExpiresAt<=Date.now()+300000));
+    const due=renewalDue(account)||(platform==='qoder'&&account.deviceRefreshToken&&renewalDue(account,true));
     if(!force&&(!due||!(account.refreshToken||(platform==='qoder'&&account.deviceRefreshToken))))return account;
     return refreshAccount(account);
   }
 
+  /** 同一账号共用在途刷新，避免并发轮换 refreshToken；聊天请求仍独立执行。 */
   function refreshAccount(account,options){
     if(!refreshing.has(account.uid))refreshing.set(account.uid,(async()=>{
       const original=structuredClone(account),changes=await adapter.refresh(account,options),next={...account,...changes};
       // 令牌刷新未修改的设备字段交给当前存储，避免覆盖刷新期间刚同步的绑定。
       for(const key of [...deviceFields,'machineId','devicePrivateKey','deviceRegistered','oauthClientId'])if(next[key]===original[key])delete next[key];
-      return store.saveRefreshed(original,next);
+      const saved=await store.saveRefreshed(original,next);
+      // 平台新发令牌本来就短于五天时复用到真正临期，避免每个请求都轮换一次。
+      const recent={...renewedShortTokens.get(account.uid)};
+      for(const [key,field,device]of [['access','expiresAt',false],['device','deviceExpiresAt',true]]){
+        const expiresAt=Number(saved[field]);
+        if(!Number.isFinite(expiresAt)||expiresAt<=0||expiresAt>=Date.now()+credentialRefreshWindowMs)delete recent[key];
+        else if(credentialStamp(saved,device)!==credentialStamp(original,device))recent[key]=credentialStamp(saved,device);
+      }
+      if(Object.keys(recent).length)renewedShortTokens.set(account.uid,recent);else renewedShortTokens.delete(account.uid);
+      return saved;
     })().finally(()=>refreshing.delete(account.uid)));
     return refreshing.get(account.uid);
   }
@@ -83,7 +102,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     if(!account?.uid||typeof account.uid!=='string'||!account.accessToken)throw new ApiError('登录 JSON 缺少有效账号或令牌');
     // 重新导入的凭据和设备信息需重新核验绑定。
     if(platform==='trae')account.desktopBound=false;
-    const saved=await store.save(account,true);modelCache=null;pool.invalidate(saved.uid);
+    const saved=await store.save(account,true);renewedShortTokens.delete(saved.uid);modelCache=null;pool.invalidate(saved.uid);
     return {account:store.list().find(a=>a.uid===saved.uid),credential:saved};
   }
 
@@ -313,7 +332,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
         }
         if(req.method==='POST'&&action==='refresh'){const old=store.get(uid);if(!old.refreshToken&&!(platform==='qoder'&&old.deviceRefreshToken))throw new ApiError('账号没有刷新令牌，请重新登录');const next=await fresh(old,true);modelCache=null;pool.invalidate(uid);return json(res,200,{account:store.list().find(a=>a.uid===uid),credential:next,...(next.refreshWarning?{warning:next.refreshWarning}:{})});}
         if(req.method==='PATCH'&&!action){await store.patch(uid,await readBody(req,4096));modelCache=null;pool.invalidate(uid);return json(res,200,{ok:true});}
-        if(req.method==='DELETE'&&!action){await store.remove(uid);modelCache=null;pool.invalidate(uid);return json(res,200,{ok:true});}
+        if(req.method==='DELETE'&&!action){await store.remove(uid);renewedShortTokens.delete(uid);modelCache=null;pool.invalidate(uid);return json(res,200,{ok:true});}
       }
       if(req.method==='GET'&&path==='/api/pool')return json(res,200,await pool.snapshot({force:url.searchParams.get('refresh')==='1'}));
       if(req.method==='POST'&&path==='/api/pool/chat/completions'){

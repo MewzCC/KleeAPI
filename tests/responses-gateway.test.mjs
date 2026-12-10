@@ -193,6 +193,57 @@ test('Responses accepts WorkBuddy tool identity frames before the function arriv
   const record=(await send('/api/gateway/usage')).data.records[0];assert.equal(record.status,'success');assert.equal(record.totalTokens,11);
 });
 
+test('ordinary WorkBuddy replies with null tool fields finish once without prompting a retry', async t => {
+  const text='A complete ordinary answer';
+  const {send,calls}=await setupGateway(t,(_,body)=>body.stream
+    ? upstreamStream(delta({content:text,tool_calls:null,function_call:null},'stop')+usageEvent()+'data: [DONE]\n\n')
+    : Response.json({choices:[{index:0,message:{role:'assistant',content:text,tool_calls:null,function_call:null},finish_reason:'stop'}],usage}));
+  for(const stream of [false,true]){
+    const before=calls.length,reply=await send('/v1/responses',{model:models.workbuddy,input:'ordinary request',stream});
+    assert.equal(reply.status,200,reply.text);
+    const response=stream?events(reply).at(-1).response:reply.data;
+    assert.equal(response.status,'completed');assert.deepEqual(response.output.map(item=>item.type),['message']);
+    assert.equal(response.output[0].content[0].text,text);assert.equal(calls.length,before+1);
+    if(stream)assert.equal(events(reply).at(-1).type,'response.completed');
+  }
+  const records=(await send('/api/gateway/usage')).data.records;
+  assert.equal(records.length,2);assert.ok(records.every(row=>row.status==='success'&&row.attempts===1));
+});
+
+test('Responses records a bounded parser failure reason without retaining malformed upstream data', async t => {
+  const {send}=await setupGateway(t,()=>Response.json({choices:[{index:0,message:{role:'assistant',content:null,tool_calls:'PRIVATE_UPSTREAM_DATA'},finish_reason:'stop'}]}));
+  const reply=await send('/v1/responses',{model:models.workbuddy,input:'parser diagnostic fixture'});
+  assert.equal(reply.status,502);assert.equal(reply.data.error.code,'invalid_upstream_response');
+  const record=(await send('/api/gateway/usage')).data.records[0];
+  assert.equal(record.errorMessage,'平台工具调用过多或格式无效');
+  assert.equal(record.errorMessage.includes('PRIVATE_UPSTREAM_DATA'),false);assert.ok(record.errorMessage.length<=240);
+});
+
+for(const platform of ['workbuddy','trae'])test(`${platform} Responses accepts nullable reasoning and empty legacy tool placeholders`,async t=>{
+  const {send,calls}=await setupGateway(t,(_,body)=>body.stream
+    ? upstreamStream(delta({content:'Complete answer',function_call:{name:'',arguments:''}},'stop')+usageEvent()+'data: [DONE]\n\n')
+    : Response.json({choices:[{index:0,message:{role:'assistant',content:'Complete answer',function_call:{}},finish_reason:'stop'}],usage}));
+  for(const reasoning of [null,{effort:null,generate_summary:'auto'}])for(const stream of [false,true]){
+    const before=calls.length,reply=await send('/v1/responses',{model:models[platform],input:'compatibility fixture',reasoning,stream});
+    assert.equal(reply.status,200,reply.text);
+    const result=stream?events(reply).at(-1).response:reply.data;
+    assert.equal(result.status,'completed');assert.deepEqual(result.output.map(item=>item.type),['message']);
+    assert.equal(calls.length,before+1);assert.equal(calls.at(-1).platform,platform);
+    assert.equal(calls.at(-1).request.reasoning?.summary,reasoning?.generate_summary);
+  }
+});
+
+test('rejected Responses reasoning is logged as field types without request contents or model dispatch',async t=>{
+  const {send,calls}=await setupGateway(t),secret='PRIVATE_REASONING_AND_PROMPT';
+  const rejected=await send('/v1/responses',{model:models.trae,input:secret,reasoning:{unsupported_control:secret}});
+  assert.equal(rejected.status,400);assert.equal(calls.length,0);
+  const record=(await send('/api/gateway/usage')).data.records[0];
+  assert.equal(record.platform,'trae');assert.equal(record.stage,'request_validation');assert.equal(record.attempts,0);
+  assert.deepEqual(record.reasoningDetails,{type:'object',fields:[{name:'unsupported_control',type:'string'}]});
+  assert.equal(record.hasConversation,undefined);assert.equal(record.inputTokens,null);
+  assert.equal(JSON.stringify(record).includes(secret),false);
+});
+
 test('Responses reports a token-limited upstream response as incomplete in JSON and SSE', async t => {
   const { send } = await setupGateway(t, (_, body) => body.stream
     ? upstreamStream(delta({ content: 'truncated' }, 'length') + usageEvent() + 'data: [DONE]\n\n')
