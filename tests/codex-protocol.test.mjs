@@ -6,7 +6,7 @@ import {codexUpstream,offlineModel} from './fixtures/codex-upstream.mjs';import 
 
 test('official Codex runtime: text/image tools, image bytes, local path rejection and unavailable command handler',{skip:process.env.KLEE_CODEX_PROTOCOL_TEST!=='1',timeout:60000},async t=>{
  const base=await mkdtemp(join(tmpdir(),'klee-codex-protocol-'));const upstream=await codexUpstream(base);
- const runtime=createCodexRuntime({base,rpcFactory:upstream.rpcFactory});const provider=createCodexProvider({base,runtime,timeoutMs:15000});
+ const runtime=createCodexRuntime({base,rpcFactory:upstream.rpcFactory});const provider=createCodexProvider({base,runtime,timeoutMs:15000,imageConcurrency:1});
  t.after(async()=>{await provider.close();await upstream.close();await rm(base,{recursive:true,force:true});});
  await mkdir(runtime.home,{recursive:true});await writeFile(join(runtime.home,'models_cache.json'),JSON.stringify({models:[offlineModel]}));
  const body={model:'codex/gpt-klee-probe',messages:[{role:'system',content:'Be brief'},{role:'user',content:'hello'}]};
@@ -32,14 +32,15 @@ test('official Codex runtime: text/image tools, image bytes, local path rejectio
  upstream.state.mode='parallel';upstream.state.holdResponses=true;
  const cancel=new AbortController();
  const first=provider.chat({body,signal:cancel.signal});const canceled=assert.rejects(first,error=>error.code==='request_canceled');
- const peers=Promise.all([provider.chat({body}),provider.image({body:{model:'codex/image-generation',prompt:'A red dot'}})]);peers.catch(()=>{});
+ const peers=Promise.all([provider.chat({body}),provider.chat({body}),provider.image({body:{model:'codex/image-generation',prompt:'A red dot'}})]);peers.catch(()=>{});
  const deadline=Date.now()+10000;
- while(upstream.state.pending.length<3){if(Date.now()>deadline)throw Error('Native runtime serialized parallel turns');await new Promise(resolve=>setTimeout(resolve,10));}
- assert.equal((await provider.status()).inFlight,3);
+ while(upstream.state.pending.length<4){if(Date.now()>deadline)throw Error('Native runtime serialized parallel turns');await new Promise(resolve=>setTimeout(resolve,10));}
+ const active=await provider.status();assert.equal(active.inFlight,4);assert.equal(active.textInFlight,3);assert.equal(active.imageInFlight,1);
  await assert.rejects(provider.chat({body}),error=>error.status===429&&error.code==='codex_concurrency_limit');
+ await assert.rejects(provider.image({body:{model:'codex/image-generation',prompt:'A red dot'}}),error=>error.code==='codex_image_concurrency_limit');
  cancel.abort();await canceled;
  upstream.state.holdResponses=false;for(const release of upstream.state.pending.splice(0))release();
- const [text,image]=await peers;assert.equal(text.text,'Hello');assert.equal(image.data[0].b64_json,png);
+ const [text,secondText,image]=await peers;assert.equal(text.text,'Hello');assert.equal(secondText.text,'Hello');assert.equal(image.data[0].b64_json,png);
  assert.equal((await provider.status()).inFlight,0);
  assert.deepEqual(upstream.state.externalConnections,[]);
 });

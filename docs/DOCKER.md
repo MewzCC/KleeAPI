@@ -1,6 +1,8 @@
 # Docker / Docker Desktop 部署
 
-请使用本仓库源码目录进行构建；Windows ZIP / Linux tar.gz 是预构建应用包，不包含 Docker 构建所需的完整前端源码。Windows 上使用 Docker Desktop 的 **Linux containers** 引擎；Linux 服务器使用 Docker Engine 和 Compose 插件。宿主机不需要 Node 或 npm。镜像包含构建好的前端、Node 24、官方 Codex CLI 和 Qoder CLI，默认以非 root 用户运行，根文件系统只读。
+请使用本仓库源码目录进行构建；Windows ZIP / Linux tar.gz 是预构建应用包，不包含 Docker 构建所需的完整前端源码。Windows 上使用 Docker Desktop 的 **Linux containers** 引擎；Linux 服务器使用 Docker Engine 和 Compose 插件。宿主机不需要 Node 或 npm。镜像包含构建好的前端、Node 24 和完整官方 Codex CLI，默认以非 root 用户运行，根文件系统只读。
+
+运行镜像使用 Debian glibc 环境，完整保留 Codex 的原生程序、辅助程序、语音资源及沙箱资源；不修改官方二进制。npm、Yarn、Corepack、Node 开发头文件和 Qoder CLI 不进入运行镜像；前端构建和 CLI 安装在独立构建阶段完成。WorkBuddy、Trae、Qoder 网关适配器仍保留。
 
 当前已实测 Linux amd64 镜像及 Windows Docker Desktop 上的运行；ARM 镜像未实测，不将 x64 的结果当作 ARM 验收结果。
 
@@ -49,10 +51,9 @@ docker compose up -d
 
 ```powershell
 docker compose exec app codex --version
-docker compose exec app qodercli --version
 ```
 
-Qoder 身份组件由官方 CLI 提供和初始化，使用容器用户的 HOME；版本检查本身不保证已初始化身份组件。需要时执行 `docker compose exec app qodercli` 并按官方交互完成初始化，或在 Compose 的 environment 中添加 `QODER_RUNTIME_INFO` / `QODERCN_RUNTIME_INFO` 的容器内官方可执行文件绝对路径。Trae 的可选本机设备同步仍要求同一环境中已登录的官方桌面客户端。批量签到已改为每账号独立的授权设备，不再要求容器内安装桌面客户端；仍需有效授权，领取成功以平台状态和实际到账为准。真实账号的额度、模型和登录流程需自行在目标环境确认。
+精简镜像不再内置 Qoder CLI。需要 Qoder 官方身份组件时，使用官方渠道在匹配平台准备组件，通过只读挂载提供给容器，并在 Compose 的 environment 中设置 `QODER_RUNTIME_INFO` / `QODERCN_RUNTIME_INFO` 的容器内官方可执行文件绝对路径；所需的伴随文件也应保留。不要伪造设备信息。Trae 的可选本机设备同步仍要求同一环境中已登录的官方桌面客户端。批量签到已改为每账号独立的授权设备，不再要求容器内安装桌面客户端；仍需有效授权，领取成功以平台状态和实际到账为准。真实账号的额度、模型和登录流程需自行在目标环境确认。
 
 ## 数据、图片与更新
 
@@ -70,6 +71,31 @@ docker compose up -d --build
 `docker compose down` 保留命名卷；`docker compose down -v` 会删除该项目的数据卷。升级前先停止服务，按 `docker compose config --volumes` 列出的卷做本地备份，并保留旧镜像以便回滚。不要直接分享运行中的数据卷或容器快照。宠物文件不在构建和挂载范围内。
 
 如果需要更新官方 CLI，修改 Dockerfile 的对应版本参数后重建，例如 `docker compose build --build-arg CODEX_VERSION=...`。升级前使用下面的隔离验证，并单独核对账号功能。
+
+## 构建缓存自动回收
+
+保留近期缓存可加速构建，无需每次构建后清空。Docker Desktop 的 **Settings → Docker Engine** 支持为内置 `docker` 构建器设置回收策略。将以下内容合并到现有配置，保留其他设置，再点击 **Apply & Restart**：
+
+```json
+{
+  "builder": {
+    "gc": {
+      "enabled": true,
+      "policy": [
+        {
+          "all": true,
+          "filter": ["until=72h"],
+          "reservedSpace": "1B"
+        }
+      ]
+    }
+  }
+}
+```
+
+该规则在周期性回收时清理超过 72 小时未使用且可回收的构建缓存；不是创建满三天就删除，也不是到期立即执行。`reservedSpace` 使用极小的显式值，避免旧缓存仍被容量保留目标保护。已生成的镜像、容器和数据卷不属于此规则的删除范围。应用配置会短暂重启 Docker；自定义 Buildx 构建器需单独配置。
+
+可通过 `docker buildx inspect` 检查实际生效的 GC 规则，通过 `docker system df` 查看缓存占用。手动按相同时间条件清理使用 `docker builder prune --all --filter "until=72h"`；`168h` 是七天。`--no-cache` 只禁止复用旧缓存，不会阻止新缓存产生。参见 [Docker 自动回收说明](https://docs.docker.com/build/cache/garbage-collection/)。
 
 ## 验证
 

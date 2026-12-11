@@ -1,6 +1,6 @@
 {
   "name": "klee-api-frontend",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "private": true,
   "type": "module",
   "scripts": { "dev": "vite", "typecheck": "vue-tsc --noEmit", "build": "vue-tsc --noEmit && vite build" },

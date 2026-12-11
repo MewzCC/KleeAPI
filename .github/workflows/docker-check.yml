@@ -12,6 +12,8 @@ on:
       - 'klee-api/**'
       - 'frontend/**'
       - 'scripts/verify-docker.mjs'
+      - 'tests/codex-protocol.test.mjs'
+      - 'tests/fixtures/container-runtime.mjs'
       - 'scripts/build-release.mjs'
       - 'scripts/manager.mjs'
       - '.github/workflows/docker-check.yml'

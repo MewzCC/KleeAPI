@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
 ARG NODE_IMAGE=node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+ARG RUNTIME_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 FROM ${NODE_IMAGE} AS build
 WORKDIR /build
 COPY package.json LICENSE README.md signin.sh Start-Manager.sh Stop-Manager.sh Status-Manager.sh ./
@@ -16,14 +17,22 @@ RUN node -e 'require("node:fs").writeFileSync("klee-config.json",JSON.stringify(
     && npm run build \
     && node deploy/docker/build.mjs
 
-FROM ${NODE_IMAGE} AS runtime
+FROM ${NODE_IMAGE} AS codex
 ARG CODEX_VERSION=0.174.0
-ARG QODER_VERSION=1.1.105
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
-    && npm install --global --no-audit --no-fund @openai/codex@${CODEX_VERSION} @qoder-ai/qodercli@${QODER_VERSION} \
+RUN npm install --global --no-audit --no-fund @openai/codex@${CODEX_VERSION} \
     && npm cache clean --force
+
+FROM ${RUNTIME_IMAGE} AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libstdc++6 libatomic1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 node \
+    && useradd --uid 1000 --gid node --shell /bin/sh --create-home node
+# Keep the complete official Codex package, including its helper and voice resources.
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
+COPY --from=build /usr/local/LICENSE /usr/local/share/licenses/node/LICENSE
+COPY --from=codex /usr/local/lib/node_modules/@openai/codex/ /usr/local/lib/node_modules/@openai/codex/
+RUN ln -s /usr/local/lib/node_modules/@openai/codex/bin/codex.js /usr/local/bin/codex
 WORKDIR /opt/klee-api
 COPY --from=build --chown=node:node /release/ ./
 COPY --chown=node:node deploy/docker/entrypoint.mjs deploy/docker/health.mjs ./deploy/docker/

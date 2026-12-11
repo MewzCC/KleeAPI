@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdir,mkdtemp,writeFile,copyFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,writeFile,copyFile,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {createServer} from 'node:net';
@@ -84,7 +84,8 @@ try{
   const persisted=await fetch(base('gateway')+'/api/gateway/usage',{headers:{Authorization:'Bearer '+keys.gateway}});assert.equal(persisted.status,200);await persisted.body?.cancel();
   exec('node','--input-type=module','-e',`import assert from 'node:assert/strict';import fs from 'node:fs';const dir=${JSON.stringify(imageRoot)};assert.equal(fs.existsSync(dir+'/old.png'),false);assert.equal(fs.readFileSync(dir+'/new.png','utf8'),'keep');`);
   console.log('Verified four container services, UI, fresh stores, authentication, Origin/Host checks, non-root/read-only operation, persistent keys and 14-day image cleanup.');
-  console.log(exec('codex','--version').trim());console.log(exec('qodercli','--version').trim());
+  console.log(exec('codex','--version').trim());
+  console.log(exec('node','--input-type=module','-e',await readFile(join(root,'tests/fixtures/container-runtime.mjs'),'utf8')).trim());
   const protocol=join(temporary,'protocol');await mkdir(join(protocol,'fixtures'),{recursive:true});
   for(const name of ['codex-protocol.test.mjs','fixtures/codex-upstream.mjs','fixtures/codex-provider.mjs'])await copyFile(join(root,'tests',name),join(protocol,name));
   run(['run','--rm','--pull','never','--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges:true','--tmpfs','/tmp:mode=1777,size=512m',
