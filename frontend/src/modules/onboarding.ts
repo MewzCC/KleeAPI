@@ -59,7 +59,10 @@ export function getOnboarding(input: {
   else if (loadingModels) modelStep.description = '正在读取模型目录…'
   else if (modelError) modelStep.description = '无法读取模型目录，请进入目录刷新。'
   else if (gateway && !models.length) {
-    Object.assign(modelStep, { action: 'pool', button: '检查号池和额度', description: '暂无可调度模型，请检查账号额度和模型权限。' })
+    const testable = currentAccounts.some(account => accountEligible(account) && account.models?.length)
+    Object.assign(modelStep, testable
+      ? { action: 'models', button: '检测模型', description: '请先在模型目录一键检测，只有通过检测的模型才会对外提供。' }
+      : { action: 'pool', button: '检查号池和额度', description: '暂无可调度模型，请检查账号额度和模型权限。' })
   } else if (selected) modelStep.description = '上次选择的模型当前不可用，请重新选择。'
 
   const testDone = modelDone && tested

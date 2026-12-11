@@ -27,6 +27,7 @@ const apiGuide = ref<InstanceType<typeof ApiGuide>>()
 const GatewayUsagePanel = defineAsyncComponent(() => import('../components/GatewayUsagePanel.vue'))
 const AutoModelsPanel = defineAsyncComponent(() => import('../components/AutoModelsPanel.vue'))
 const CheckinSchedulePanel = defineAsyncComponent(() => import('../components/CheckinSchedulePanel.vue'))
+const ModelHealthPanel = defineAsyncComponent(() => import('../components/ModelHealthPanel.vue'))
 
 const usageGroup = ref('')
 function openGroupUsage(model: string) {
@@ -192,15 +193,14 @@ function addAccount() { tab.value = 'accounts'; connecting.value = true; setTime
       <section class="panel"><p class="eyebrow">CREDENTIALS</p><h2>凭据 JSON</h2><p class="muted">包含敏感凭据，请妥善保存。只在此编辑区展示完整内容。</p><el-input v-model="credential" type="textarea" :rows="6" aria-label="凭据 JSON" placeholder="粘贴完整凭据 JSON 或平台支持的凭据字符串" /><label class="file-label">选择 JSON 文件<input type="file" accept=".json,application/json" @change="readFile"></label><div class="actions"><el-button type="primary" :disabled="!credential.trim() || !session.keys[p]" :loading="busy.import" @click="importCredential()">导入账号</el-button><el-button :disabled="!credential" @click="download">导出 JSON</el-button><el-button :disabled="!credential" @click="credential = ''">清空</el-button></div></section></div>
     </details></template>
 
-    <section v-if="tab === 'models'" class="panel model-panel">
-      <div class="section-heading"><div><h2>模型目录 <span class="count">{{ models.length }}</span></h2><p class="muted">{{ p === 'gateway' ? '来源：网关号池' : catalog ? '来源：' + (catalog.source === 'account' ? '当前账号' : '服务端缓存') + ' · ' + date(catalog.fetchedAt) : '显式刷新后显示实际可用模型。' }}</p></div><el-button :disabled="!session.keys[p]" :loading="busy.models || busy.pool" @click="p === 'gateway' ? refreshPool(true) : refreshModels()">刷新模型</el-button></div>
+    <ModelHealthPanel v-if="tab === 'models' && p === 'gateway'" @select="selectModel" @changed="refreshPool()" />
+    <section v-if="tab === 'models' && p !== 'gateway'" class="panel model-panel">
+      <div class="section-heading"><div><h2>模型目录 <span class="count">{{ models.length }}</span></h2><p class="muted">{{ catalog ? '来源：' + (catalog.source === 'account' ? '当前账号' : '服务端缓存') + ' · ' + date(catalog.fetchedAt) : '显式刷新后显示实际可用模型。' }}</p></div><el-button :disabled="!session.keys[p]" :loading="busy.models" @click="refreshModels()">刷新模型</el-button></div>
       <el-alert v-if="errors.models || errors.pool" :title="errors.models || errors.pool" type="error" :closable="false" />
       <el-input v-model="search" placeholder="搜索模型名称或 ID" clearable aria-label="搜索模型" class="search" />
       <el-table :data="pagedModels" row-key="id" class="model-table" aria-label="模型目录">
         <el-table-column label="模型名称" min-width="180"><template #default="{ row }"><strong>{{ row.name || row.id }}</strong></template></el-table-column>
         <el-table-column label="模型 ID" min-width="220"><template #default="{ row }"><code>{{ row.id }}</code></template></el-table-column>
-        <el-table-column v-if="p === 'gateway'" label="可用账号" width="100" align="center"><template #default="{ row }">{{ row.availableAccounts ?? '未知' }}</template></el-table-column>
-        <el-table-column v-if="p === 'gateway'" label="原始模型 ID" min-width="180"><template #default="{ row }"><code>{{ row.canonicalIds?.join(' · ') || '—' }}</code></template></el-table-column>
         <el-table-column label="操作" width="230"><template #default="{ row }"><div class="actions"><el-button text @click="copyModel(row.id)">复制 ID</el-button><el-button @click="selectModel(row.id)">{{ guided ? '确认模型' : '用于 API 示例 →' }}</el-button></div></template></el-table-column>
         <template #empty><el-empty description="没有可展示的模型，请刷新目录或检查搜索条件。" /></template>
       </el-table>

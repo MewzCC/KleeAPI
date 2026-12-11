@@ -31,6 +31,8 @@ test('account and model steps distinguish missing key, authorization and usable 
   assert.equal(state().modelStep.done, false);
   assert.equal(state({ selected: 'alias' }).modelStep.done, true);
   assert.equal(state({ selected: 'alias', models: [] }).modelStep.done, false);
+  assert.equal(state({ models: [] }).modelStep.action, 'models');
+  assert.equal(state({ models: [] }).modelStep.button, '检测模型');
 });
 
 test('a complete model test and user confirmation are both required for client completion', () => {

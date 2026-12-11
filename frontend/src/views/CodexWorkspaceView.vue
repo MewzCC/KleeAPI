@@ -6,6 +6,7 @@ import ThemeToggle from '../components/ThemeToggle.vue'
 import CodexPanel from '../components/CodexPanel.vue'
 import CodexQuotaSummary from '../components/CodexQuotaSummary.vue'
 import ApiGuide from '../components/ApiGuide.vue'
+import ModelHealthPanel from '../components/ModelHealthPanel.vue'
 import KeyPanel from '../components/KeyPanel.vue'
 import {sidebarCollapsed} from '../modules/sidebar'
 import {codexBaseURL,safe,session} from '../modules/session'
@@ -14,14 +15,13 @@ import {copy} from '../modules/workspace'
 const route=useRoute(),router=useRouter()
 const tabs=[{id:'overview',label:'工作台'},{id:'accounts',label:'账号管理'},{id:'models',label:'模型目录'},{id:'quota',label:'额度监控'},{id:'chat',label:'对话测试'},{id:'image',label:'出图测试'},{id:'guide',label:'API 接入'},{id:'settings',label:'连接设置'}]
 const validTab=(value:unknown)=>typeof value==='string'&&tabs.some(item=>item.id===value)?value:'overview'
-const tab=ref(validTab(route.query.tab)),search=ref(''),selected=ref(''),revision=ref(0),tested=ref(false),confirmed=ref(false)
+const tab=ref(validTab(route.query.tab)),selected=ref(''),revision=ref(0),tested=ref(false),confirmed=ref(false)
 const connection=ref<InstanceType<typeof CodexPanel>>(),guide=ref<InstanceType<typeof ApiGuide>>()
 const state=computed(()=>connection.value?.state)
 const title=computed(()=>tabs.find(item=>item.id===tab.value)?.label||'工作台')
 const accounts=computed(()=>(state.value?.accounts||[]).filter(row=>row.connected&&!row.duplicateOf))
 const online=computed(()=>!!state.value?.available&&accounts.value.some(row=>row.enabled))
 const models=computed(()=>(state.value?.models||[]).filter(model=>model.id.startsWith('Klee-C/')&&model.id!=='Klee-C/image-generation'))
-const filtered=computed(()=>models.value.filter(model=>(model.id+' '+(model.name||'')).toLowerCase().includes(search.value.toLowerCase())))
 const base=computed(codexBaseURL)
 const section=computed(()=>['accounts','quota','image'].includes(tab.value)?tab.value as 'accounts'|'quota'|'image':'none')
 const descriptions:Record<string,string>={overview:'独立管理 ChatGPT 授权、模型、额度与本地接入。',accounts:'使用自己的 ChatGPT 账号完成官方网页授权。',models:'查看各账号可用文本模型的合集与可用账号数。',quota:'逐账号查看套餐、5 小时和周额度，分别记录与消耗。',chat:'选择 ChatGPT 模型，测试多轮对话和流式响应。',image:'由号池选择具备生图权限和可用额度的账号。',guide:'仅调用 ChatGPT / Codex 的专属接口与客户端配置。',settings:'管理本页连接与 ChatGPT 专属接口地址。'}
@@ -62,14 +62,7 @@ function report(model:string,current:number,success:boolean){
           <section class="panel"><h2>ChatGPT 专属接入</h2><code class="endpoint">{{ base }}</code><p class="muted">在已启用的 ChatGPT 账号之间调度，额度按实际账号分别消耗。使用当前网关 API Key。</p><div class="actions codex-actions"><el-button @click="copy(base)">复制 Base URL</el-button><el-button @click="tab='guide'">查看 API 接入</el-button></div></section>
         </template>
 
-        <section v-if="tab==='models'" class="panel codex-model-catalog">
-          <div class="section-heading"><div><h2>ChatGPT 文本模型</h2><p class="muted">选择模型可直接开始对话测试。</p></div></div>
-          <el-alert v-if="state?.modelsError" :title="state.modelsError" type="warning" :closable="false" />
-          <el-input v-model="search" class="search" clearable placeholder="搜索模型名称或 ID" aria-label="搜索 ChatGPT 模型" />
-          <div class="model-grid"><article v-for="model in filtered" :key="model.id" class="model-card"><h3>{{ model.name||model.id }}</h3><code>{{ model.id }}</code><p class="muted">{{ model.availableAccounts ?? 0 }} 个账号可用</p><div class="actions codex-actions"><el-button @click="copy(model.id)">复制 ID</el-button><el-button type="primary" :disabled="!online" @click="testModel(model.id)">对话测试</el-button></div></article></div>
-          <el-empty v-if="!filtered.length" :description="online?'没有匹配的文本模型。':'请先在账号管理中登录 ChatGPT。'" />
-          <div class="actions codex-actions"><el-button :disabled="!state?.imageGeneration" @click="tab='image'">进入出图测试</el-button></div>
-        </section>
+        <ModelHealthPanel v-if="tab==='models'" scope="codex" @select="id => id === 'Klee-C/image-generation' ? tab = 'image' : testModel(id)" @changed="connection?.refresh()" />
 
         <template v-if="tab==='chat'||tab==='guide'">
           <section class="panel"><div class="section-heading"><div><h2>模型对话测试</h2><p class="muted">支持多轮对话、流式与非流式响应，可随时停止生成。发送消息会消耗实际处理请求的账号额度。</p></div><el-button type="primary" :disabled="!online||!selected" @click="testModel()">开始对话测试</el-button></div><el-alert v-if="!online" title="请先在账号管理中连接 ChatGPT。" type="info" :closable="false" /></section>

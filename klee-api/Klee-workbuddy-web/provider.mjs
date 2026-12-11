@@ -1,5 +1,5 @@
 import {requestJSON, upstreamFetch, ApiError} from '../app/http.mjs';
-import { createHash, createDecipheriv } from 'node:crypto';
+import { createHash, createDecipheriv, randomUUID } from 'node:crypto';
 import { readFile, stat, access } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
@@ -245,6 +245,8 @@ async function chat(account, body, { signal } = {}) {
   const metadata = {
     'X-IDE-Type': 'WorkBuddy', 'X-IDE-Name': 'WorkBuddy', 'X-IDE-Version': version, 'X-Product-Version': version,
     'User-Agent': account.region === 'global' ? `WorkBuddy/${version} WorkBuddy AI/${version}` : `WorkBuddy/${version} WorkBuddy/${version}`,
+    // 无服务端会话状态的请求也需完整的会话标识；缺失时国际端返回 11128。
+    'X-Conversation-ID': randomUUID(), 'X-Conversation-Request-ID': randomUUID(), 'X-Conversation-Message-ID': randomUUID(),
   };
   const response = await upstreamFetch(`${account.endpoint}/v2/chat/completions`, {
     method: 'POST', headers: { ...headers(account), ...metadata, Accept: 'text/event-stream', 'X-Model-ID': body.model, 'X-Agent-Intent': 'craft', 'X-Product': 'SaaS' }, body: JSON.stringify({ ...body, stream: true }), signal,

@@ -20,7 +20,7 @@ test('gateway publishes Klee prefixes and routes each regional model to its orig
   const gateway = await createGateway({ base, apiKey: 'klee-prefix-test', codexProvider: disconnectedCodex(), bridge: async (platform, path, init) => {
     if (path.startsWith('/api/pool?')) return Response.json({ accounts: ['cn', 'global'].map(region => ({
       uid: `${platform}-${region}`, region, enabled: true, status: 'ready', remaining: 10,
-      models: [{ id: 'shared' }, ...(platform === 'workbuddy' ? [{ id: 'Klee-T/cn/spoof' }, { id: 'trae/cn/spoof' }] : [])],
+      models: [{ id: 'shared' }, { id: 'Klee-W/cn/shared' }, { id: 'auto/rimtalk' }, ...(platform === 'workbuddy' ? [{ id: 'Klee-T/cn/spoof' }, { id: 'trae/cn/spoof' }] : [])],
     })) });
     const body = JSON.parse(init.body);
     sent.push([platform, body.uid, body.request.model]);
@@ -38,8 +38,11 @@ test('gateway publishes Klee prefixes and routes each regional model to its orig
   for (const id of ['Klee-T/cn/shared', 'Klee-T/global/shared', 'Klee-W/cn/shared', 'Klee-W/global/shared', 'Klee-Q/cn/shared', 'Klee-Q/global/shared', 'legacy', 'modern']) assert.ok(models.some(m => m.id === id), id);
   assert.ok(models.every(m => !/^(trae|workbuddy|qoder|codex)\//.test(m.id)));
   assert.ok(!models.some(m => m.id === 'Klee-T/cn/spoof'), 'Other platforms cannot publish bare IDs or aliases in the Trae namespace');
+  assert.ok(!models.some(m=>m.canonicalIds?.some(id=>/^Klee-[TWQ]\/(cn|global)\/(Klee-[TWQC]\/|trae\/|workbuddy\/|qoder\/|codex\/|auto\/)/.test(id))),'Gateway references cannot be republished as upstream platform models');
   assert.deepEqual(models.find(m => m.id === 'legacy').canonicalIds, ['Klee-T/cn/shared', 'Klee-W/global/shared']);
   const chat = model => request('/v1/chat/completions', { model, messages: [{ role: 'user', content: 'test' }] });
+  assert.equal((await chat('Klee-W/cn/Klee-T/cn/spoof')).status,404);
+  assert.equal(sent.length,0,'Invalid nested routes must not dispatch an upstream request');
   for (const [id, platform, region] of [['Klee-T/cn/shared', 'trae', 'cn'], ['Klee-T/global/shared', 'trae', 'global'], ['Klee-W/cn/shared', 'workbuddy', 'cn'], ['Klee-W/global/shared', 'workbuddy', 'global'], ['Klee-Q/cn/shared', 'qoder', 'cn'], ['Klee-Q/global/shared', 'qoder', 'global'], ['qoder/cn/shared', 'qoder', 'cn'], ['trae/cn/shared', 'trae', 'cn'], ['workbuddy/global/shared', 'workbuddy', 'global']]) {
     const result = await chat(id);
     assert.equal(result.status, 200, id);

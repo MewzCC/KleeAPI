@@ -16,10 +16,12 @@ import { captureConversation } from "./conversation.mjs";
 import { checkinTarget } from "./checkin.mjs";
 import { createCheckinSchedules } from './checkin-schedule.mjs';
 import { createAutoModelStore } from './auto-models.mjs';
-import { gatewayModelId, normalizeGatewayModel } from './gateway-models.mjs';
+import { gatewayModelId, normalizeGatewayModel, isUpstreamModelId } from './gateway-models.mjs';
 import { createCodexRoutes } from './codex-routes.mjs';
 import { gatewayNetwork } from './network.mjs';
 import { responsesRequest, createResponsesOutput } from './responses.mjs';
+import { createModelHealth, createModelTests } from './model-health.mjs';
+import { probeGatewayModel } from './model-probe.mjs';
 
 const platforms = { workbuddy: "WorkBuddy", trae: "Trae", qoder: "Qoder" };
 const keyPattern = /^klee-[\x21-\x7e]{3,251}$/;
@@ -285,6 +287,7 @@ export async function createGateway({
     );
   const usageLog = createUsageLog(memoryKey ? undefined : join(base, "Gateway-Chat", "data", "Gateway", "usage.json"));
   const autoModels = createAutoModelStore(memoryKey ? undefined : join(base, 'Gateway-Chat', 'data', 'Gateway', 'auto-models.json'));
+  const modelHealth = createModelHealth({file:memoryKey?undefined:join(base,'Gateway-Chat','data','Gateway','gateway-model-health.json'),legacyFile:memoryKey?undefined:join(base,'Gateway-Chat','data','Gateway','model-health.json')});
   const autoHealth = new Map();
   const qoderModelCooldowns = new Map();
   const candidateCooldownUntil = candidate => Math.max(
@@ -318,7 +321,7 @@ export async function createGateway({
   let sequence = 0;
   let checking = false;
   const controllers = new Set();
-  const codex = createCodexRoutes({base,executable:config.codex.executable,imageConcurrency:config.codex.imageConcurrency,provider:codexProvider,usageLog,controllers,timeoutMs:requestTimeoutMs,maxRequestBytes:config.chatRequestMaxBytes});
+  const codex = createCodexRoutes({base,executable:config.codex.executable,imageConcurrency:config.codex.imageConcurrency,provider:codexProvider,usageLog,controllers,timeoutMs:requestTimeoutMs,maxRequestBytes:config.chatRequestMaxBytes,modelHealth});
   const requests = createConcurrencyLimiter();
   const imageRequests = createConcurrencyLimiter({limit:config.codex.imageConcurrency,code:'image_concurrency_limit',message:`生图并发已达到配置上限 ${config.codex.imageConcurrency}，请稍后重试`});
 
@@ -474,7 +477,7 @@ export async function createGateway({
             quotaError: a.quotaError ? "Quota is unavailable" : null,
             modelsError: a.modelsError ? "Model list is unavailable" : null,
             models: (Array.isArray(a.models) ? a.models : [])
-              .filter((m) => m && typeof m.id === "string" && m.id.length > 0)
+              .filter((m) => isUpstreamModelId(m?.id))
               .map((m) => ({
                 id: m.id,
                 ...(typeof m.name === "string" ? { name: m.name } : {}),
@@ -570,7 +573,7 @@ export async function createGateway({
     const now = Date.now();
     const models = [...logical.values()]
       .map((m) => {
-        const candidates = m.candidates.filter(candidate => candidateCooldownUntil(candidate) <= now);
+        const candidates = m.candidates.filter(candidate => candidateCooldownUntil(candidate) <= now && modelHealth.enabled(candidate.canonicalId));
         return {
           id: m.id,
           object: "model",
@@ -584,6 +587,7 @@ export async function createGateway({
       .filter(model => model.availableAccounts > 0);
     return {
       logical,
+      canonical,
       models,
       accounts: accounts.map((a) => ({
         ...a,
@@ -609,6 +613,19 @@ export async function createGateway({
     const models = data.models.filter(model => model.id === model.canonicalIds[0] && reservedModel.test(model.id));
     return { groups, warning: state.warning, models };
   }
+
+  const codexCandidates=(state,model)=>state.accounts.filter(a=>a.enabled!==false&&a.status==='ready'&&!a.quotaError&&!a.modelsError&&(a.models||[]).some(m=>(typeof m==='string'?m:m.id)===model.id));
+  const publishedCodex=(state)=>state.models.filter(m=>modelHealth.enabled(m.id));
+  async function testCatalog(){
+    const data=await catalog(),state=await codex.snapshot();
+    const native=[...data.canonical.values()].map(m=>({id:m.id,name:m.name,platform:m.id.startsWith('Klee-T/')?'trae':m.id.startsWith('Klee-W/')?'workbuddy':'qoder',testable:m.candidates.length>0}));
+    return [...native,...state.models.map(m=>({id:m.id,name:m.name,platform:'codex',testable:codexCandidates(state,m).length>0}))];
+  }
+  const modelTests=createModelTests({health:modelHealth,load:testCatalog,probe:async(model,signal,onFirstOutput,key)=>{
+    const address=server.address();
+    if(!address||typeof address==='string')throw new ApiError('网关尚未启动',503,'gateway_unavailable');
+    return probeGatewayModel({port:address.port,host:`127.0.0.1:${config.ports.gateway}`,apiKey:key,model:model.id,signal,onFirstOutput});
+  }});
 
   function autoCandidates(group, logical) {
     return group.targets.flatMap((target, priority) => target.enabled ? (logical.get(target.model)?.candidates ?? []).map(c => ({ ...c, priority })) : []);
@@ -903,6 +920,20 @@ export async function createGateway({
       if(req.method==='POST'&&['/v1/chat/completions','/v1/responses','/codex/v1/chat/completions','/codex/v1/responses'].includes(path))releaseRequest=requests.acquire();
       if(req.method==='POST'&&['/v1/images/generations','/codex/v1/images/generations'].includes(path))releaseRequest=imageRequests.acquire();
       if (await codex.handle(req,res,path)) return;
+      if(path==='/api/gateway/model-health'&&req.method==='GET')return json(res,200,await modelTests.snapshot());
+      if(path==='/api/gateway/model-health/tests'&&req.method==='POST'){
+        const body=await readBody(req,65536);
+        if(!body||Array.isArray(body)||Object.keys(body).some(key=>key!=='modelIds'))throw new ApiError('检测参数无效',400,'invalid_model_test');
+        await modelTests.start(body.modelIds,token(req));return json(res,202,await modelTests.snapshot());
+      }
+      if(path==='/api/gateway/model-health/tests'&&req.method==='DELETE'){modelTests.cancel();return json(res,200,await modelTests.snapshot());}
+      const healthPath=path.match(/^\/api\/gateway\/model-health\/([^/]+)$/);
+      if(healthPath&&req.method==='PATCH'){
+        let id;try{id=decodeURIComponent(healthPath[1]);}catch{throw new ApiError('模型 ID 无效',400,'invalid_model_health');}
+        const body=await readBody(req,4096);if(!body||Object.keys(body).some(key=>key!=='enabled'))throw new ApiError('启用参数无效',400,'invalid_model_health');
+        if(body.enabled===true){const state=await modelTests.snapshot();const model=state.models.find(m=>m.id===id);if(model&&!model.canEnable)throw new ApiError('模型尚未检测通过、已失败或没有可用账号，请先复测，不能手动启用',409,'model_not_verified');}
+        modelHealth.setEnabled(id,body.enabled);return json(res,200,await modelTests.snapshot());
+      }
       if (path === '/api/gateway/auto-models' && req.method === 'GET') return json(res, 200, await autoModelSnapshot());
       if (path === '/api/gateway/auto-models' && req.method === 'POST') {
         const body = await readBody(req, 65536);
@@ -971,7 +1002,7 @@ export async function createGateway({
       ) {
         const data = await catalog(url.searchParams.get("refresh") === "1");
         const codexState=await codex.snapshot();
-        data.models.push(...codexState.models);
+        data.models.push(...publishedCodex(codexState));
         data.accounts.push(...codexState.accounts);
         data.platforms.push({platform:'codex',error:codexState.error});
         return json(
@@ -1070,6 +1101,7 @@ export async function createGateway({
     async close() {
       usageLog.close();
       for (const controller of controllers) controller.abort();
+      await modelTests.close();
       await schedules.close();
       await codex.close();
       if (server.listening)

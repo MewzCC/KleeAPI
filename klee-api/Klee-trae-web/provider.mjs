@@ -1,6 +1,7 @@
 import {randomBytes, createHash, generateKeyPairSync, createPrivateKey, createPublicKey, sign} from 'node:crypto';
 import {requestJSON, upstreamFetch, ApiError} from '../app/http.mjs';
 import {ugDeviceContext, localDeviceContext, syncDevice} from './device.mjs';
+import {isUpstreamModelId} from '../app/gateway-models.mjs';
 
 const AGENT = 'https://trae-api-cn.mchost.guru';
 const OAUTH = 'https://api.trae.com.cn';
@@ -200,7 +201,7 @@ async function normalize(input) {
 }
 
 /**
- * 从 SOLO 配置目录读取模型标识，保留上游提供的上下文大小。
+ * SOLO 目录还含 BYOK 模板和用户自定义中转；仅发布原生可见模型。
  */
 async function models(account) {
   const data = await post(AGENT, '/api/ide/v1/get_detail_param', account, {
@@ -208,7 +209,13 @@ async function models(account) {
     poly_prompt:true, mode_type:null, agent_type:null,
   });
   if (!Array.isArray(data.config_info_list)) throw new ApiError('Trae 模型目录缺失', 502);
-  const result = data.config_info_list.filter(c => c.config_name).map(c => {
+  const seen = new Set();
+  const result = data.config_info_list.filter(c => {
+    const id = c?.config_name;
+    if (!isUpstreamModelId(id) || /^custom_model_/i.test(id) || c.display_config?.is_custom_model === true
+      || c.config_switch === false || c.is_invisible_to_user === true || seen.has(id)) return false;
+    seen.add(id);return true;
+  }).map(c => {
     const item = {id:c.config_name, name:c.display_config?.display_name || c.config_name};
     const size = Number(c.max_input_tokens ?? c.maxInputTokens ?? c.model_detail_list?.[0]?.max_input_tokens ?? c.model_detail_list?.[0]?.maxInputTokens);
     if (Number.isFinite(size) && size > 0) item.context_length = size;

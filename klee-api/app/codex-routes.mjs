@@ -13,7 +13,12 @@ function publicModels(state){
 }
 
 /** Codex 使用账号限额窗口，与原有积分号池独立调度。 */
-export function createCodexRoutes({base,executable,imageConcurrency,provider=createCodexPool({base,executable,imageConcurrency}),usageLog,controllers,timeoutMs,maxRequestBytes=32*1024*1024}={}) {
+export function createCodexRoutes({base,executable,imageConcurrency,provider=createCodexPool({base,executable,imageConcurrency}),usageLog,controllers,timeoutMs,maxRequestBytes=32*1024*1024,modelHealth}={}) {
+  const published=async state=>{
+    const value=publicModels(state);
+    const models=value.models.filter(model=>!modelHealth||modelHealth.enabled(model.id));
+    return {...value,models,imageGeneration:models.some(m=>m.id==='Klee-C/image-generation')};
+  };
   async function completion(req,res,body,image=false,responses=false){
     const requestBody=responses?codexResponsesRequest(body):body;
     const upstreamBody={...requestBody,model:typeof body?.model==='string'?body.model.replace(/^Klee-C\//,'codex/'):body?.model};
@@ -82,7 +87,7 @@ export function createCodexRoutes({base,executable,imageConcurrency,provider=cre
         if(!state.available)throw new ApiError(state.error?.message||'Codex 运行时不可用',503,state.error?.code||'codex_runtime_unavailable');
         if(!state.connected)throw new ApiError('请先在 ChatGPT 工作区完成官方登录',401,'codex_login_required');
         if(state.modelsError)throw new ApiError(state.modelsError,502,'codex_model_catalog_unavailable');
-        json(res,200,{object:'list',data:publicModels(state).models});return true;
+        json(res,200,{object:'list',data:(await published(state)).models});return true;
       }
       if(path==='/codex/v1/chat/completions'&&req.method==='POST'){
         const body=await readBody(req,maxRequestBytes);
@@ -94,7 +99,7 @@ export function createCodexRoutes({base,executable,imageConcurrency,provider=cre
         if(typeof body?.model!=='string'||!normalizeGatewayModel(body.model).startsWith('Klee-C/')||normalizeGatewayModel(body.model)==='Klee-C/image-generation')throw new ApiError('Codex Responses 接口需要 Klee-C/ 文本模型 ID',400,'codex_invalid_request');
         await completion(req,res,body,false,true);return true;
       }
-      if(path==='/api/codex/status'&&req.method==='GET'){json(res,200,publicModels(await provider.status()));return true;}
+      if(path==='/api/codex/status'&&req.method==='GET'){json(res,200,await published(await provider.status()));return true;}
       if(path==='/api/codex/login'&&req.method==='POST'){
         const body=await readBody(req,4096);if(!body||Array.isArray(body)||Object.keys(body).some(key=>key!=='uid')||(body.uid!==undefined&&typeof body.uid!=='string'))throw new ApiError('登录参数仅支持账号 uid',400,'codex_invalid_request');
         json(res,200,await provider.login(body.uid));return true;
