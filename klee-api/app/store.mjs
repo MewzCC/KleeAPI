@@ -280,9 +280,11 @@ export class AccountStore {
       status:
         a.enabled === false
           ? "disabled"
-          : a.expiresAt && a.expiresAt <= Date.now()
-            ? "expired"
-            : "ready",
+          : a.reauthRequired === true
+            ? "reauth"
+            : a.expiresAt && a.expiresAt <= Date.now()
+              ? "expired"
+              : "ready",
     }));
   }
   get(uid) {
@@ -317,6 +319,8 @@ export class AccountStore {
       const found = s.accounts.findIndex((a) => a.uid === account.uid);
       const record = {
         ...account,
+        // 重新导入即重新登录，清除上游吊销标记。
+        reauthRequired: false,
         enabled:
           found >= 0 && !activate
             ? s.accounts[found].enabled
@@ -353,9 +357,32 @@ export class AccountStore {
         ...changes,
         uid: current.uid,
         enabled: current.enabled,
+        // 刷新成功说明上游仍认可该会话。
+        reauthRequired: false,
       };
       Object.assign(current, next);
       return structuredClone(current);
+    });
+  }
+  /** 上游吊销会话时落盘标记，避免界面继续显示可用；只有重新登录或刷新成功才清除。 */
+  requireReauth(uid) {
+    const found = this.state.accounts.find((a) => a.uid === uid);
+    if (!found || found.reauthRequired === true) return Promise.resolve(false);
+    return this.mutate((s) => {
+      const a = s.accounts.find((item) => item.uid === uid);
+      if (!a) return false;
+      a.reauthRequired = true;
+      return true;
+    });
+  }
+  clearReauth(uid) {
+    const found = this.state.accounts.find((a) => a.uid === uid);
+    if (!found || found.reauthRequired !== true) return Promise.resolve(false);
+    return this.mutate((s) => {
+      const a = s.accounts.find((item) => item.uid === uid);
+      if (!a) return false;
+      delete a.reauthRequired;
+      return true;
     });
   }
   updateCredits(uid, credits) {

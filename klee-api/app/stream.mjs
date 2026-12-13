@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {ApiError,json} from './http.mjs';
+import {ApiError,json,upstreamErrorDetail} from './http.mjs';
 import {createResponsesOutput} from './responses.mjs';
 
 export const qoderResourceLimitError = () => new ApiError('Qoder 模型资源暂不可用（10605），请稍后重试。', 429, 'qoder_resource_limit');
@@ -68,7 +68,7 @@ export const hasModelOutput = message => !!message && typeof message === 'object
 export async function relayCompletion(response,res,{stream=false,model,format='openai',platform,signal,finalizeUsage,onFirstOutput,responseFormat='chat'}={}){
   const send=value=>write(res,value,signal);
   const output=responseFormat==='responses'?createResponsesOutput(res,{model,stream,signal}):null;
-  if(!response.ok){await response.body?.cancel();throw new ApiError('上游返回 HTTP '+response.status,response.status,'upstream_http_error');}
+  if(!response.ok){const detail=await upstreamErrorDetail(response);throw new ApiError('上游返回 HTTP '+response.status,response.status,'upstream_http_error',detail);}
   if(!(response.headers.get('content-type')||'').includes('text/event-stream')){
     const data=await readJSON(response,signal);
     if(data.error||!Array.isArray(data.choices))throw new ApiError('平台拒绝对话请求',502,'upstream_chat_error');

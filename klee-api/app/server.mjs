@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {randomUUID,createHash} from 'node:crypto';
 import {loadConfig,root,credentialRefreshWindowMs} from './config.mjs';
 import {AccountStore,atomicWrite} from './store.mjs';
-import {ApiError,json,readBody} from './http.mjs';
+import {ApiError,json,readBody,sessionRevoked,upstreamUnauthorized} from './http.mjs';
 import {relayCompletion} from './stream.mjs';
 import {responsesRequest} from './responses.mjs';
 import {createPool} from './pool.mjs';
@@ -56,7 +56,10 @@ export async function createService({platform,base=root,adapter=adapters[platfor
   /** 同一账号共用在途刷新，避免并发轮换 refreshToken；聊天请求仍独立执行。 */
   function refreshAccount(account,options){
     if(!refreshing.has(account.uid))refreshing.set(account.uid,(async()=>{
-      const original=structuredClone(account),changes=await adapter.refresh(account,options),next={...account,...changes};
+      const original=structuredClone(account);
+      let changes;
+      try{changes=await adapter.refresh(account,options);}catch(error){throw await rejectUnauthorized(error,account.uid);}
+      const next={...account,...changes};
       // 令牌刷新未修改的设备字段交给当前存储，避免覆盖刷新期间刚同步的绑定。
       for(const key of [...deviceFields,'machineId','devicePrivateKey','deviceRegistered','oauthClientId'])if(next[key]===original[key])delete next[key];
       const saved=await store.saveRefreshed(original,next);
@@ -73,13 +76,25 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     return refreshing.get(account.uid);
   }
 
-  const upstreamUnauthorized=error=>error instanceof ApiError&&error.status===401&&error.code==='upstream_http_error';
   const deviceReauth=()=>new ApiError('Qoder 设备授权已失效，请在账号管理中使用「官方登录」重新授权该账号。',401,'qoder_device_reauth_required');
+  /** 上游拒绝授权后只记录状态并换成可操作提示；不自动重试，也不清空令牌。 */
+  async function rejectUnauthorized(error,uid){
+    if(platform!=='workbuddy'||!upstreamUnauthorized(error))return error;
+    await store.requireReauth(uid).catch(()=>{});
+    const message=sessionRevoked(error)
+      ?'WorkBuddy 登录会话已被上游吊销，请重新登录该账号'
+      :'WorkBuddy 登录凭证已被上游拒绝，请重新登录该账号';
+    return new ApiError(message,401,'workbuddy_reauth_required');
+  }
 
   /** Qoder 的活动和额度读取收到 401 时，复用已轮换的授权或续期一次后重读。 */
   async function readWithDeviceRecovery(account,read){
     try{return {account,data:await read(account)};}
-    catch(error){if(platform!=='qoder'||!upstreamUnauthorized(error))throw error;}
+    catch(error){
+      if(!upstreamUnauthorized(error))throw error;
+      if(platform==='workbuddy')throw await rejectUnauthorized(error,account.uid);
+      if(platform!=='qoder')throw error;
+    }
     try{
       await refreshing.get(account.uid);
       const current=store.get(account.uid);
@@ -111,11 +126,17 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     if(!modelCache){try{const saved=JSON.parse(readFileSync(join(dir,'models.json'),'utf8'));if(saved.uid===account.uid&&Array.isArray(saved.data))modelCache=saved;}catch{}}
     if(!force&&modelCache?.uid===account.uid&&Date.now()-Date.parse(modelCache.updated_at)<300000)return {...modelCache,source:'cache',fetchedAt:modelCache.updated_at};
     try{
-      const entries=await adapter.models(account);if(!Array.isArray(entries)||!entries.length)throw new ApiError('平台没有返回模型目录',502);
+      let entries;
+      try{entries=await adapter.models(account);}catch(error){throw await rejectUnauthorized(error,account.uid);}
+      if(!Array.isArray(entries)||!entries.length)throw new ApiError('平台没有返回模型目录',502);
       const updated_at=new Date().toISOString(),result={object:'list',platform,uid:account.uid,data:entries.map(m=>({...m,object:'model',owned_by:platform})),updated_at};
       atomicWrite(join(dir,'models.json'),JSON.stringify(result,null,2));atomicWrite(join(dir,'models.txt'),result.data.map(m=>m.id).join('\n')+'\n');modelCache=result;
       return {...result,source:'account',fetchedAt:updated_at};
-    }catch(error){if(modelCache?.uid===account.uid)return {...modelCache,source:'cache',fetchedAt:modelCache.updated_at,warning:'平台目录未能刷新，显示此账号的上次结果'};throw error;}
+    }catch(error){
+      // 会话已被吊销时不能再用上次目录掩盖问题，必须提示重新登录。
+      if(error.code==='workbuddy_reauth_required')throw error;
+      if(modelCache?.uid===account.uid)return {...modelCache,source:'cache',fetchedAt:modelCache.updated_at,warning:'平台目录未能刷新，显示此账号的上次结果'};throw error;
+    }
   }
 
   /** 每个平台最多并发处理三个账号；保留结果顺序，所有任务结束前不释放批次锁。 */
@@ -133,7 +154,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
   const checkinReads=new Map();
   /** Qoder 只共享同一凭据正在执行的查询，领取前后的复查始终直接请求上游。 */
   function readCheckin(account){
-    if(platform!=='qoder')return adapter.checkin(account);
+    if(platform!=='qoder')return readWithDeviceRecovery(account,current=>adapter.checkin(current)).then(result=>result.data);
     const key=JSON.stringify([account.uid,account.region,account.providerUid,account.deviceToken,account.accessToken]);
     if(!checkinReads.has(key)){
       const task=readWithDeviceRecovery(account,current=>adapter.checkin(current)).then(result=>result.data);
@@ -146,14 +167,21 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     const accounts=await mapAccountReads(async summary=>{
       const row={...summary,platform,unit:platform==='qoder'?(summary.region==='cn'?'Qoder CN Credits':'Qoder Global Credits'):folder[platform]+' 积分',remaining:null,limit:null,used:null,packages:[],unlimited:false,checkin:null,checkinError:null,quotaError:null};
       if(!summary.enabled){row.quotaError='账号已停用';return row;}
-      let account;try{account=await fresh(store.get(summary.uid));row.expiresAt=account.expiresAt||null;row.status=account.expiresAt&&account.expiresAt<=Date.now()?'expired':'ready';}catch{row.status='expired';row.quotaError='登录刷新失败，请重新登录';return row;}
+      let account;try{account=await fresh(store.get(summary.uid));row.expiresAt=account.expiresAt||null;row.status=account.expiresAt&&account.expiresAt<=Date.now()?'expired':'ready';}catch(error){const needsLogin=error?.code==='workbuddy_reauth_required';row.status=needsLogin?'reauth':'expired';row.quotaError=needsLogin?error.message:'登录刷新失败，请重新登录';return row;}
       const [quota,daily]=await Promise.allSettled([
         readWithDeviceRecovery(account,current=>adapter.quota(current)).then(result=>result.data),
         readCheckin(account),
       ]);
-      if(quota.status==='fulfilled'){Object.assign(row,quota.value);if(Number.isFinite(row.remaining))await store.updateCredits(account.uid,row.remaining);pool.invalidate(account.uid,false);}
+      if(quota.status==='fulfilled'){
+        Object.assign(row,quota.value);
+        // 上游重新接受授权后清除吊销标记，账号自动恢复可用。
+        await store.clearReauth(account.uid).catch(()=>{});
+        if(Number.isFinite(row.remaining))await store.updateCredits(account.uid,row.remaining);pool.invalidate(account.uid,false);
+      }
       else row.quotaError=quota.reason.message||'额度查询失败';
       if(daily.status==='fulfilled')row.checkin=daily.value;else row.checkinError=daily.reason.message||'签到状态查询失败';
+      // 本轮被上游拒绝授权时以落盘标记为准，避免界面继续显示可用。
+      if(store.list().find(item=>item.uid===summary.uid)?.status==='reauth')row.status='reauth';
       return row;
     });
     return {platform,unit:folder[platform]+' 积分',fetchedAt:Date.now(),accounts};
@@ -381,7 +409,9 @@ export async function createService({platform,base=root,adapter=adapters[platfor
         const controller=new AbortController(),abort=()=>controller.abort(),close=()=>{if(!res.writableEnded)controller.abort();};req.on('aborted',abort);res.on('close',close);
         try{
           const account=await fresh(store.selected()),response=await adapter.chat(account,body,{signal:controller.signal});
-          return await relayCompletion(response,res,{stream:body.stream===true,model:body.model,format:adapter.streamFormat,platform,signal:controller.signal,responseFormat:responses?'responses':'chat'});
+          // 401 在开始转发前抛出，可安全换成「需重新登录」提示。
+          try{return await relayCompletion(response,res,{stream:body.stream===true,model:body.model,format:adapter.streamFormat,platform,signal:controller.signal,responseFormat:responses?'responses':'chat'});}
+          catch(error){throw await rejectUnauthorized(error,account.uid);}
         }finally{req.off('aborted',abort);res.off('close',close);}
       }
       if(req.method==='GET'&&path==='/status')return json(res,200,{platform,accounts:store.list()});

@@ -1,6 +1,34 @@
 /** 本机接口与平台请求共用的受控错误，不携带令牌或完整上游响应。 */
 export class ApiError extends Error {
-  constructor(message, status = 400, code = 'request_error') { super(message); this.status = status; this.code = code; }
+  constructor(message, status = 400, code = 'request_error', detail = '') { super(message); this.status = status; this.code = code; this.detail = typeof detail === 'string' ? detail : ''; }
+}
+
+/** 上游以 HTTP 401 明确拒绝授权；调用方据此提示重新登录。 */
+export const upstreamUnauthorized = error => error instanceof ApiError && error.status === 401 && error.code === 'upstream_http_error';
+
+/** 上游 401 是否表示整个登录会话被吊销：此时刷新令牌同样失效，只能重新登录。 */
+export const sessionRevoked = error => upstreamUnauthorized(error) && /revok|invalid_grant/i.test(error.detail || '');
+
+/** 提取只用于本地判断的上游错误摘要，最多 200 字；不回显给客户端。 */
+export async function upstreamErrorDetail(response) {
+  const clean = value => typeof value === 'string' ? value.replace(/[\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+  const header = clean(response.headers.get('www-authenticate')?.match(/error_description="([^"]+)"/i)?.[1]);
+  if (header) return header;
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  let size = 0, text = '';
+  try {
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      size += value.length; text += Buffer.from(value).toString('utf8');
+      if (size >= 8192) break;
+    }
+  } catch { return ''; } finally { await reader.cancel().catch(() => {}); }
+  try {
+    const body = JSON.parse(text);
+    return clean(body?.message || body?.msg || body?.error_description || body?.error?.message);
+  } catch { return ''; }
 }
 
 /** 请求只发送一次；取消、超时与平台限流直接交给调用方处理。 */
@@ -22,7 +50,11 @@ export async function requestJSON(url, options = {}) {
   init.signal=AbortSignal.any([options.signal,AbortSignal.timeout(options.timeout||30000)].filter(Boolean));
   if (init.body !== undefined && typeof init.body !== 'string') init.body = JSON.stringify(init.body);
   const response = await upstreamFetch(url, init);
-  if (!response.ok) { await response.body?.cancel(); throw new ApiError('上游返回 HTTP '+response.status, response.status, 'upstream_http_error'); }
+  if (!response.ok) {
+    // 上游原文只留在本地错误对象上用于判断原因，对外仍沿用固定的简短消息。
+    const detail = await upstreamErrorDetail(response);
+    throw new ApiError('上游返回 HTTP ' + response.status, response.status, 'upstream_http_error', detail);
+  }
   const reader=response.body.getReader(); let size=0; const chunks=[];
   try { for (;;) { const {done,value}=await reader.read(); if(done)break;size+=value.length;if(size>8*1024*1024)throw new ApiError('平台响应过大',502);chunks.push(value); } }
   finally { await reader.cancel().catch(()=>{}); }
