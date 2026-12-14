@@ -21,7 +21,7 @@ for(const platform of ['gateway','trae'])test(platform+' accepts extension prefl
  const base=await mkdtemp(join(tmpdir(),'klee-extension-'));
  await writeFile(join(base,'klee-config.json'),'{"gateway":{"lanAccess":false}}');
  let chats=0,images=0;
- const service=platform==='gateway'?await createGateway({base,apiKey:'klee-extension-key',bridge:async()=>Response.json({accounts:[]}),codexProvider:{...disconnectedCodex(),async chat({onDelta}){chats++;onDelta?.('hello');return {text:'hello'}},async image(){images++;return {data:[{b64_json:'fixture'}]}}}}):await createService({base,platform,protectKey:false,callback:false,adapter:{normalize:async account=>account,models:async()=>[{id:"test-model"}],quota:async()=>({})}});
+ const service=platform==='gateway'?await createGateway({base,apiKey:'klee-extension-key',bridge:async()=>Response.json({accounts:[]}),codexProvider:{...disconnectedCodex(),async snapshot(){return {accounts:[],models:[{id:'codex/gpt-test',availableAccounts:1}]}},async chat({onDelta}){chats++;onDelta?.('hello');return {text:'hello'}},async image(){images++;return {data:[{b64_json:'fixture'}]}}}}):await createService({base,platform,protectKey:false,callback:false,adapter:{normalize:async account=>account,models:async()=>[{id:"test-model"}],quota:async()=>({})}});
  if(platform!=='gateway')await service.store.save({uid:'test-account',accessToken:'fixture',enabled:true,expiresAt:Date.now()+3600000});
  await new Promise(resolve=>service.server.listen(0,'127.0.0.1',resolve));
  t.after(async()=>{await service.close();await rm(base,{recursive:true,force:true});});
@@ -39,10 +39,10 @@ for(const platform of ['gateway','trae'])test(platform+' accepts extension prefl
  }
  assert.equal((await send('/v1/models',{origin:'https://evil.example'})).status,403);
  if(platform==='gateway'){
-  const body={model:'codex/gpt-test',messages:[{role:'user',content:'test'}]};
+  const body={model:'Klee/gpt-test',messages:[{role:'user',content:'test'}]};
   assert.equal((await send('/v1/chat/completions',{method:'POST',body})).status,200);
   const stream=await send('/v1/chat/completions',{method:'POST',body:{...body,stream:true}});assert.equal(stream.status,200);assert.match(stream.text,/data: \[DONE\]/);
-  assert.equal((await send('/v1/images/generations',{method:'POST',body:{model:'codex/image-generation',prompt:'test'}})).status,200);
+  assert.equal((await send('/v1/images/generations',{method:'POST',body:{model:'Klee/image-generation',prompt:'test'}})).status,200);
   assert.equal(chats,2);assert.equal(images,1);
  }
 });

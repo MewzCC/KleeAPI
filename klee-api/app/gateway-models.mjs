@@ -1,11 +1,11 @@
-const prefixes = { trae: 'Klee-T', workbuddy: 'Klee-W', qoder: 'Klee-Q', codex: 'Klee-C' };
+export const poolPlatforms = Object.freeze({ workbuddy: 'WorkBuddy', trae: 'Trae', qoder: 'Qoder' });
+export const routingPlatforms = Object.freeze([...Object.keys(poolPlatforms), 'codex']);
 
-/** Gateway and automatic-group references are not native platform model names. */
-export const isUpstreamModelId = model => typeof model === 'string' && model.length > 0 && model === model.trim()
-  && !/^(Klee-[TWQC]|trae|workbuddy|qoder|codex|auto)\//i.test(model);
+/** Keep the complete upstream key, including any vendor namespace. */
+export const gatewayModelId = model => 'Klee/' + model;
 
-export const gatewayModelId = (platform, region, model) => platform === 'codex' ? `Klee-C/${model}` : `${prefixes[platform] || platform}/${region}/${model}`;
+export const isUpstreamModelId = model => typeof model === 'string' && model.length > 0 && model.length <= 507
+  && model === model.trim() && !/[\x00-\x1f\x7f]/.test(model)
+  && !/^(Klee|Klee-[TWQC]|trae|workbuddy|qoder|codex|auto)\//i.test(model);
 
-/** 读取旧配置和接收旧客户端请求时统一为新的网关 ID；上游模型名不经过此转换。 */
-export const normalizeGatewayModel = model => typeof model === 'string'
-  ? model.replace(/^(trae|workbuddy|qoder|codex)\//, (_, platform) => prefixes[platform] + '/') : model;
+export const isGatewayModelId = id => typeof id === 'string' && id.startsWith('Klee/') && isUpstreamModelId(id.slice(5));

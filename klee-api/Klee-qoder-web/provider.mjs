@@ -1,3 +1,4 @@
+import { modelHints } from '../app/model-capabilities.mjs';
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { findRuntimeInfo } from "./runtime-info.mjs";
@@ -349,6 +350,7 @@ async function listing(account) {
 async function models(account) {
   return (await listing(await normalize(account))).map((m) => ({
     id: m.key,
+    ...modelHints(m),
     name: m.display_name || m.key,
     ...(num(m.max_input_tokens) > 0
       ? { context_length: Number(m.max_input_tokens) }

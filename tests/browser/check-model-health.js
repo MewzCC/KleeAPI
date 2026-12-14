@@ -1,7 +1,9 @@
 async (page) => {
   const assert=(value,message)=>{if(!value)throw Error(message);};
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
-  const rows=Array.from({length:12},(_,i)=>({id:'Klee-T/cn/demo-'+i,name:'Demo '+i,platform:'trae',enabled:i<3,canEnable:i<3||i>=5,testable:true,status:i<3?'available':i<5?'failed':'unknown',checkedAt:i<5?Date.now():null,durationMs:i<5?123:null,errorCode:i===3?'workbuddy_channel_rejected':'',errorMessage:i===3?'上游拒绝当前调用渠道（11128）':'模型输出不完整'}));
+  const rows=Array.from({length:12},(_,i)=>({id:'Klee/demo-'+i,name:'Demo '+i,modelType:i===11?'vision':'chat',supportedEndpoints:['/v1/chat/completions'],supported_endpoint_types:['openai'],platform:'trae',platforms:i===0?['trae','qoder','workbuddy']:['trae'],primaryPlatform:null,enabled:i<3,canEnable:i<3||i>=5,testable:true,status:i<3?'available':i<5?'failed':'unknown',checkedAt:i<5?Date.now():null,durationMs:i<5?123:null,errorCode:i===3?'workbuddy_channel_rejected':'',errorMessage:i===3?'上游拒绝当前调用渠道（11128）':'模型输出不完整'}));
+  const routingPlatforms=['trae','workbuddy','qoder','codex','fixture'];
+  let defaultPlatform=null,defaultRegion=null;
   let job=null,starts=0,stops=0,toggles=0,unavailable=false;const tested=[];
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.context().addInitScript(()=>sessionStorage.setItem('klee.gateway','klee-offline-health-fixture'));
@@ -16,13 +18,18 @@ async (page) => {
       if(request.method()==='DELETE'){stops++;job.status='canceled';}
       data={models:rows,job};
     }else if(url.pathname.startsWith('/api/gateway/model-health/')&&request.method()==='PATCH'){
-      toggles++;rows.find(row=>row.id===decodeURIComponent(url.pathname.split('/').at(-1))).enabled=request.postDataJSON().enabled;data={models:rows,job};
+      const row=rows.find(row=>row.id===decodeURIComponent(url.pathname.split('/').at(-1))),body=request.postDataJSON();
+      if('primaryPlatform' in body){row.primaryPlatform=body.primaryPlatform;row.primaryRegion=body.primaryRegion||null;}
+      else {toggles++;row.enabled=body.enabled;}
+      data={models:rows,job};
     }else if(url.pathname==='/api/gateway/model-health'){
+      if(request.method()==='PATCH'){const body=request.postDataJSON();defaultPlatform=body.defaultPlatform;defaultRegion=body.defaultRegion||null;}
       if(unavailable)return route.fulfill({status:503,json:{error:{message:'离线目录暂不可用',code:'offline_unavailable'}}});
       data={models:rows,job};
     }
     else if(url.pathname==='/api/gateway/status')data={accounts:[],models:rows.filter(row=>row.status==='available'&&row.enabled),platforms:[],fetchedAt:Date.now()};
     else data={accounts:[],models:[],data:[],platforms:[],fetchedAt:Date.now()};
+    if(url.pathname.startsWith('/api/gateway/model-health'))Object.assign(data,{routingPlatforms,defaultPlatform,defaultRegion});
     return route.fulfill({json:data});
   });
   await page.setViewportSize({width:1440,height:1000});
@@ -31,29 +38,74 @@ async (page) => {
   await page.waitForFunction(()=>Math.round(document.querySelector('.sidebar').getBoundingClientRect().width)===228);
   const panel=page.getByRole('region',{name:'模型可用性管理'});
   await panel.getByText('全部 (12)',{exact:true}).waitFor();
+  const download=page.waitForEvent('download');
+  await panel.getByText('导出 New API 元数据',{exact:true}).click();
+  assert((await download).suggestedFilename()==='Klee-NewAPI.zip','元数据导出失败');
+  const types=panel.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'筛选模型类型'})});
+  await types.click();
+  await page.getByRole('option',{name:'图片理解',exact:true}).click();
+  await panel.getByText('全部 (1)',{exact:true}).waitFor();
+  await panel.getByText('Klee/demo-11',{exact:true}).waitFor();
+  await types.click();
+  await page.getByRole('option',{name:'全部类型',exact:true}).click();
+
   await panel.getByRole('textbox',{name:'搜索模型',exact:true}).fill('missing-model');
   await panel.getByText('全部 (0)',{exact:true}).waitFor();
   await panel.getByRole('textbox',{name:'搜索模型',exact:true}).fill('');
   await panel.getByText('全部 (12)',{exact:true}).waitFor();
   assert(await panel.locator('.el-table__body tr').count()===10,'Only ten rows render per page');
+  const primary=panel.locator('.el-table__body .el-select').first();
+  await primary.click();
+  await page.getByRole('option',{name:'Qoder',exact:true}).click();
+  await primary.getByText('Qoder',{exact:true}).waitFor();
+  assert(rows[0].primaryPlatform==='qoder','Selection saves the preferred platform');
+  const globalRoute=panel.getByRole('radiogroup',{name:'全局主路由平台'});
+  await Promise.all([
+    page.waitForResponse(response=>response.url().endsWith('/api/gateway/model-health')&&response.request().method()==='PATCH'),
+    globalRoute.getByText('Trae',{exact:true}).click(),
+  ]);
+  assert(defaultPlatform==='trae'&&rows[0].primaryPlatform==='qoder','Global change preserves explicit routes');
+  await primary.click();
+  await page.getByRole('option',{name:'跟随 · Trae',exact:true}).click();
+  await primary.getByText('跟随 · Trae',{exact:true}).waitFor();
+  await globalRoute.getByText('WorkBuddy',{exact:true}).click();
+  const versions=panel.getByRole('radiogroup',{name:'WorkBuddy 优先版本'});
+  await primary.getByText('跟随 · WorkBuddy 国内版',{exact:true}).waitFor();
+  await versions.getByText('国际版',{exact:true}).click();
+  await primary.getByText('跟随 · WorkBuddy 国际版',{exact:true}).waitFor();
+  assert(defaultRegion==='global','Selected international version is persisted');
+  await primary.click();
+  await page.getByRole('option',{name:'WorkBuddy 国内版',exact:true}).click();
+  await primary.getByText('WorkBuddy 国内版',{exact:true}).waitFor();
+  assert(rows[0].primaryRegion==='cn','Single model selects domestic version');
+  await primary.click();
+  await page.getByRole('option',{name:'跟随 · WorkBuddy 国际版',exact:true}).click();
+  await primary.getByText('跟随 · WorkBuddy 国际版',{exact:true}).waitFor();
+  await globalRoute.getByText('fixture',{exact:true}).click();
+  await primary.getByText('跟随 · 自动',{exact:true}).waitFor();
+  assert(defaultPlatform==='fixture','New channels are rendered from the gateway list');
+  await globalRoute.getByText('自动',{exact:true}).click();
+  await panel.getByRole('button',{name:'刷新目录',exact:true}).click();
+  assert(defaultPlatform===null,'Global reset restores automatic selection');
+  assert(rows[0].primaryPlatform===null,'Reset clears the preferred platform');
   const operation=panel.locator('.health-row-actions').first();
-  assert(await operation.getByRole('button',{name:'单独检测 Klee-T/cn/demo-0',exact:true}).count()===1,'Individual detection belongs in the operation column');
+  assert(await operation.getByRole('button',{name:'单独检测 Klee/demo-0',exact:true}).count()===1,'Individual detection belongs in the operation column');
   const actionBounds=await operation.getByRole('button').evaluateAll(buttons=>buttons.map(button=>{const box=button.getBoundingClientRect();return {top:box.top,left:box.left,right:box.right};}));
   assert(actionBounds.length===3&&actionBounds.every(box=>Math.abs(box.top-actionBounds[0].top)<2),'All three row actions align horizontally');
   assert(actionBounds.every((box,i)=>i===0||box.left>=actionBounds[i-1].right),'Action buttons do not overlap');
   const background=await operation.getByRole('button').first().evaluate(button=>getComputedStyle(button).backgroundColor);
   assert(background==='rgba(0, 0, 0, 0)'||background==='transparent','Row test action has no bright filled background');
   assert(await panel.getByRole('button',{name:'检测所选 (0)',exact:true}).isDisabled(),'Batch action starts disabled until a model is selected');
-  await panel.getByRole('checkbox',{name:'选择模型 Klee-T/cn/demo-0',exact:true}).locator('..').click();
+  await panel.getByRole('checkbox',{name:'选择模型 Klee/demo-0',exact:true}).locator('..').click();
   await panel.locator('.el-pagination .btn-next').click();
-  await panel.getByText('Klee-T/cn/demo-10',{exact:true}).waitFor();
-  await panel.getByRole('checkbox',{name:'选择模型 Klee-T/cn/demo-10',exact:true}).locator('..').click();
+  await panel.getByText('Klee/demo-10',{exact:true}).waitFor();
+  await panel.getByRole('checkbox',{name:'选择模型 Klee/demo-10',exact:true}).locator('..').click();
   await panel.getByRole('textbox',{name:'搜索模型',exact:true}).fill('demo-11');
   await panel.getByText(/已选择 2 个模型，其中 2 个在当前筛选外/).waitFor();
   await panel.getByRole('button',{name:'检测所选 (2)',exact:true}).click();
   await page.getByRole('dialog',{name:'检测所选模型'}).getByText(/仅检测勾选的 2 个模型/).waitFor();
   await page.getByRole('button',{name:'开始检测',exact:true}).click();
-  assert(JSON.stringify(tested[0])===JSON.stringify(['Klee-T/cn/demo-0','Klee-T/cn/demo-10']),'Cross-page batch sends only the two selected IDs');
+  assert(JSON.stringify(tested[0])===JSON.stringify(['Klee/demo-0','Klee/demo-10']),'Cross-page batch sends only the two selected IDs');
   await panel.getByRole('button',{name:'检测所选 (0)',exact:true}).waitFor();
   await panel.getByRole('button',{name:'停止检测',exact:true}).click();
   await panel.getByRole('textbox',{name:'搜索模型',exact:true}).fill('');
@@ -64,8 +116,8 @@ async (page) => {
   await panel.getByRole('button',{name:'全选筛选结果 (12)',exact:true}).click();
   await panel.getByRole('button',{name:'检测所选 (12)',exact:true}).waitFor();
   await panel.locator('.el-pagination .btn-next').click();
-  await panel.getByText('Klee-T/cn/demo-10',{exact:true}).waitFor();
-  assert(await panel.getByRole('checkbox',{name:'选择模型 Klee-T/cn/demo-10',exact:true}).isChecked(),'Select all includes models on later pages');
+  await panel.getByText('Klee/demo-10',{exact:true}).waitFor();
+  assert(await panel.getByRole('checkbox',{name:'选择模型 Klee/demo-10',exact:true}).isChecked(),'Select all includes models on later pages');
   await panel.getByRole('button',{name:'清除选择',exact:true}).click();
   await panel.getByRole('textbox',{name:'搜索模型',exact:true}).fill('demo-1');
   await panel.getByRole('button',{name:'全选筛选结果 (3)',exact:true}).click();
@@ -74,28 +126,28 @@ async (page) => {
   await panel.getByRole('button',{name:'检测所选 (3)',exact:true}).waitFor();
   await panel.getByRole('button',{name:'清除选择',exact:true}).click();
   await panel.getByText('失败 (2)',{exact:true}).click();
-  await panel.getByText('Klee-T/cn/demo-3',{exact:true}).waitFor();
+  await panel.getByText('Klee/demo-3',{exact:true}).waitFor();
   assert(await panel.locator('.el-table__body tr').count()===2,'Failed models remain in the admin directory');
-  assert(await panel.getByRole('switch',{name:'启用模型 Klee-T/cn/demo-3',exact:true}).isDisabled(),'Failed models cannot be enabled');
-  await panel.getByRole('button',{name:'单独检测 Klee-T/cn/demo-3',exact:true}).click();
+  assert(await panel.getByRole('switch',{name:'启用模型 Klee/demo-3',exact:true}).isDisabled(),'Failed models cannot be enabled');
+  await panel.getByRole('button',{name:'单独检测 Klee/demo-3',exact:true}).click();
   await page.getByRole('dialog',{name:'单独检测模型'}).getByText(/不会检测其他模型/).waitFor();
   await page.getByRole('button',{name:'检测此模型',exact:true}).click();
-  assert(tested.length===2&&tested[1].length===1&&tested[1][0]==='Klee-T/cn/demo-3','Single test sends exactly the clicked canonical model ID');
-  assert(await panel.getByRole('button',{name:'单独检测 Klee-T/cn/demo-3',exact:true}).isDisabled(),'Queued model cannot be submitted twice');
-  assert(!(await panel.getByRole('button',{name:'单独检测 Klee-T/cn/demo-4',exact:true}).isDisabled()),'Other models can still be individually submitted');
+  assert(tested.length===2&&tested[1].length===1&&tested[1][0]==='Klee/demo-3','Single test sends exactly the clicked canonical model ID');
+  assert(await panel.getByRole('button',{name:'单独检测 Klee/demo-3',exact:true}).isDisabled(),'Queued model cannot be submitted twice');
+  assert(!(await panel.getByRole('button',{name:'单独检测 Klee/demo-4',exact:true}).isDisabled()),'Other models can still be individually submitted');
   await panel.getByRole('button',{name:'停止检测',exact:true}).click();
   assert((await panel.textContent()).includes('11128'),'Manual gateway result shows the upstream reason');
   await panel.getByText('全部 (12)',{exact:true}).click();
   await panel.getByRole('textbox',{name:'搜索模型',exact:true}).fill('demo-11');
   await panel.getByText('全部 (1)',{exact:true}).waitFor();
   assert(await panel.locator('.el-table__body tr').count()===1,'Search updates rows and counts');
-  assert(!(await panel.getByRole('switch',{name:'启用模型 Klee-T/cn/demo-11',exact:true}).isDisabled()),'Unknown models do not require account verification before enablement');
+  assert(!(await panel.getByRole('switch',{name:'启用模型 Klee/demo-11',exact:true}).isDisabled()),'Unknown models do not require account verification before enablement');
   await panel.getByRole('textbox',{name:'搜索模型',exact:true}).fill('');
   await panel.getByText('全部 (12)',{exact:true}).waitFor();
-  await panel.getByRole('switch',{name:'启用模型 Klee-T/cn/demo-0',exact:true}).locator('..').click();
-  await page.waitForFunction(()=>document.querySelector('[aria-label="启用模型 Klee-T/cn/demo-0"]')?.getAttribute('aria-checked')==='false');
+  await panel.getByRole('switch',{name:'启用模型 Klee/demo-0',exact:true}).locator('..').click();
+  await page.waitForFunction(()=>document.querySelector('[aria-label="启用模型 Klee/demo-0"]')?.getAttribute('aria-checked')==='false');
   assert(toggles===1,'Enable toggle calls the management API exactly once');
-  assert(!(await panel.getByRole('switch',{name:'启用模型 Klee-T/cn/demo-0',exact:true}).isDisabled()),'A verified model can be enabled again after manual disable');
+  assert(!(await panel.getByRole('switch',{name:'启用模型 Klee/demo-0',exact:true}).isDisabled()),'A verified model can be enabled again after manual disable');
   await panel.getByRole('button',{name:'一键检测全部',exact:true}).click();
   await page.getByRole('button',{name:'开始检测',exact:true}).click();
   await panel.getByRole('button',{name:'停止检测',exact:true}).waitFor();

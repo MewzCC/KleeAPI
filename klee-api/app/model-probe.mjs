@@ -4,11 +4,11 @@ import {request} from 'node:http';
 import {Readable} from 'node:stream';
 
 /** One ordinary authenticated HTTP request, without selecting or probing accounts. */
-export async function probeGatewayModel({port,host,apiKey,model,signal,onFirstOutput}){
-  const image=model==='Klee-C/image-generation';
+export async function probeGatewayModel({port,host,apiKey,probeToken,model,signal,onFirstOutput}){
+  const image=model==='Klee/image-generation';
   const body=image?{model,prompt:'A small solid blue square on a plain background.'}:{model,stream:true,messages:[{role:'user',content:'Reply only OK.'}]};
   const response=await new Promise((resolve,reject)=>{
-    const req=request({hostname:'127.0.0.1',port,path:'/v1/'+(image?'images/generations':'chat/completions'),method:'POST',headers:{Host:host,Authorization:'Bearer '+apiKey,'Content-Type':'application/json'},signal},res=>resolve(new Response(Readable.toWeb(res),{status:res.statusCode,headers:res.headers})));
+    const req=request({hostname:'127.0.0.1',port,path:'/v1/'+(image?'images/generations':'chat/completions'),method:'POST',headers:{Host:host,...(probeToken?{'X-Klee-Probe':probeToken}:{}),Authorization:'Bearer '+apiKey,'Content-Type':'application/json'},signal},res=>resolve(new Response(Readable.toWeb(res),{status:res.statusCode,headers:res.headers})));
     req.once('error',reject);req.end(JSON.stringify(body));
   });
   return checkModelResponse(response,{signal,onFirstOutput,image});

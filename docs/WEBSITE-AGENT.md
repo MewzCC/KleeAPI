@@ -203,7 +203,7 @@ HTTPS 测通后保留样例的一天 HSTS；确认续期可靠后再按站点策
 | --- | --- |
 | `version` | 当前契约为 2；没有演示模式或演示数据回退 |
 | `generatedAt` / `modelsUpdatedAt` | ISO 时间；目录源时间与快照生成时间分开，不能刷新包装时间冒充源数据新鲜 |
-| `models[]` | 仅 `id`、`name`、`channel`、`available`；保留可调用的完整 `Klee-T/W/Q/C` 前缀，过滤内部别名及含原平台品牌的 ID，清理名称中的品牌；最多 1000 条 |
+| `models[]` | 仅 `id`、`name`、`channel`、`available`；保留可调用的完整 `Klee/模型名`，通道取可用的主平台或首个可用来源，过滤内部别名及含原平台品牌的 ID，清理名称中的品牌；最多 1000 条 |
 | `channels[]` | 仅 Klee 通道 `id`、`state`、`updatedAt`、`balances[]` |
 | `balances[]` | 按 `region + unit` 分组的已知 `remaining` 合计及 `knownAccounts`、`unknownAccounts`、`unlimitedAccounts` |
 | `gpt` | 独立 `state`、`updatedAt` 与匿名 `accounts[]` |

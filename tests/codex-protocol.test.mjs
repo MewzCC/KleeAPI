@@ -6,7 +6,7 @@ import {codexUpstream,offlineModel} from './fixtures/codex-upstream.mjs';import 
 
 test('official Codex runtime: text/image tools, image bytes, local path rejection and unavailable command handler',{skip:process.env.KLEE_CODEX_PROTOCOL_TEST!=='1',timeout:60000},async t=>{
  const base=await mkdtemp(join(tmpdir(),'klee-codex-protocol-'));const upstream=await codexUpstream(base);
- const runtime=createCodexRuntime({base,rpcFactory:upstream.rpcFactory});const provider=createCodexProvider({base,runtime,timeoutMs:15000,imageConcurrency:1});
+ const runtime=createCodexRuntime({base,rpcFactory:upstream.rpcFactory});const provider=createCodexProvider({base,runtime,timeoutMs:15000,chatConcurrency:3,imageConcurrency:1});
  t.after(async()=>{await provider.close();await upstream.close();await rm(base,{recursive:true,force:true});});
  await mkdir(runtime.home,{recursive:true});await writeFile(join(runtime.home,'models_cache.json'),JSON.stringify({models:[offlineModel]}));
  const body={model:'codex/gpt-klee-probe',messages:[{role:'system',content:'Be brief'},{role:'user',content:'hello'}]};

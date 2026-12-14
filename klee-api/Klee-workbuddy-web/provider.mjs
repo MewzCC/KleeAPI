@@ -1,3 +1,4 @@
+import { modelHints } from '../app/model-capabilities.mjs';
 import {requestJSON, upstreamFetch, ApiError} from '../app/http.mjs';
 import { createHash, createDecipheriv, randomUUID } from 'node:crypto';
 import { readFile, stat, access } from 'node:fs/promises';
@@ -175,7 +176,7 @@ async function models(account) {
         if (typeof model.id !== 'string' || !model.id || merged.has(model.id)) continue;
         const lengths = model.contextWindow?.supportedLengths;
         const context = Number(model.contextWindow?.maxTokens ?? model.contextWindow?.max ?? model.context ?? model.contextLength ?? (Array.isArray(lengths) ? Math.max(...lengths) : 0));
-        merged.set(model.id, { id: model.id, name: text(model.name) || text(model.displayName) || model.id, ...(context > 0 ? { context_length: context } : {}) });
+        merged.set(model.id, { id: model.id, ...modelHints(model), name: text(model.name) || text(model.displayName) || model.id, ...(context > 0 ? { context_length: context } : {}) });
       }
     } catch (e) { error = e; }
   }

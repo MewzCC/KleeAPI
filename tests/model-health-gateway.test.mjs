@@ -26,7 +26,7 @@ async function fixture(t){
 }
 
 test('manual detection uses one authenticated gateway request per model; inference and enablement remain independent',async t=>{
- const {send,scan,calls,fail,recover}=await fixture(t),good='Klee-T/cn/good',bad='Klee-T/cn/bad';
+ const {send,scan,calls,fail,recover}=await fixture(t),good='Klee/good',bad='Klee/bad';
  assert.ok((await send('/v1/models')).data.data.some(m=>m.id===good));
  assert.equal((await send('/api/gateway/model-health',undefined,'GET','invalid')).status,401);
  assert.equal((await send('/v1/chat/completions',{model:good,messages:[{role:'user',content:'Hi'}]})).status,200);
@@ -70,10 +70,10 @@ test('Codex manual probes use normal gateway routing and ordinary failures never
   const deadline=Date.now()+2000;while((await send('/api/gateway/model-health')).data.job.status==='running'){if(Date.now()>deadline)throw Error('Codex scan stalled');await new Promise(resolve=>setTimeout(resolve,2));}
   assert.equal(seen.length,2,JSON.stringify((await send('/api/gateway/model-health')).data));
   assert.equal((await send('/codex/v1/models')).data.data.length,2);
-  assert.equal((await send('/codex/v1/responses',{model:'Klee-C/gpt-test',input:'Hi'})).status,200);
+  assert.equal((await send('/codex/v1/responses',{model:'Klee/gpt-test',input:'Hi'})).status,200);
   assert.equal(seen.at(-1),'a');
-  await send('/api/gateway/model-health/'+encodeURIComponent('Klee-C/image-generation'),{enabled:false},'PATCH');
-  assert.equal((await send('/v1/images/generations',{model:'Klee-C/image-generation',prompt:'Test'})).status,200);
-  broken=true;assert.equal((await send('/codex/v1/chat/completions',{model:'Klee-C/gpt-test',messages:[{role:'user',content:'Hi'}]})).status,502);
-  assert.ok((await send('/codex/v1/models')).data.data.some(m=>m.id==='Klee-C/gpt-test'),'Ordinary failure leaves enabled model exposed');
+  await send('/api/gateway/model-health/'+encodeURIComponent('Klee/image-generation'),{enabled:false},'PATCH');
+  assert.equal((await send('/v1/images/generations',{model:'Klee/image-generation',prompt:'Test'})).status,200);
+  broken=true;assert.equal((await send('/codex/v1/chat/completions',{model:'Klee/gpt-test',messages:[{role:'user',content:'Hi'}]})).status,502);
+  assert.ok((await send('/codex/v1/models')).data.data.some(m=>m.id==='Klee/gpt-test'),'Ordinary failure leaves enabled model exposed');
 });

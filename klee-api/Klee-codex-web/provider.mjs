@@ -5,8 +5,8 @@ import {createCodexRuntime} from './runtime.mjs';
 import {canceled} from './rpc.mjs';
 import {ApiError} from '../app/http.mjs';
 import {codexPoolAccount,codexQuotaWindows,selectCodexRateLimits} from './quota.mjs';
-import {createConcurrencyLimiter,modelConcurrency} from '../app/concurrency.mjs';
-import {defaultImageConcurrency} from '../app/config.mjs';
+import {createConcurrencyLimiter} from '../app/concurrency.mjs';
+import {defaultChatConcurrency,defaultImageConcurrency} from '../app/config.mjs';
 import {normalizeCodexChat} from './chat-request.mjs';
 
 const imageModel='codex/image-generation',maxImageBytes=32*1024*1024;
@@ -36,11 +36,11 @@ function checkedImage(value){
 }
 function within(root,file){const target=realpathSync(file),parent=realpathSync(root),path=relative(parent,target);if(!path||path.startsWith('..')||isAbsolute(path)||!statSync(target).isFile()||statSync(target).size>maxImageBytes)throw Error();return target;}
 
-export function createCodexProvider({base,executable,home,imageConcurrency=defaultImageConcurrency,runtime=createCodexRuntime({base,executable,home,imageConcurrency}),timeoutMs=300000}={}) {
+export function createCodexProvider({base,executable,home,chatConcurrency=defaultChatConcurrency,imageConcurrency=defaultImageConcurrency,runtime=createCodexRuntime({base,executable,home,chatConcurrency,imageConcurrency}),timeoutMs=300000}={}) {
   let loginState=null,authChanging=false,closed=false,startingLogin=false,warmup=null;
-  const slots=createConcurrencyLimiter({code:'codex_concurrency_limit',message:'GPT 文本对话最多同时执行 3 个请求，请稍后重试'});
+  const slots=createConcurrencyLimiter({limit:chatConcurrency,code:'codex_concurrency_limit'});
   const images=createConcurrencyLimiter({limit:imageConcurrency,code:'codex_image_concurrency_limit',message:`GPT 生图并发已达到配置上限 ${imageConcurrency}，请稍后重试`});
-  const activity=()=>({inFlight:slots.active+images.active,concurrencyLimit:modelConcurrency,textInFlight:slots.active,imageInFlight:images.active,imageConcurrencyLimit:imageConcurrency});
+  const activity=()=>({inFlight:slots.active+images.active,concurrencyLimit:chatConcurrency,textInFlight:slots.active,imageInFlight:images.active,imageConcurrencyLimit:imageConcurrency});
   const earlyLogins=new Map();
   const controllers=new Set();
   const unsubscribe=runtime.subscribe(message=>{

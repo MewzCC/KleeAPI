@@ -1,4 +1,5 @@
-import {createConcurrencyLimiter,modelConcurrency} from './concurrency.mjs';
+import { capabilities, chatCapabilities, selectModels } from './model-capabilities.mjs';
+import {createConcurrencyLimiter} from './concurrency.mjs';
 import { serveFrontend } from "./web.mjs";
 import { localKey } from './local-key.mjs';
 import { readOnboarding, saveOnboarding } from './onboarding.mjs';
@@ -16,16 +17,15 @@ import { captureConversation } from "./conversation.mjs";
 import { checkinTarget } from "./checkin.mjs";
 import { createCheckinSchedules } from './checkin-schedule.mjs';
 import { createAutoModelStore } from './auto-models.mjs';
-import { gatewayModelId, normalizeGatewayModel, isUpstreamModelId } from './gateway-models.mjs';
+import { poolPlatforms as platforms, gatewayModelId, isGatewayModelId, isUpstreamModelId } from './gateway-models.mjs';
 import { createCodexRoutes } from './codex-routes.mjs';
 import { gatewayNetwork } from './network.mjs';
 import { responsesRequest, createResponsesOutput } from './responses.mjs';
 import { createModelHealth, createModelTests } from './model-health.mjs';
 import { probeGatewayModel } from './model-probe.mjs';
 
-const platforms = { workbuddy: "WorkBuddy", trae: "Trae", qoder: "Qoder" };
 const keyPattern = /^klee-[\x21-\x7e]{3,251}$/;
-const reservedModel = /^(Klee-W|Klee-T|Klee-Q|Klee-C|workbuddy|trae|qoder|codex)\//;
+const reservedModel = /^(Klee|Klee-W|Klee-T|Klee-Q|Klee-C|workbuddy|trae|qoder|codex)\//;
 const qoderResourceCooldownMs = 30000;
 const eligible = (a) =>
   a.enabled === true &&
@@ -33,10 +33,10 @@ const eligible = (a) =>
   !a.quotaError &&
   !a.modelsError &&
   (a.unlimited === true || (Number.isFinite(a.remaining) && a.remaining > 0));
-const accountId = (a) => JSON.stringify([a.platform, a.uid]);
-const candidateId = c => JSON.stringify([c.account.platform, c.account.uid, c.canonicalId]);
-const canAutoRetry = (error, group) => {
-  if (['auto_attempt_timeout', 'upstream_timeout'].includes(error.code) && !group.retryOnTimeout) return false;
+const accountId = (a) => JSON.stringify([a.platform, a.region, a.uid]);
+const candidateId = c => JSON.stringify([accountId(c.account), c.canonicalId]);
+const canRetryBeforeOutput = (error, group) => {
+  if (['auto_attempt_timeout', 'upstream_timeout'].includes(error.code) && group?.retryOnTimeout === false) return false;
   return ['upstream_unavailable', 'invalid_platform_response', 'upstream_stream_error'].includes(error.code)
     || [401, 403, 404, 408, 409, 429].includes(error.status) || error.status >= 500;
 };
@@ -286,12 +286,23 @@ export async function createGateway({
       "invalid_api_key_format",
     );
   const usageLog = createUsageLog(memoryKey ? undefined : join(base, "Gateway-Chat", "data", "Gateway", "usage.json"));
-  const autoModels = createAutoModelStore(memoryKey ? undefined : join(base, 'Gateway-Chat', 'data', 'Gateway', 'auto-models.json'));
-  const modelHealth = createModelHealth({file:memoryKey?undefined:join(base,'Gateway-Chat','data','Gateway','gateway-model-health.json'),legacyFile:memoryKey?undefined:join(base,'Gateway-Chat','data','Gateway','model-health.json')});
+  const autoModels = createAutoModelStore(memoryKey ? undefined : join(base, 'Gateway-Chat', 'data', 'Gateway', 'klee-auto-models.json'));
+  const modelHealth = createModelHealth({file:memoryKey?undefined:join(base,'Gateway-Chat','data','Gateway','klee-model-health.json')});
   const autoHealth = new Map();
   const qoderModelCooldowns = new Map();
+  const routeKey = c => JSON.stringify([c.account.platform, c.account.region, c.canonicalId]);
+  const probeToken = randomUUID();
+  const delayed = new Map();
+  const deprioritize = candidate => {
+    const key = candidateId(candidate);
+    delayed.delete(key);
+    if (delayed.size >= 5000) delayed.delete(delayed.keys().next().value);
+    delayed.set(key, Date.now() + 30000);
+  };
+  const preferred = c => Number(modelHealth.primary(c.canonicalId) === c.account.platform);
+  const hasSlot = c => config.chatConcurrency===0 || Math.max(c.account.inFlight,busy.get(accountId(c.account))||0)<config.chatConcurrency;
   const candidateCooldownUntil = candidate => Math.max(
-    qoderModelCooldowns.get(candidate.canonicalId) ?? 0,
+    qoderModelCooldowns.get(routeKey(candidate)) ?? 0,
     autoHealth.get(candidateId(candidate))?.cooldownUntil ?? 0,
   );
   const logLabel = (value) => String(value ?? "")
@@ -321,8 +332,8 @@ export async function createGateway({
   let sequence = 0;
   let checking = false;
   const controllers = new Set();
-  const codex = createCodexRoutes({base,executable:config.codex.executable,imageConcurrency:config.codex.imageConcurrency,provider:codexProvider,usageLog,controllers,timeoutMs:requestTimeoutMs,maxRequestBytes:config.chatRequestMaxBytes,modelHealth});
-  const requests = createConcurrencyLimiter();
+  const codex = createCodexRoutes({base,executable:config.codex.executable,chatConcurrency:config.chatConcurrency,imageConcurrency:config.codex.imageConcurrency,provider:codexProvider,usageLog,controllers,lookup,timeoutMs:requestTimeoutMs,maxRequestBytes:config.chatRequestMaxBytes,modelHealth});
+  const requests = createConcurrencyLimiter({limit:config.chatConcurrency});
   const imageRequests = createConcurrencyLimiter({limit:config.codex.imageConcurrency,code:'image_concurrency_limit',message:`生图并发已达到配置上限 ${config.codex.imageConcurrency}，请稍后重试`});
 
   async function call(platform, path, init = {}) {
@@ -480,6 +491,7 @@ export async function createGateway({
               .filter((m) => isUpstreamModelId(m?.id))
               .map((m) => ({
                 id: m.id,
+                ...capabilities(m),
                 ...(typeof m.name === "string" ? { name: m.name } : {}),
               })),
           }));
@@ -518,32 +530,45 @@ export async function createGateway({
       bare = new Map();
     for (const account of accounts)
       for (const model of account.models) {
-        const id = gatewayModelId(account.platform, account.region, model.id);
+        if (model.id === 'image-generation') continue;
+        const id = gatewayModelId(model.id);
         if (!canonical.has(id))
           canonical.set(id, {
             id,
             name: model.name,
+            capabilities: capabilities(model),
+            platforms: new Set(),
             upstream: model.id,
             candidates: [],
           });
+        const entry = canonical.get(id);
+        if (!model.supportedEndpoints.length && entry.capabilities.supportedEndpoints.length) continue;
+        if (model.supportedEndpoints.length && !entry.capabilities.supportedEndpoints.length) {
+          entry.platforms.clear();
+          entry.capabilities = capabilities(model);
+          entry.name = model.name;
+        }
+        entry.platforms.add(account.platform);
+        if (!model.supportedEndpoints.length) continue;
         if (
           eligible(account) &&
           !canonical
             .get(id)
             .candidates.some((c) => accountId(c.account) === accountId(account))
         )
-          canonical.get(id).candidates.push({ account, upstream: model.id, canonicalId: id });
+          entry.candidates.push({ account, upstream: model.id, canonicalId: id, modelType: model.modelType });
         if (!bare.has(model.id)) bare.set(model.id, new Set());
-        bare.get(model.id).add(id);
+        bare.get(model.id).add(JSON.stringify([account.platform, account.region]));
       }
     const logical = new Map(
       [...canonical].map(([id, m]) => [id, { ...m, canonicalIds: [id] }]),
     );
     for (const [id, ids] of bare)
       if (ids.size === 1 && !logical.has(id) && !reservedModel.test(id) && !autoModels.get(id)) {
-        const target = [...ids][0];
+        const target = gatewayModelId(id);
         logical.set(id, {
           ...canonical.get(target),
+          shortcut: true,
           id,
           canonicalIds: [target],
         });
@@ -551,7 +576,7 @@ export async function createGateway({
     for (const [id, targets] of Object.entries(config.gateway.aliases)) {
       // 平台离线也保留其命名空间，避免裸 ID 或配置别名冒充另一个平台的规范 ID。
       if (canonical.has(id) || reservedModel.test(id) || autoModels.get(id)) continue;
-      const ids = [...new Set(targets.map(normalizeGatewayModel))].filter((t) => canonical.has(t));
+      const ids = targets.filter(t => canonical.has(t));
       if (!ids.length) continue;
       const candidates = ids.flatMap((t) => canonical.get(t).candidates),
         seen = new Set();
@@ -571,15 +596,20 @@ export async function createGateway({
       logical.set(group.id, { id: group.id, name: group.name, auto: true, canonicalIds: targets.map(t => t.model), candidates: targets.flatMap(t => canonical.get(t.model)?.candidates ?? []) });
     }
     const now = Date.now();
-    const models = [...logical.values()]
+    const publish = () => [...logical.values()]
+      .filter(m => !m.shortcut)
       .map((m) => {
         const candidates = m.candidates.filter(candidate => candidateCooldownUntil(candidate) <= now && modelHealth.enabled(candidate.canonicalId));
         return {
           id: m.id,
+          ...chatCapabilities(candidates),
           object: "model",
           owned_by: "klee",
           ...(m.name ? { name: m.name } : {}),
           canonicalIds: m.canonicalIds,
+          platforms: [...new Set(candidates.map(c => c.account.platform))],
+          primaryRegion: canonical.has(m.id) ? modelHealth.region(m.id) : null,
+          primaryPlatform: canonical.has(m.id) ? modelHealth.primary(m.id) : null,
           availableAccounts: m.auto ? new Set(candidates.map(c => accountId(c.account))).size : candidates.length,
           ...(m.auto ? { auto: true } : {}),
         };
@@ -588,7 +618,7 @@ export async function createGateway({
     return {
       logical,
       canonical,
-      models,
+      publish,
       accounts: accounts.map((a) => ({
         ...a,
         inFlight: Math.max(a.inFlight, busy.get(accountId(a)) || 0),
@@ -610,21 +640,103 @@ export async function createGateway({
         lastSuccessAt: Math.max(0, ...health.map(h => h.lastSuccessAt ?? 0)), lastFailureAt: Math.max(0, ...health.map(h => h.lastFailureAt ?? 0)),
         errorCode: health.sort((a, b) => (b.lastFailureAt ?? 0) - (a.lastFailureAt ?? 0))[0]?.errorCode ?? null };
     }) }));
-    const models = data.models.filter(model => model.id === model.canonicalIds[0] && reservedModel.test(model.id));
+    const models = data.publish().filter(model => data.canonical.has(model.id));
     return { groups, warning: state.warning, models };
   }
 
+  let codexModelIds = new Set();
   const codexCandidates=(state,model)=>state.accounts.filter(a=>a.enabled!==false&&a.status==='ready'&&!a.quotaError&&!a.modelsError&&(a.models||[]).some(m=>(typeof m==='string'?m:m.id)===model.id));
-  const publishedCodex=(state)=>state.models.filter(m=>modelHealth.enabled(m.id));
-  async function testCatalog(){
-    const data=await catalog(),state=await codex.snapshot();
-    const native=[...data.canonical.values()].map(m=>({id:m.id,name:m.name,platform:m.id.startsWith('Klee-T/')?'trae':m.id.startsWith('Klee-W/')?'workbuddy':'qoder',testable:m.candidates.length>0}));
-    return [...native,...state.models.map(m=>({id:m.id,name:m.name,platform:'codex',testable:codexCandidates(state,m).length>0}))];
+  async function unifiedCatalog(force = false) {
+    const [data, state] = await Promise.all([catalog(force), codex.snapshot()]);
+    codexModelIds = new Set(state.models.map(m => m.id));
+    const codexRows = [];
+    const entries = new Map([...data.canonical.values()].map(m => [m.id, {
+      id: m.id, name: m.name,
+      capabilities: m.candidates.length ? chatCapabilities(m.candidates) : m.capabilities,
+      platforms: [...m.platforms], testable: m.candidates.length > 0,
+      sources: [...new Set(m.candidates.map(c => c.account.platform + '/' + c.account.region))],
+    }]));
+    for (const model of state.models) {
+      if (!isGatewayModelId(model.id)) continue;
+      const { id } = model;
+      const count = model.availableAccounts ?? codexCandidates(state, model).length;
+      const entry = entries.get(id) ?? { id, name: model.name, platforms: [], sources: [], testable: false };
+      if (entry.platforms.includes('codex')) continue;
+      if (!entry.capabilities?.supportedEndpoints.length) {
+        entry.platforms = [];
+        entry.capabilities = capabilities(model, true);
+      } else if (entry.testable && count > 0) {
+        entry.capabilities = chatCapabilities([entry.capabilities, model]);
+      }
+      entry.platforms.push('codex');
+      entry.testable ||= count > 0;
+      entries.set(id, entry);
+      if (count > 0) {
+        entry.sources.push('codex');
+        codexRows.push({model, count});
+      }
+    }
+    modelHealth.reconcile(entries.values());
+    const published = new Map(data.publish().map(m => [m.id, m]));
+    for (const {model, count} of codexRows) {
+      const {id} = model;
+      if (!modelHealth.enabled(id)) continue;
+      const row = published.get(id);
+      if (row) {
+        Object.assign(row, chatCapabilities([row, model]));
+        row.platforms.push('codex');
+        row.availableAccounts += count;
+      } else {
+        published.set(id, { ...model, id, object: 'model', owned_by: 'klee', canonicalIds: [id],
+          platforms: ['codex'], primaryPlatform: modelHealth.primary(id), availableAccounts: count });
+      }
+    }
+    data.models = [...published.values()];
+    data.accounts.push(...state.accounts);
+    data.platforms.push({platform:'codex',error:state.error});
+    data.entries = [...entries.values()].map(m => ({...m, platform: m.platforms[0]}));
+    return data;
+  }
+
+  async function testCatalog() {
+    return (await unifiedCatalog()).entries;
+  }
+
+  // Codex uses a separate Responses protocol. Decide before translating the body.
+  async function resolveRoute(id) {
+    const data = await catalog();
+    const native = data.canonical.get(id);
+    const ready = native?.candidates.some(c => hasSlot(c) && (qoderModelCooldowns.get(routeKey(c)) ?? 0) <= Date.now());
+    if (ready && modelHealth.primary(id) !== 'codex') return { data };
+    const state = await codex.snapshot();
+    const model = state.models.find(m => m.id === id);
+    const useCodex = model && (!native || (model.availableAccounts ?? codexCandidates(state, model).length) > 0);
+    return { data, useCodex, ready };
+  }
+
+  // Shared catalog reads may outlive an individual client. Never dispatch after cancellation.
+  async function lookup(req, res, task) {
+    const controller = new AbortController();
+    controllers.add(controller);
+    const abort = () => controller.abort();
+    const timer = setTimeout(() => controller.abort(new ApiError('模型目录查询超时',504,'upstream_timeout')),requestTimeoutMs);
+    req.once('aborted', abort);
+    res.once('close', abort);
+    try {
+      const result = await abortable(task, controller.signal);
+      if (res.destroyed || controller.signal.aborted) throw abortError(controller.signal);
+      return result;
+    } finally {
+      clearTimeout(timer);
+      controllers.delete(controller);
+      req.off('aborted', abort);
+      res.off('close', abort);
+    }
   }
   const modelTests=createModelTests({health:modelHealth,load:testCatalog,probe:async(model,signal,onFirstOutput,key)=>{
     const address=server.address();
     if(!address||typeof address==='string')throw new ApiError('网关尚未启动',503,'gateway_unavailable');
-    return probeGatewayModel({port:address.port,host:`127.0.0.1:${config.ports.gateway}`,apiKey:key,model:model.id,signal,onFirstOutput});
+    return probeGatewayModel({port:address.port,host:`127.0.0.1:${config.ports.gateway}`,apiKey:key,probeToken,model:model.id,signal,onFirstOutput});
   }});
 
   function autoCandidates(group, logical) {
@@ -632,35 +744,54 @@ export async function createGateway({
   }
 
   /** 元数据查询可以合并；模型请求不入队，槽位在选择账号时同步保留。 */
-  async function reserve(modelId, tried, signal, lastError, autoGroup, modelTries) {
+  async function reserve(modelId, tried, signal, lastError, autoGroup, modelTries, initial, triedRoutes) {
     if(signal.aborted)throw abortError(signal);
-    const data=await abortable(catalog(),signal);
-    const model=autoGroup?{candidates:autoCandidates(autoGroup,data.logical)}:data.logical.get(normalizeGatewayModel(modelId));
+    const data=initial ?? await abortable(catalog(),signal);
+    const model=autoGroup?{candidates:autoCandidates(autoGroup,data.logical)}:data.logical.get(modelId);
     if(!model)throw new ApiError('Model is unknown or ambiguous; use its canonical ID',404,'model_not_found');
+    if(model.capabilities?.supportedEndpoints.length === 0)
+      throw new ApiError('此模型的生成接口尚未接入网关',400,'unsupported_model_endpoint');
     if(!model.candidates.length)throw new ApiError('No eligible account is available for this model',503,'no_available_account');
     const remaining=model.candidates.filter(c=>!tried.has(autoGroup?candidateId(c):accountId(c.account)));
     if(!remaining.length)throw (autoGroup?new ApiError('自动模型组的所有可用候选均调用失败',503,'auto_models_exhausted'):lastError)||new ApiError('No eligible account is available',503,'no_available_account');
     const now=Date.now();
     if(!autoGroup){
-      const firstReadyAt=Math.min(...remaining.map(c=>qoderModelCooldowns.get(c.canonicalId)??0));
+      const firstReadyAt=Math.min(...remaining.map(c=>qoderModelCooldowns.get(routeKey(c))??0));
       if(firstReadyAt>now){const error=qoderResourceLimitError();error.retryAfterSeconds=Math.ceil((firstReadyAt-now)/1000);throw error;}
     }
-    const candidate=remaining.filter(c=>Math.max(c.account.inFlight,busy.get(accountId(c.account))||0)<modelConcurrency &&
-      (qoderModelCooldowns.get(c.canonicalId)??0)<=now &&
-      (!autoGroup||(autoHealth.get(candidateId(c))?.cooldownUntil??0)<=now))
-      .sort((a,b)=>(autoGroup?(modelTries.get(a.canonicalId)||0)-(modelTries.get(b.canonicalId)||0)||a.priority-b.priority:0)||
-        (turns.get(accountId(a.account))||0)-(turns.get(accountId(b.account))||0))[0];
+    const ready=remaining.filter(c=>hasSlot(c) &&
+      (qoderModelCooldowns.get(routeKey(c))??0)<=now &&
+      (!autoGroup||(autoHealth.get(candidateId(c))?.cooldownUntil??0)<=now));
+    // Give another source a turn before spending every attempt on one region.
+    const priority = c => [
+      Number(triedRoutes.has(routeKey(c))),
+      Number(!autoGroup && (delayed.get(candidateId(c)) ?? 0) > now),
+      -preferred(c),
+      Number(c.account.platform === 'workbuddy' && c.account.region !== (modelHealth.region(c.canonicalId) ?? 'cn')),
+      turns.get(accountId(c.account)) || 0,
+    ];
+    const compare = (a,b) => {
+      const left=priority(a), right=priority(b);
+      for(let i=0;i<left.length;i++)if(left[i]!==right[i])return left[i]-right[i];
+      return 0;
+    };
+    const candidate=ready.sort((a,b)=>(autoGroup?(modelTries.get(a.canonicalId)||0)-(modelTries.get(b.canonicalId)||0)||a.priority-b.priority:0)||
+        compare(a,b))[0];
     if(!candidate)throw new ApiError('账号并发名额已满或暂时不可用，请稍后重试',429,'account_busy');
     const id=accountId(candidate.account);
     busy.set(id,(busy.get(id)||0)+1);turns.set(id,++sequence);
-    if(!autoGroup)return candidate;
-    const pendingModels=new Set(remaining.filter(c=>!modelTries.has(c.canonicalId)&&(qoderModelCooldowns.get(c.canonicalId)??0)<=now).map(c=>c.canonicalId));
+    if(!autoGroup)return {...candidate, remainingAccounts:ready.length, hasStandby:remaining.length > 1};
+    const pendingModels=new Set(remaining.filter(c=>!modelTries.has(c.canonicalId)&&(qoderModelCooldowns.get(routeKey(c))??0)<=now).map(c=>c.canonicalId));
     pendingModels.add(candidate.canonicalId);
     return {...candidate,remainingModelCount:pendingModels.size};
   }
 
-  /** 槽位持续占用到响应结束；只有平台明确确认未生成的拒绝才允许换号。 */
-  async function chat(req, res, request, responses = false) {
+  /** 只在首个有效输出之前切换来源。每次尝试独立占用并释放账号槽位。 */
+  async function chat(req, res, request, responses, initial, routing) {
+    const candidates = initial?.canonical.get(request.model)?.candidates ?? [];
+    const codexBackup = !routing.triedCodex && codexModelIds.has(request.model);
+    const shared = candidates.length > 1 || codexBackup;
+    const routeCount = new Set(candidates.map(routeKey)).size;
     const autoGroup = autoModels.get(request.model);
     if (autoGroup && !autoGroup.enabled) throw new ApiError('自动模型组已停用', 503, 'auto_model_disabled');
     const recordVersion = usageLog.recordVersion();
@@ -681,8 +812,10 @@ export async function createGateway({
       errorCode: null,
       ...(autoGroup ? { routeAttempts: [] } : {}),
     };
+    const maxAttempts = autoGroup?.maxAttempts ?? Math.min(20, Math.max(3, routeCount));
     const started = performance.now();
-    const timeoutMs = autoGroup ? Math.min(requestTimeoutMs, autoGroup.totalTimeoutMs) : requestTimeoutMs;
+    const timeoutMs = autoGroup ? Math.min(requestTimeoutMs, autoGroup.totalTimeoutMs)
+      : Math.max(1, Math.min(requestTimeoutMs, routing.requestDeadline - started));
     const deadline = started + timeoutMs;
     const totalTimeoutError = () => new ApiError(autoGroup ? '自动模型组等待首个有效输出的总时限已用尽' : 'Platform completion timed out', 504, 'upstream_timeout');
     let usage = null, receivedOutput = false;
@@ -697,10 +830,10 @@ export async function createGateway({
     req.on("aborted", abort);
     res.on("close", close);
     try {
-      const tried = new Set();
+      const tried = new Set(), triedRoutes = new Set();
       const modelTries = new Map();
       let lastError;
-      for (let attempt = 0; attempt < (autoGroup?.maxAttempts ?? 3); attempt++) {
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
         const candidate = await reserve(
             request.model,
             tried,
@@ -708,21 +841,30 @@ export async function createGateway({
             lastError,
             autoGroup,
             modelTries,
+            initial,
+            triedRoutes,
           ),
           id = accountId(candidate.account);
         tried.add(autoGroup ? candidateId(candidate) : id);
+        triedRoutes.add(routeKey(candidate));
         if (autoGroup) modelTries.set(candidate.canonicalId, (modelTries.get(candidate.canonicalId) || 0) + 1);
-        const attemptController = autoGroup ? new AbortController() : null;
+        const slots = Math.min(candidate.remainingAccounts ?? 1, maxAttempts - attempt);
+        const budgetSlots = slots + Number(codexBackup);
+        const remainingMs = Math.min(deadline, routing.deadline) - performance.now();
+        const attemptBudget = autoGroup
+          ? Math.min(autoGroup.attemptTimeoutMs, remainingMs / Math.min(candidate.remainingModelCount, maxAttempts - attempt))
+          : budgetSlots > 1 ? Math.min(30000, remainingMs / budgetSlots) : 0;
+        const attemptController = autoGroup || budgetSlots > 1 ? new AbortController() : null;
         const signal = attemptController ? AbortSignal.any([controller.signal, attemptController.signal]) : controller.signal;
-        // Share the remaining budget across untried models before giving a model another account.
-        const attemptBudget = autoGroup ? Math.min(autoGroup.attemptTimeoutMs, Math.max(1, Math.floor((deadline - performance.now()) / Math.min(candidate.remainingModelCount, autoGroup.maxAttempts - attempt)))) : 0;
-        const attemptTimer = autoGroup ? setTimeout(() => attemptController.abort(new ApiError('候选模型未在等待时限内返回有效输出', 504, 'auto_attempt_timeout')), attemptBudget) : null;
+        const attemptTimer = attemptController ? setTimeout(() => attemptController.abort(
+          new ApiError('候选来源未在等待时限内返回有效输出', 504, autoGroup ? 'auto_attempt_timeout' : 'upstream_timeout')
+        ), Math.max(1, Math.floor(attemptBudget))) : null;
         const attemptStarted = performance.now();
         const attemptRecord = autoGroup ? { model: logLabel(candidate.canonicalId), platform: candidate.account.platform, region: logLabel(candidate.account.region), account: logLabel(candidate.account.nickname || candidate.account.uid), status: 'success', httpStatus: 200, errorCode: null } : null;
-        if (autoGroup) {
+        if (autoGroup || shared) {
           usage = null;
           conversation = permit === null ? null : captureConversation(request.messages);
-          record.routeAttempts.push(attemptRecord);
+          if (attemptRecord) record.routeAttempts.push(attemptRecord);
         }
         try {
           if (performance.now() >= deadline && !controller.signal.aborted) controller.abort(totalTimeoutError());
@@ -767,19 +909,22 @@ export async function createGateway({
             const status = response.status >= 400 && response.status <= 599 ? response.status : 502;
             lastError = new ApiError('Platform rejected the completion (HTTP ' + response.status + ')', status, code);
             if (autoGroup) throw lastError;
-            if (data?.error?.retryable === true && !controller.signal.aborted)
+            if (data?.error?.retryable === true && !controller.signal.aborted && !shared)
               continue;
             throw lastError;
           }
           await relay(response, res, request, signal, (data, capture = true) => {
             usage = mergeCompletionUsage(usage, data);
             if (capture) conversation?.observe(data);
-          }, !!autoGroup, autoGroup ? () => {
-            receivedOutput = true;
+          }, !!autoGroup || shared, () => {
+            receivedOutput = routing.generated = true;
             clearTimeout(attemptTimer);
-            clearTimeout(timer);
-            attemptRecord.firstOutputMs = Math.round(performance.now() - attemptStarted);
-          } : undefined, candidate.account.platform, output);
+            if (autoGroup) {
+              clearTimeout(timer);
+              attemptRecord.firstOutputMs = Math.round(performance.now() - attemptStarted);
+            }
+          }, candidate.account.platform, output);
+          delayed.delete(candidateId(candidate));
           if (autoGroup) {
             autoHealth.set(candidateId(candidate), { model: candidate.canonicalId, lastSuccessAt: Date.now(), cooldownUntil: 0, errorCode: null });
           }
@@ -788,18 +933,24 @@ export async function createGateway({
           const failure = signal.aborted ? abortError(signal) : error;
           const qoderLimited = failure.code === 'qoder_resource_limit';
           if (qoderLimited) {
-            const model = candidate.canonicalId;
+            const model = routeKey(candidate);
             qoderModelCooldowns.delete(model);
             if (qoderModelCooldowns.size >= 5000) qoderModelCooldowns.delete(qoderModelCooldowns.keys().next().value);
             qoderModelCooldowns.set(model, Date.now() + qoderResourceCooldownMs);
             failure.retryAfterSeconds = qoderResourceCooldownMs / 1000;
           }
-          if (!autoGroup) throw error;
+          if (!autoGroup) {
+            if (!shared || !candidate.hasStandby || controller.signal.aborted || receivedOutput || res.headersSent ||
+                res.destroyed || !canRetryBeforeOutput(failure)) throw failure;
+            deprioritize(candidate);
+            lastError = failure;
+            continue;
+          }
           lastError = failure;
           attemptRecord.status = controller.signal.aborted && abortError(controller.signal).status === 499 ? 'canceled' : 'failed';
           attemptRecord.httpStatus = failure instanceof ApiError ? failure.status : 502;
           attemptRecord.errorCode = failure instanceof ApiError ? logLabel(failure.code) : 'gateway_error';
-          const retryable = canAutoRetry(failure, autoGroup);
+          const retryable = canRetryBeforeOutput(failure, autoGroup);
           if (!controller.signal.aborted) {
             if (autoHealth.size >= 5000) autoHealth.delete(autoHealth.keys().next().value);
             autoHealth.set(candidateId(candidate), { ...autoHealth.get(candidateId(candidate)), model: candidate.canonicalId, lastFailureAt: Date.now(), errorCode: attemptRecord.errorCode, cooldownUntil: retryable && !qoderLimited ? Date.now() + autoGroup.cooldownMs : 0 });
@@ -921,6 +1072,14 @@ export async function createGateway({
       if(req.method==='POST'&&['/v1/images/generations','/codex/v1/images/generations'].includes(path))releaseRequest=imageRequests.acquire();
       if (await codex.handle(req,res,path)) return;
       if(path==='/api/gateway/model-health'&&req.method==='GET')return json(res,200,await modelTests.snapshot());
+      if(path==='/api/gateway/model-health'&&req.method==='PATCH'){
+        const body=await readBody(req,4096);
+        if(!body || !Object.hasOwn(body,'defaultPlatform') || Object.keys(body).some(k=>!['defaultPlatform','defaultRegion'].includes(k)))
+          throw new ApiError('请指定全局主路由平台',400,'invalid_model_route');
+        const state=await modelTests.snapshot();
+        modelHealth.setDefaultPlatform(body.defaultPlatform,body.defaultRegion);
+        return json(res,200,{...state,defaultPlatform:modelHealth.defaultPlatform,defaultRegion:modelHealth.defaultRegion});
+      }
       if(path==='/api/gateway/model-health/tests'&&req.method==='POST'){
         const body=await readBody(req,65536);
         if(!body||Array.isArray(body)||Object.keys(body).some(key=>key!=='modelIds'))throw new ApiError('检测参数无效',400,'invalid_model_test');
@@ -930,7 +1089,16 @@ export async function createGateway({
       const healthPath=path.match(/^\/api\/gateway\/model-health\/([^/]+)$/);
       if(healthPath&&req.method==='PATCH'){
         let id;try{id=decodeURIComponent(healthPath[1]);}catch{throw new ApiError('模型 ID 无效',400,'invalid_model_health');}
-        const body=await readBody(req,4096);if(!body||Object.keys(body).some(key=>key!=='enabled'))throw new ApiError('启用参数无效',400,'invalid_model_health');
+        const body=await readBody(req,4096);
+        if(body && Object.hasOwn(body,'primaryPlatform') && Object.keys(body).every(k=>['primaryPlatform','primaryRegion'].includes(k))){
+          const state=await modelTests.snapshot();
+          const model=state.models.find(m=>m.id===id);
+          modelHealth.setPrimary(id,body.primaryPlatform,model?.platforms,body.primaryRegion);
+          model.primaryRegion=body.primaryPlatform ? modelHealth.region(id) : null;
+          model.primaryPlatform=body.primaryPlatform;
+          return json(res,200,state);
+        }
+        if(!body||Object.keys(body).some(key=>key!=='enabled'))throw new ApiError('启用参数无效',400,'invalid_model_health');
         if(body.enabled===true){const state=await modelTests.snapshot();const model=state.models.find(m=>m.id===id);if(model&&!model.canEnable)throw new ApiError('模型尚未检测通过、已失败或没有可用账号，请先复测，不能手动启用',409,'model_not_verified');}
         modelHealth.setEnabled(id,body.enabled);return json(res,200,await modelTests.snapshot());
       }
@@ -1000,11 +1168,17 @@ export async function createGateway({
         req.method === "GET" &&
         (path === "/api/gateway/status" || path === "/v1/models")
       ) {
-        const data = await catalog(url.searchParams.get("refresh") === "1");
-        const codexState=await codex.snapshot();
-        data.models.push(...publishedCodex(codexState));
-        data.accounts.push(...codexState.accounts);
-        data.platforms.push({platform:'codex',error:codexState.error});
+        const data = await unifiedCatalog(url.searchParams.get("refresh") === "1");
+        if (path === '/v1/models') {
+          if (url.searchParams.get('includeUnsupported') === '1') {
+            for (const entry of data.entries) {
+              if (entry.capabilities.supportedEndpoints.length) continue;
+              data.models.push({ id: entry.id, name: entry.name, object: 'model', owned_by: 'klee',
+                canonicalIds: [entry.id], platforms: entry.platforms, availableAccounts: 0, ...entry.capabilities });
+            }
+          }
+          data.models = selectModels(data.models, url.searchParams);
+        }
         return json(
           res,
           200,
@@ -1020,17 +1194,38 @@ export async function createGateway({
       }
       if (req.method === "POST" && ['/v1/chat/completions','/v1/responses'].includes(path)) {
         const responses=path==='/v1/responses',input=await readBody(req, config.chatRequestMaxBytes);
-        if(responses&&typeof input?.model==='string'&&normalizeGatewayModel(input.model).startsWith('Klee-C/'))return await codex.completion(req,res,input,false,true);
+        const requestDeadline = performance.now() + requestTimeoutMs;
+        // Leave the probe time to read the fallback response before its 30s first-output deadline.
+        const deadline = req.headers['x-klee-probe'] === probeToken
+          ? Math.min(requestDeadline, performance.now() + 28000) : requestDeadline;
+        const routing = { generated: false, deadline, requestDeadline };
+        if (input?.model === 'Klee/image-generation')
+          throw new ApiError('请使用 /v1/images/generations',400,'unsupported_model_endpoint');
+        const route = isGatewayModelId(input?.model)
+          ? await lookup(req, res, resolveRoute(input.model)) : null;
+        const canSwitch = error => !routing.generated && !res.headersSent && !res.destroyed &&
+          !req.aborted && performance.now() < routing.deadline && canRetryBeforeOutput(error);
+        if (route?.useCodex) {
+          routing.triedCodex = true;
+          const budget = route.ready ? Math.min(30000, (routing.deadline - performance.now()) / 2) : requestTimeoutMs;
+          try {
+            return await codex.completion(req,res,input,false,responses,routing,budget);
+          } catch (error) {
+            if (!route.ready || !canSwitch(error)) throw error;
+            res.removeHeader('X-Klee-Ignored-Parameters');
+            res.removeHeader('X-Klee-Token-Limit-Supported');
+          }
+        }
         let body;
         try{body=responses?responsesRequest(input):input;}
         catch(error){
           if(responses&&error instanceof ApiError){
-            const target=typeof input?.model==='string'?normalizeGatewayModel(input.model):'',match=/^Klee-([WTQ])\/(cn|global)\//.exec(target);
+            const target=typeof input?.model==='string'?input.model:'';
             const valueType=value=>value===null?'null':Array.isArray(value)?'array':typeof value;
             const reasoning=input?.reasoning,reasoningObject=reasoning&&typeof reasoning==='object'&&!Array.isArray(reasoning);
             const fields=reasoningObject?Object.keys(reasoning).slice(0,16).map(key=>({name:/^[A-Za-z_][A-Za-z0-9_]{0,47}$/.test(key)?key:'[非标准字段名]',type:valueType(reasoning[key])})):[];
             // Validation failures never dispatch a model or capture request contents.
-            usageLog.add({id:randomUUID(),startedAt:Date.now(),model:logLabel(target),upstreamModel:null,platform:match?{W:'workbuddy',T:'trae',Q:'qoder'}[match[1]]:null,region:match?.[2]||null,account:null,stream:input?.stream===true,attempts:0,status:'failed',httpStatus:error.status,errorCode:logLabel(error.code),errorMessage:logLabel(error.message).slice(0,240),stage:'request_validation',reasoningDetails:{type:valueType(reasoning),fields},durationMs:0,...usageFields(null)},null,null,usageLog.recordVersion());
+            usageLog.add({id:randomUUID(),startedAt:Date.now(),model:logLabel(target),upstreamModel:null,platform:null,region:null,account:null,stream:input?.stream===true,attempts:0,status:'failed',httpStatus:error.status,errorCode:logLabel(error.code),errorMessage:logLabel(error.message).slice(0,240),stage:'request_validation',reasoningDetails:{type:valueType(reasoning),fields},durationMs:0,...usageFields(null)},null,null,usageLog.recordVersion());
           }
           throw error;
         }
@@ -1055,8 +1250,19 @@ export async function createGateway({
             400,
             "invalid_request",
           );
-        if(normalizeGatewayModel(body.model).startsWith('Klee-C/')) return await codex.completion(req,res,body);
-        return await chat(req, res, body, responses);
+
+        try {
+          return await chat(req, res, body, responses, route?.data, routing);
+        } catch (error) {
+          if (!route?.data.canonical.has(body.model) || routing.triedCodex || !canSwitch(error)) throw error;
+          // Only the unified entry can switch protocols. Preserve the client's original Responses input.
+          const state = await lookup(req, res, codex.snapshot()).catch(() => null);
+          if (!state || !canSwitch(error)) throw error;
+          const model = state.models.find(m => m.id === body.model);
+          const remaining = routing.deadline - performance.now();
+          if (!model || !(model.availableAccounts ?? codexCandidates(state, model).length) || remaining <= 0) throw error;
+          return await codex.completion(req,res,input,false,responses,routing,remaining);
+        }
       }
       throw new ApiError("Endpoint not found", 404, "not_found");
     } catch (error) {

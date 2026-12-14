@@ -17,7 +17,7 @@ const chunk=(delta,finishReason=null)=>({choices:[{index:0,delta,finish_reason:f
 
 test('generic Responses maps stateless history, images, tools and generation controls',()=>{
   const image='data:image/png;base64,fixture';
-  const request=responsesRequest({model:'Klee-T/global/test',instructions:'Help',stream:true,store:false,input:[
+  const request=responsesRequest({model:'Klee/test',instructions:'Help',stream:true,store:false,input:[
     {role:'user',content:[{type:'input_text',text:'Describe'},{type:'input_image',image_url:image,detail:'low'}]},
     {type:'function_call',call_id:'c1',name:'lookup',arguments:'{"query":"one"}'},
     {type:'function_call',call_id:'c2',name:'lookup',arguments:'{"query":"two"}'},
@@ -33,7 +33,7 @@ test('generic Responses maps stateless history, images, tools and generation con
   assert.equal(request.temperature,0);assert.equal(request.top_p,1);assert.equal(request.parallel_tool_calls,false);
   assert.deepEqual(request.tool_choice,{type:'function',function:{name:'lookup'}});
   assert.equal(request.response_format.json_schema.strict,true);
-  assert.deepEqual(codexResponsesRequest({model:'Klee-C/test',input:'hello',max_output_tokens:120}),codexResponsesRequest({model:'Klee-C/test',input:'hello'}));
+  assert.deepEqual(codexResponsesRequest({model:'Klee/test',input:'hello',max_output_tokens:120}),codexResponsesRequest({model:'Klee/test',input:'hello'}));
 });
 
 test('generic request rejects unsupported state and invalid fields before upstream work',()=>{
@@ -50,7 +50,7 @@ test('generic request rejects unsupported state and invalid fields before upstre
 });
 
 test('reasoning controls retain provider-specific effort and requested summary',()=>{
-  const request=responsesRequest({model:'Klee-T/global/test',input:'Hello',reasoning:{effort:'provider_high',summary:'concise'}});
+  const request=responsesRequest({model:'Klee/test',input:'Hello',reasoning:{effort:'provider_high',summary:'concise'}});
   assert.equal(request.reasoning_effort,'provider_high');
   assert.deepEqual(request.reasoning,{effort:'provider_high',summary:'concise'});
 });
@@ -77,7 +77,7 @@ test('whole Chat JSON becomes Responses JSON with refusal and complete usage, re
 
 for(const field of ['tool_calls','function_call'])test(`nullable ${field} means no tools in ordinary Chat messages and deltas`,async()=>{
   for(const stream of [false,true]){
-    const res=new Response(),output=createResponsesOutput(res,{model:'Klee-W/cn/flash',stream});
+    const res=new Response(),output=createResponsesOutput(res,{model:'Klee/flash',stream});
     const message={role:'assistant',content:'Ordinary text answer',[field]:null};
     await output.observe(stream?chunk(message,'stop'):{choices:[{index:0,message,finish_reason:'stop'}]});
     await output.observe({choices:[],usage:{prompt_tokens:25511,completion_tokens:29,total_tokens:25540}});
@@ -99,7 +99,7 @@ test('a nullable message field does not turn streaming delta arguments into whol
 
 test('empty legacy function_call placeholders do not create phantom tools on text-only replies',async()=>{
   for(const legacy of [{},{name:'',arguments:''},{name:null,arguments:null}])for(const stream of [false,true]){
-    const res=new Response(),output=createResponsesOutput(res,{model:'Klee-W/cn/flash',stream});
+    const res=new Response(),output=createResponsesOutput(res,{model:'Klee/flash',stream});
     const message={role:'assistant',content:'Ordinary answer',function_call:legacy};
     await output.observe(stream?chunk(message,'stop'):{choices:[{index:0,message,finish_reason:'stop'}]});
     const result=await output.finish();
@@ -117,7 +117,7 @@ test('a declared tool finish and an incomplete real legacy call still fail inste
 });
 
 test('Responses reasoning accepts null defaults and normalizes the deprecated summary alias',()=>{
-  const base={model:'Klee-T/cn/flash',input:'Hello'};
+  const base={model:'Klee/flash',input:'Hello'};
   for(const reasoning of [null,{effort:null,summary:null},{effort:null,summary:null,generate_summary:null}]){
     const request=responsesRequest({...base,reasoning});assert.equal(request.reasoning_effort,undefined);assert.equal(request.reasoning,undefined);
   }
@@ -127,7 +127,7 @@ test('Responses reasoning accepts null defaults and normalizes the deprecated su
 });
 
 test('stream starts at content, preserves indexed parallel fragments and emits typed completion',async()=>{
-  const res=new Response(),output=createResponsesOutput(res,{model:'Klee-Q/global/test',stream:true});
+  const res=new Response(),output=createResponsesOutput(res,{model:'Klee/test',stream:true});
   await output.observe(chunk({role:'assistant'}));
   await output.observe({choices:[],usage:{prompt_tokens:0,prompt_tokens_details:{cached_tokens:0}}});
   assert.equal(res.headersSent,false);
@@ -165,7 +165,7 @@ test('tool names and arguments can arrive over multiple indexed chunks',async()=
 });
 
 test('streaming tool identity may precede function data and nullable optional delta fields',async()=>{
-  const res=new Response(),output=createResponsesOutput(res,{model:'Klee-W/cn/flash',stream:true});
+  const res=new Response(),output=createResponsesOutput(res,{model:'Klee/flash',stream:true});
   await output.observe(chunk({tool_calls:[{index:0,id:'call_metadata',type:'function'}]}));
   assert.equal(res.headersSent,false);
   await output.observe(chunk({tool_calls:[{index:0,id:null,type:null,function:{name:'lookup',arguments:null}}]}));

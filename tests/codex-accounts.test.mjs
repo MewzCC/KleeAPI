@@ -6,7 +6,7 @@ import {createCodexPool} from '../klee-api/Klee-codex-web/accounts.mjs';
 import {createCodexProvider} from '../klee-api/Klee-codex-web/provider.mjs';import {fakeRuntime} from './fixtures/codex-provider.mjs';
 const a='11111111-1111-4111-8111-111111111111',b='22222222-2222-4222-8222-222222222222';
 const body={model:'codex/gpt-test',messages:[{role:'user',content:'test'}]};
-async function setup(t,{entries=[{uid:a,enabled:true},{uid:b,enabled:true}],legacy=false,clock}={}){
+async function setup(t,{entries=[{uid:a,enabled:true},{uid:b,enabled:true}],legacy=false,chatConcurrency,clock}={}){
  const base=await mkdtemp(join(tmpdir(),'klee-codex-accounts-')),home=join(base,'Gateway-Chat/data/Gateway/codex');await mkdir(home,{recursive:true});
  if(legacy)await writeFile(join(home,'integration.json'),'{}');else await writeFile(join(home,'accounts.json'),JSON.stringify({version:1,accounts:entries}));
  const profiles=new Map(),homes=[];
@@ -24,7 +24,7 @@ async function setup(t,{entries=[{uid:a,enabled:true},{uid:b,enabled:true}],lega
   };
   const provider=createCodexProvider({...options,runtime,timeoutMs:1000});profiles.set(options.uid,{data,runtime,provider});return provider;
  };
- const pool=createCodexPool({base,providerFactory:factory,clock});t.after(async()=>{await pool.close();await rm(base,{recursive:true,force:true})});
+ const pool=createCodexPool({base,providerFactory:factory,chatConcurrency,clock});t.after(async()=>{await pool.close();await rm(base,{recursive:true,force:true})});
  await pool.status();return {pool,profiles,base,home,homes,factory};
 }
 test('Codex accounts keep plans, five-hour/week quotas and resets separate with isolated homes',async t=>{
@@ -54,7 +54,7 @@ test('duplicate identity cannot inflate pool capacity and account metadata persi
  await f.pool.logout(b);assert.equal((await f.pool.status()).accounts.length,1);assert.equal(f.profiles.get(a).data.connected,true);
 });
 test('Codex pool has three shared slots and account changes cannot interrupt active requests',async t=>{
- const f=await setup(t);for(const profile of f.profiles.values())profile.data.mode='silent';
+ const f=await setup(t,{chatConcurrency:3});for(const profile of f.profiles.values())profile.data.mode='silent';
  const controllers=Array.from({length:3},()=>new AbortController()),selected=[];
  const running=controllers.map(controller=>{const result=f.pool.chat({body,signal:controller.signal,onAccount:row=>selected.push(row.uid)});result.catch(()=>{});return result;});
  const until=Date.now()+500;while(selected.length<3){if(Date.now()>until)throw Error('Parallel dispatch stalled');await new Promise(resolve=>setTimeout(resolve,5));}
@@ -78,12 +78,12 @@ test('multi-account gateway management is authenticated and usage attributes the
  assert.equal((await send('/api/codex/accounts/'+b,{enabled:'yes'},'PATCH')).status,400);
  assert.equal((await send('/api/codex/accounts/'+b,{enabled:false},'PATCH')).status,200);
  assert.equal((await send('/api/codex/status')).data.accounts.find(row=>row.uid===b).enabled,false);
- assert.equal((await send('/codex/v1/chat/completions',body)).status,200);
+ assert.equal((await send('/codex/v1/chat/completions',{...body,model:'Klee/gpt-test'})).status,200);
  assert.equal((await send('/api/gateway/usage')).data.records[0].account,'a@example.com');
  assert.equal((await send('/api/codex/logout',{})).status,400);
  assert.equal((await send('/api/codex/login',{uid:'../escape'})).status,404);
  await send('/api/codex/accounts/'+b,{enabled:true},'PATCH');f.profiles.get(b).data.mode='quota';
- assert.equal((await send('/v1/chat/completions',body)).status,429);
+ assert.equal((await send('/v1/chat/completions',{...body,model:'Klee/gpt-test'})).status,429);
  const records=(await send('/api/gateway/usage')).data.records;assert.ok(records.some(row=>row.account==='b@example.com'&&row.errorCode==='codex_quota_exhausted'));
  assert.equal((await send('/api/codex/logout',{uid:b})).status,200);assert.equal((await send('/api/codex/status')).data.accounts.length,1);
 });

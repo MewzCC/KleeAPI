@@ -100,9 +100,9 @@ Authorization: Bearer klee-YOUR_API_KEY
 
 统一网关的模型启用开关仅控制 `/v1/models` 暴露哪些模型；不会在普通调用前插入检测、按检测结果挑选账号，或因一次调用失败自动改变开关。已知完整模型 ID 的调用仍按原网关逻辑处理，包括既有的账号资格、并发和自动模型切换规则。未检测模型可以直接调用；上游失败仍如实返回，不冒充检测未通过。
 
-管理端保留全部、可用、失败、已启用和未检测筛选。这里的检测使用当前请求携带的网关 Key，向本机 `/v1/chat/completions` 发起一次正常请求，由网关自己选择账号；不会逐个 UID 检测、固定账号或再调用一次验证。Codex 生图使用一次 `/v1/images/generations`。一次全量检测的次数按模型数计，不按账号数增加。检测消耗上游额度，确认框显示模型和生图次数；只手动触发，不周期性探测。检测记录不证明所有长上下文和工具能力。
+管理端保留全部、可用、失败、已启用和未检测筛选。这里的检测使用当前请求携带的网关 Key，向本机 `/v1/chat/completions` 发起一次正常请求，由网关自己选择账号；同一个网关请求可能切换账号、地区和平台，每次上游尝试都可能消耗额度。WorkBuddy 国内版和国际版独立参与选择，任一来源完整返回有效文本即通过并停止。Codex 生图使用一次 `/v1/images/generations`。一次全量检测的次数按模型数计，不按账号数增加。检测消耗上游额度，确认框显示模型和生图次数；只手动触发，不周期性探测。检测记录不证明所有长上下文和工具能力。
 
-手动检测通过会启用该模型；手动检测失败会停止在 `/v1/models` 中发布该模型，可重新手动检测恢复。除此之外，普通对话的成功、失败、取消及流式中断均不更新检测状态或启用状态。手动停用也不会被普通调用成功改回。检测只是管理操作，不参与正常推理流程。Trae 的 BYOK 自定义项、模板和嵌套网关 ID 不作为平台原生模型发布。
+手动检测通过会启用该模型。旧版单来源失败记录遇到多个可调度来源或失败后新增来源时，状态恢复为未检测，保留手动停用。检测最终失败会停止在 `/v1/models` 中发布该模型，可重新手动检测恢复。除此之外，普通对话的成功、失败、取消及流式中断均不更新检测状态或启用状态。手动停用也不会被普通调用成功改回。检测只是管理操作，不参与正常推理流程。Trae 的 BYOK 自定义项、模板和嵌套网关 ID 不作为平台原生模型发布。
 
 每个模型的「操作」列横向提供「检测此模型 / 重新检测」「复制 ID」和「使用」。支持跨页勾选、当前页全选、「全选筛选结果」和「检测所选」，搜索或筛选后保留选择并提示筛选外的数量。已有任务时可追加所选模型，复用最多两个检测名额，跳过已排队的模型；全部重复返回 409。停止检测取消正在执行和排队的检测请求。检测的首个有效输出等待上限为 30 秒，开始输出后取消此检测计时；该计时不加入普通调用路径。
 
@@ -112,36 +112,25 @@ Authorization: Bearer klee-YOUR_API_KEY
 | --- | --- |
 | 查询手动网关检测结果与进度 | `GET /api/gateway/model-health` |
 | 检测全部当前模型 | `POST /api/gateway/model-health/tests`，请求体 `{}` |
-| 检测指定模型 | 同上，请求体 `{"modelIds":["Klee-T/cn/example"]}` |
+| 检测指定模型 | 同上，请求体 `{"modelIds":["Klee/example"]}` |
 | 停止当前检测 | `DELETE /api/gateway/model-health/tests` |
 | 控制模型目录展示 | `PATCH /api/gateway/model-health/{URL编码后的规范模型ID}`，请求体 `{"enabled":false}` |
+| 设置全局主路由平台 | `PATCH /api/gateway/model-health`，请求体 `{"defaultPlatform":"trae"}`，恢复自动用 `{"defaultPlatform":null}` |
+| 设置单模型主路由平台 | `PATCH /api/gateway/model-health/Klee%2Fexample`，请求体 `{"primaryPlatform":"trae"}`，恢复跟随全局用 `{"primaryPlatform":null}` |
 
-新结果保存在 `Gateway-Chat/data/Gateway/gateway-model-health.json`。升级保留原启用开关；旧 `model-health.json` 中逐账号检测的结果不作为网关检测结果，原文件保留。正常调用不读取或写入检测结果；检测请求的调用记录遵循普通网关的记录设置，不额外生成第二份模型调用。
+选择 WorkBuddy 后可指定优先版本。全局请求体用 `{"defaultPlatform":"workbuddy","defaultRegion":"global"}`，单模型用 `{"primaryPlatform":"workbuddy","primaryRegion":"cn"}`。`cn` 表示国内版，`global` 表示国际版，省略时优先国内版。区域偏好只影响 WorkBuddy。若所选版本暂不可用，仍可尝试另一版本及其他平台的同名模型。
 
-上段缓存字段适用于平台直连。统一网关聚合有可调度账号的模型，返回 `canonicalIds` 和 `availableAccounts`，不依赖当前账号。Trae 使用 `Klee-T/cn/原始模型名` 或 `Klee-T/global/原始模型名`；WorkBuddy 使用 `Klee-W/cn/原始模型名` 或 `Klee-W/global/原始模型名`；Qoder 使用 `Klee-Q/cn/原始模型名` 或 `Klee-Q/global/原始模型名`；Codex 使用 `Klee-C/模型名`。区域来自账号的实际区域。原 ID 中包含 `/` 时按完整目录项匹配。裸 ID 只在一个规范模型对应时自动提供。跨平台/区域重名时使用规范模型名，或配置别名：
+统一网关按上游完整 ID 精确合并同名模型，区分大小写，保留名称内部的 `/`。例如两个地区及不同平台的 `vendor/demo` 都对应 `Klee/vendor/demo`。目录返回 `canonicalIds`、可用账号总数 `availableAccounts`、可用来源 `platforms` 和偏好 `primaryPlatform`。平台直连仍用原始 ID。旧平台前缀已失效。
 
-```json
-{
-  "gateway": {
-    "port": 18887,
-    "aliases": {
-      "my-model": [
-        "Klee-Q/cn/ACTUAL_MODEL_ID",
-        "Klee-T/cn/ACTUAL_MODEL_ID",
-        "Klee-W/global/ACTUAL_MODEL_ID"
-      ]
-    }
-  }
-}
-```
+「统一网关 → 模型目录」顶部可一键选择全局主路由平台。`GET /api/gateway/model-health` 返回可选渠道 `routingPlatforms` 和全局设置 `defaultPlatform`。模型行的 `primaryPlatform` 表示单独设置，为 `null` 时跟随全局。全局偏好同样适用于新增模型，不受筛选、勾选或分页影响。也可以在本机用网关 Key 调用上表接口。单模型可选值限于该模型的来源（`workbuddy`、`trae`、`qoder`、`codex`）。设置立即生效。自动模式优先在前三个平台的可调度账号间轮转，无可用账号时使用同名 Codex 模型。指定主平台时优先选该平台，无可用账号时按自动模式选择。统一入口可在首个有效输出前切换到同名 Codex 模型或从 Codex 切回其他平台。`/codex/v1` 始终只访问 Codex。
 
-将示例合并到现有 `klee-config.json` 并重启；其中 ID 必须替换为真实目录项，只有确认等价的模型才应绑定为同一别名。`Klee-W/`、`Klee-T/`、`Klee-Q/`、`Klee-C/` 及旧的 `workbuddy/`、`trae/`、`qoder/`、`codex/` 前缀保留给规范 ID，别名不能覆盖这些命名空间。请求中的 `model` 可填写别名 `my-model`，网关会映射为各候选平台的原 ID，其余参数按适配器传递。
+新检测结果、启停开关和路由偏好保存在 `Gateway-Chat/data/Gateway/klee-model-health.json`。升级后旧模型组和检测文件不再加载，原文件保留。请刷新客户端目录，重新创建自动组并更新别名目标。普通调用不改变检测结果。
 
-网关目录与自动模型候选列表统一显示新前缀。已有自动组、配置别名目标和旧客户端请求中的 `trae/`、`workbuddy/`、`qoder/` ID 会自动映射到新 ID，保留原有区域与模型名。Codex 的统一网关与专属入口均显示 `Klee-C/`，旧 `codex/` 请求仍兼容。WorkBuddy、Trae、Qoder 平台直连模型 ID 不变。
+业务别名可在 `klee-config.json` 的 `gateway.aliases` 中设置，例如 `{"my-model":["Klee/example"]}`。替换为实际的非 Codex 候选并重启。别名不能占用网关或平台保留前缀。无歧义的单平台单区域裸名仍可调用，目录不重复列出。
 
-网关按账号验证通用余额或明确无限额度；未确认用途的专属资源包不计为所有模型通用的额度。额度未知、零余额、账号失效或停用时跳过。元数据有短期缓存，最终资格仍由平台在派发前再次检查。统一网关文本请求共享 3 个并发名额，同一账号允许最多 3 个文本号池请求。第四个文本请求立即返回 HTTP 429 `concurrency_limit`，不进入等待队列。Codex 生图独立使用 `codex.imageConcurrency` 配置的名额，默认 1000，`0` 表示不设本地上限，达到上限返回 429 `image_concurrency_limit`。名额从读取请求到响应结束持续占用，成功、失败、超时或取消后释放。单条请求仍受五分钟上限约束；客户端断开会取消对应上游请求。管理和模型目录读取不占用模型名额。
+网关按账号验证通用余额或明确无限额度；未确认用途的专属资源包不计为所有模型通用的额度。额度未知、零余额、账号失效或停用时跳过。元数据有短期缓存，最终资格仍由平台在派发前再次检查。文本请求默认不限本地并发。在 `klee-config.json` 顶层设置 `chatConcurrency` 后重启网关及平台服务。该项须为非负安全整数，省略或设为 `0` 表示不限，正整数同时指定网关文本总并发上限和平台号池每个账号的上限。网关超限时立即返回 HTTP 429 `concurrency_limit`，不进入等待队列。Codex 生图独立使用 `codex.imageConcurrency` 配置的名额，默认 1000，`0` 表示不设本地上限，达到上限返回 429 `image_concurrency_limit`。名额从读取请求到响应结束持续占用，成功、失败、超时或取消后释放。单条请求仍受五分钟上限约束；客户端断开会取消对应上游请求。管理和模型目录读取不占用模型名额。
 
-普通模型与静态别名只对明确未开始生成的可重试拒绝切换账号，最多尝试三个不同账号；账号达到并发上限时返回 `account_busy`，不等待它释放。此模式下超时、断流及不确定错误不重试。客户端自身的超时若短于网关上限，会先取消生成。并行请求重叠时，平台总余额差无法准确归属于单条请求，因此不生成余额差额估算；上游明确返回的积分与 Token 用量仍会记录。
+`Klee/…` 模型遇到 502 等上游服务错误、渠道拒绝、限流或首个有效输出超时时，优先尝试尚未使用的平台和地区。普通号池最多尝试 3 个账号，若平台与地区组合超过 3 个，尝试上限随组合数增加，最多 20 次。Codex 最多调用一次。失败账号在该模型下暂时降低优先级 30 秒。多来源请求会为后续尝试预留时间。正文、推理或工具调用开始后不再切换，取消和请求参数错误不重试。静态别名仍只对明确可重试的拒绝切换账号。客户端自身的超时若短于网关上限，会先取消生成。并行请求重叠时，平台总余额差无法准确归属于单条请求，因此不生成余额差额估算；上游明确返回的积分与 Token 用量仍会记录。
 
 ## 自动模型组
 
@@ -149,7 +138,7 @@ Authorization: Bearer klee-YOUR_API_KEY
 
 切换时，网关把当前请求中的完整 `messages` 和工具定义交给下一个候选，包括历史消息、工具调用和工具结果。客户端在每一轮都要发送希望模型看到的历史。各平台会按自身协议适配这些输入，原平台的会话 ID、缓存和内部状态无法迁移。新候选仍受自身模型的上下文容量和平台接入权限限制。
 
-Qoder 返回资源限制 `10605` 时，网关将同一地区的该模型冷却 30 秒，并尝试其他可用候选。冷却期间通过统一网关直接请求该 Qoder 模型会收到 HTTP 429 和 `Retry-After`。WorkBuddy 返回渠道拒绝 `11128` 时，统一网关会显示具体原因，自动模型组可继续切换。国际版对话要求完整的 `X-Conversation-ID`、`X-Conversation-Request-ID` 和 `X-Conversation-Message-ID`；适配器会为每次独立调用生成这些标识，避免缺失会话元数据导致全部模型报 `11128`。升级后重启本地服务，再重新检测此前失败的模型；此类错误不代表账号失效，不应据此清空账号或重复登录。
+Qoder 返回资源限制 `10605` 时，网关将同一地区的该模型冷却 30 秒，并尝试其他可用候选。冷却期间没有其他可用来源时，直接请求该模型会收到 HTTP 429 和 `Retry-After`。WorkBuddy 返回渠道拒绝 `11128` 时，统一网关会显示具体原因，自动模型组可继续切换。国际版对话要求完整的 `X-Conversation-ID`、`X-Conversation-Request-ID` 和 `X-Conversation-Message-ID`；适配器会为每次独立调用生成这些标识，避免缺失会话元数据导致全部模型报 `11128`。升级后重启本地服务，再重新检测此前失败的模型；此类错误不代表账号失效，不应据此清空账号或重复登录。
 
 网关先按配置优先级轮转尚未尝试的模型，再考虑已经失败模型的其他账号，避免在第一个模型的多个账号上耗尽尝试机会；账号仍沿用轮次选择和单账号并发限制。忙碌或冷却的候选不会阻挡其他空闲候选。只有尚未向客户端输出时才尝试下一个候选。限流、不可用、上游认证/权限/模型错误、网络和服务端错误可切换；客户端网关 Key 错误、请求参数错误或取消立即停止。HTTP 200 仍会校验有效生成内容、拒绝说明或工具调用，空的错误响应不会被当作成功。流式已开始输出后若中断，返回流错误，不混入其他模型的输出。
 
@@ -166,7 +155,7 @@ Qoder 返回资源限制 `10605` 时，网关将同一地区的该模型冷却 3
 
 路径中的 ID 需完整 URL 编码，例如 `auto/coding` 写为 `auto%2Fcoding`。组字段为 `id`、`name`、`enabled`、`targets:[{model,enabled}]`、`attemptTimeoutMs`、`totalTimeoutMs`、`maxAttempts`、`cooldownMs`、`retryOnTimeout`；PATCH 可部分更新。`attemptTimeoutMs` 是每个候选等待有效输出的上限，`totalTimeoutMs` 是整组选择可用模型的等待预算。运行时健康字段只读，不能随配置提交。
 
-配置仅保存在本机 `Gateway-Chat/data/Gateway/auto-models.json`，最多 50 组、每组 20 个真实模型；不允许嵌套自动组。配置文件损坏时显示告警并禁止覆盖原文件。冷却和最近成功/失败状态保存在进程内存，重启后重新判断。
+配置仅保存在本机 `Gateway-Chat/data/Gateway/klee-auto-models.json`，最多 50 组、每组 20 个真实模型；不允许嵌套自动组。配置文件损坏时显示告警并禁止覆盖原文件。冷却和最近成功/失败状态保存在进程内存，重启后重新判断。
 
 调用统计保留请求组 ID、最终真实模型和 `routeAttempts` 切换路径。主记录用量对应最后一次尝试，各次尝试的上报用量在详情中分别展示，缺失值为未知。全部候选失败或尝试次数耗尽返回 503 `auto_models_exhausted`，并附上已尝试项。路由总等待时间耗尽返回 504。流式输出开始后，上游若中断，客户端会收到对应的流式错误。
 
@@ -206,7 +195,7 @@ Qoder 返回资源限制 `10605` 时，网关将同一地区的该模型冷却 3
 
 ```json
 {
-  "model": "Klee-Q/cn/目录中的模型名",
+  "model": "Klee/目录中的模型名",
   "input": "你好，请介绍你自己",
   "stream": true,
   "store": false,
@@ -261,14 +250,14 @@ curl 'http://127.0.0.1:18887/v1/chat/completions' \
 - 模型不可用：重新刷新当前账号的模型目录，并复制完整模型 ID。
 - 缺少参数或 JSON 无效：检查 `model`、非空 `messages`、字段类型及 JSON 格式。
 - 上游额度、认证、限流或活动错误：根据返回信息检查官方账号。平台直连不会自动重试或换号。
-- 网关最多同时执行 3 个文本请求，超出立即返回 429 `concurrency_limit`；Codex 生图使用独立配置的名额。账号名额已满或冷却中会返回 `account_busy`，上游也可能独立限流。504 表示请求超时；503 表示没有可确认合格的账号；404 表示模型未知或裸 ID 存在歧义。查看网关页的平台错误和账号资格说明，必要时刷新号池。网关只按上面的严格条件换号，平台直连不自动换号。
+- 网关文本默认不限并发，超出配置的正整数上限时立即返回 429 `concurrency_limit`；Codex 生图使用独立配置的名额。账号名额已满或冷却中会返回 `account_busy`，上游也可能独立限流。504 表示请求超时；503 表示没有可确认合格的账号；404 表示模型未知或裸 ID 存在歧义。查看网关页的平台错误和账号资格说明，必要时刷新号池。网关只按上面的严格条件换号，平台直连不自动换号。
 
 
 ## ChatGPT / Codex
 
 此接入使用官方 Codex app-server 与自己的 ChatGPT 账号。首页和侧栏的 ChatGPT / Codex 进入独立工作区 `/admin/codex`，包含账号管理、模型目录、额度监控、对话测试、出图测试、API 接入及连接设置。工作区仅查询 ChatGPT 状态，不要求其他平台已登录或可用。
 
-**单平台 Base URL：** `http://127.0.0.1:18887/codex/v1`，Key 与统一网关共用；在任一入口修改网关 Key 后，两个入口都使用新值。模型 ID 继续填写 `Klee-C/<真实模型ID>`。专属接口不查询或回退到其他平台；只使用 ChatGPT 时也可单独启动网关进程 `node klee-api/app/gateway.mjs`。统一网关原有 `/v1` 接口保持可用，旧页面 `/admin/gateway?tab=codex` 会转到独立工作区。
+**单平台 Base URL：** `http://127.0.0.1:18887/codex/v1`，Key 与统一网关共用；在任一入口修改网关 Key 后，两个入口都使用新值。模型 ID 继续填写 `Klee/<真实模型ID>`。专属接口不查询或回退到其他平台；只使用 ChatGPT 时也可单独启动网关进程 `node klee-api/app/gateway.mjs`。统一网关原有 `/v1` 接口保持可用，旧页面 `/admin/gateway?tab=codex` 会转到独立工作区。
 
 局域网客户端将地址换成 `http://服务端局域网IP:18887/codex/v1`，仍需开启 `gateway.lanAccess`。专属模型接口沿用局域网及浏览器扩展的来源校验，管理接口仍只允许本机。号池继续展示 ChatGPT 账号的套餐、5 小时和周额度；Codex 模型不加入自动模型候选。
 
@@ -280,11 +269,11 @@ curl 'http://127.0.0.1:18887/v1/chat/completions' \
 | `POST /api/codex/logout`，请求体 `{"uid":"账号ID"}` | 退出指定账号并移出号池，保留其他账号与本地图片 |
 | `PATCH /api/codex/accounts/:uid`，请求体 `{"enabled":true}` | 启用或暂停指定账号调度，不中断已开始的请求 |
 | `GET /codex/v1/models` | 各已启用 ChatGPT 账号的模型合集，`availableAccounts` 为具备权限和可用额度的账号数 |
-| `POST /codex/v1/chat/completions` | 使用显式 `Klee-C/` 文本模型（兼容旧 `codex/` ID），支持流式与非流式 |
+| `POST /codex/v1/chat/completions` | 使用显式 `Klee/` 文本模型，支持流式与非流式 |
 | `POST /codex/v1/responses` | Codex 无状态 Responses 兼容接口，支持流式与非流式 |
 | `POST /codex/v1/images/generations` | ChatGPT 专属单张文生图 |
-| `GET /v1/models` | 登录后加入 `Klee-C/<真实模型ID>` 与生图桥接模型 |
-| `POST /v1/chat/completions` | 使用显式 `Klee-C/` 文本模型 |
+| `GET /v1/models` | 登录后加入 `Klee/<真实模型ID>` 与生图桥接模型 |
+| `POST /v1/chat/completions` | 使用显式 `Klee/` 文本模型 |
 | `POST /v1/responses` | 全平台对话模型的统一 Responses 入口 |
 | `POST /v1/images/generations` | 单张文生图，返回 `data[0].b64_json` |
 
@@ -307,15 +296,15 @@ Responses 接受 `input`、`instructions`、函数工具与结果、`reasoning`�
 
 当请求带非空 Token 上限时，响应头包含 `X-Klee-Ignored-Parameters`（列出未执行的字段）和 `X-Klee-Token-Limit-Supported: false`。这仅修复协议兼容，不代表能够硬性控制生成长度或费用；无该字段时不新增限制。不能用字符数代替 Token 数截断，也不会伪造 `finish_reason=length`。需要严格 Token 上限时请使用支持该参数的原生模型 API。
 
-接入 NewAPI 时选 **OpenAI 兼容渠道**，上游地址填 `http://KleeAPI主机:18887/codex`（NewAPI 会追加 `/v1/...`），密钥填网关 Key，模型填目录中的完整 `Klee-C/模型名`。本次 NewAPI 渠道测试会解析模型映射，Codex 文本默认使用 Chat Completions，生图模型使用图片接口；不再自动添加 Token 上限。客户端主动提供的合法 Token 上限参数现在可兼容接收，其他不支持字段仍需移除。两台服务分开部署时，KleeAPI 需开启局域网访问或使用既有 API 代理地址。
+接入 NewAPI 时选 **OpenAI 兼容渠道**，上游地址填 `http://KleeAPI主机:18887/codex`（NewAPI 会追加 `/v1/...`），密钥填网关 Key，模型填目录中的完整 `Klee/模型名`。本次 NewAPI 渠道测试会解析模型映射，Codex 文本默认使用 Chat Completions，生图模型使用图片接口；不再自动添加 Token 上限。客户端主动提供的合法 Token 上限参数现在可兼容接收，其他不支持字段仍需移除。两台服务分开部署时，KleeAPI 需开启局域网访问或使用既有 API 代理地址。
 
-生图只接受 `model="Klee-C/image-generation"`、非空 `prompt`、可选 `n=1` 和 `response_format="b64_json"`。这个 ID 表示 Codex 内置工具桥接，不代表可自行选择底层图片模型。`size`、`quality`、批量生成和图片编辑尚未支持。
+生图只接受 `model="Klee/image-generation"`、非空 `prompt`、可选 `n=1` 和 `response_format="b64_json"`。这个 ID 表示 Codex 内置工具桥接，不代表可自行选择底层图片模型。`size`、`quality`、批量生成和图片编辑尚未支持。
 
 PowerShell 生图并保存到当前目录（将占位 Key 替换为自己的网关 Key）：
 
 ```powershell
 $body = @{
-  model = 'Klee-C/image-generation'
+  model = 'Klee/image-generation'
   prompt = 'A small orange cat on a windowsill'
   n = 1
   response_format = 'b64_json'
@@ -328,7 +317,7 @@ $result = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:18887/v1/images/
 
 网关返回的图片也保留在 `Gateway-Chat/data/Gateway/codex/output/<任务ID>/`。Codex 调用统计只保存模型、结果和已确认的 Token 等元数据，不保存提示词、图片 Base64 或 OAuth 凭据。限额窗口不换算为平台积分。
 
-GPT 文本与生图可在独立临时线程并行。`/v1` 和 `/codex/v1` 的文本请求与其他网关文本共享 3 个名额，超出立即返回 429 `concurrency_limit`，直接调用桥接提供方时对应错误码为 `codex_concurrency_limit`。Codex 生图不占用文本名额，两个生图接口共用独立上限；在根目录 `klee-config.json` 配置 `{"codex":{"imageConcurrency":1000}}`，默认 1000，设为 `0` 不设本地上限，保存并重启网关后生效。必须为非负安全整数，超出正整数上限返回 429 `image_concurrency_limit`，直接调用桥接提供方时为 `codex_image_concurrency_limit`，不排队。状态接口新增 `textInFlight`、`imageInFlight`、`imageConcurrencyLimit`，`inFlight` 是两类任务总数，`concurrencyLimit` 仍表示文本上限。官方额度、上游限流和资源限制仍然生效。取消和超时只停止对应回合，不影响其他线程，不由桥接自动重试。更换登录或退出指定账号时若该账号有任务正在执行，返回 `codex_busy`；其他账号的任务不受影响。网页登录因共用官方回调端口同一时间只发起一个，新增账号时已有账号仍可对话。
+GPT 文本与生图可在独立临时线程并行。`/v1` 和 `/codex/v1` 的文本请求与其他网关文本共享 `chatConcurrency` 指定的名额（默认不限），超出立即返回 429 `concurrency_limit`，直接调用桥接提供方时对应错误码为 `codex_concurrency_limit`。Codex 生图不占用文本名额，两个生图接口共用独立上限；在根目录 `klee-config.json` 配置 `{"codex":{"imageConcurrency":1000}}`，默认 1000，设为 `0` 不设本地上限，保存并重启网关后生效。必须为非负安全整数，超出正整数上限返回 429 `image_concurrency_limit`，直接调用桥接提供方时为 `codex_image_concurrency_limit`，不排队。状态接口新增 `textInFlight`、`imageInFlight`、`imageConcurrencyLimit`，`inFlight` 是两类任务总数，`concurrencyLimit` 仍表示文本上限。官方额度、上游限流和资源限制仍然生效。取消和超时只停止对应回合，不影响其他线程，不由桥接自动重试。更换登录或退出指定账号时若该账号有任务正在执行，返回 `codex_busy`；其他账号的任务不受影响。网页登录因共用官方回调端口同一时间只发起一个，新增账号时已有账号仍可对话。
 
 | 错误码 | 处理方式 |
 | --- | --- |
@@ -351,4 +340,19 @@ GPT 文本与生图可在独立临时线程并行。`/v1` 和 `/codex/v1` 的文
 
 `GET /api/codex/status` 的 `accounts` 数组逐账号返回安全状态；顶层 `account`、`rateLimits`、`quotaWindows` 保持 null，避免将多个账号混成一个余额。账号行中的 `account.plan`、`quotaWindows.fiveHour`、`quotaWindows.weekly` 与重置时间均属于该账号；重复身份标记 `duplicateOf` 并排除调度。未知额度不会当作满额。
 
-文本和生图由 GPT 号池选择已启用、支持所选模型且额度可确认的账号，优先分配给当前负载少、近期较少使用的账号。调用开始后不因失败、取消、超时或限流自动换号重试；日志中的 `account` 记录实际处理请求的账号。全部账号合计共享网关 3 个文本并发名额和独立配置的生图名额，生图不受单账号 3 个文本请求的限制。`codex_no_available_account` 表示没有满足条件的账号，请逐项检查授权、启停、模型权限和独立额度。
+文本和生图由 GPT 号池选择已启用、支持所选模型且额度可确认的账号，优先分配给当前负载少、近期较少使用的账号。调用开始后不因失败、取消、超时或限流自动换号重试；日志中的 `account` 记录实际处理请求的账号。全部账号合计共享网关文本并发名额和独立配置的生图名额，生图不占用文本名额。`codex_no_available_account` 表示没有满足条件的账号，请逐项检查授权、启停、模型权限和独立额度。
+
+## 模型能力与 New API 元数据
+
+统一网关的 `GET /v1/models` 默认列出已发布模型。可以按 `?type=conversation` 取全部对话模型，或按 `chat`、`vision`、`image_generation`、`image_edit`、`video_generation` 单独筛选。加 `includeUnsupported=1` 可查看尚未接入专用端点的模型，其 `supportedEndpoints` 为空，账号数为 0，批量检测跳过这些条目。
+
+- `modelType` 区分文本对话、图片理解、图片生成、图片编辑和视频生成。`inputModalities`、`outputModalities` 分别表示输入和输出。未确认额外能力时按文本对话处理，模型有视觉能力也需当前渠道支持图片输入。
+- `supportedEndpoints` 和 `supported_endpoint_types` 按相同顺序列出网关路径与 New API 的端点类型。对话使用 `openai` 和 `openai-response`，`Klee/image-generation` 使用 `image-generation`。生图仅支持单张、默认尺寸、b64_json，含 size 的下游测试可能被拒绝。
+- 图片理解参考 [GLM-4.6V](https://huggingface.co/zai-org/GLM-4.6V)、[Kimi K2.5](https://huggingface.co/moonshotai/Kimi-K2.5)、[Kimi K3](https://huggingface.co/moonshotai/Kimi-K3)、[Kimi K3.1 Pro](https://huggingface.co/moonshotai/Kimi-K3.1-Pro)、[MiniMax M3](https://www.minimax.io/blog/minimax-m3)、[MiniMax M4](https://www.minimax.io/blog/m4) 和 [火山方舟模型广场](https://console.volcengine.com/ark/region%3Acn-beijing/model?view=CARD_VIEW)。不根据相似名称推断其他版本的能力。
+
+### 导入步骤
+
+1. 在统一网关的模型目录刷新后点击「导出 New API 元数据」。ZIP 包含当前完整的 Klee 规范模型清单 `catalog.json`、模型与厂商文件以及说明。筛选条件不影响导出。未发布的模型状态为 0，未接入的模型没有调用端点。
+2. 解压后仅将包内的 api 目录放在 New API 可访问的内网静态站点。确认站点根地址下 `/api/i18n/zh/newapi/models.json` 和 `vendors.json` 可读取。不要公开项目目录。
+3. 在下游将 `SYNC_UPSTREAM_BASE` 临时设为站点根地址，重启下游，在模型管理中预览并仅选择需要的 Klee 条目和字段。保留本地自定义字段，完成后可恢复原同步源。中文标签沿用到所有语言路径。
+4. [渠道拉取](https://github.com/QuantumNous/new-api/blob/main/controller/channel_upstream_update.go) 仍使用网关地址和密钥。[元数据同步](https://github.com/QuantumNous/new-api/blob/main/controller/model_sync.go) 用于补充标签、描述、厂商和端点，无法代替渠道配置、定价或控制 New API 自行推断的默认端点。

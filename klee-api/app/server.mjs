@@ -1,3 +1,4 @@
+import { capabilities, selectModels } from './model-capabilities.mjs';
 import {serveFrontend} from './web.mjs';
 import {localKey} from './local-key.mjs';
 import {gatewayNetwork,allowsExtensionOrigin} from './network.mjs';
@@ -33,7 +34,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
   }
   const pending=new Map(),refreshing=new Map();let checking=false,modelCache=null,callbackAvailable=false;
   const renewedShortTokens=new Map();
-  const pool=createPool({platform,store,adapter,fresh});
+  const pool=createPool({platform,store,adapter,fresh,chatConcurrency:config.chatConcurrency});
   const origins=new Set(Object.values(config.ports).flatMap(p=>['http://127.0.0.1:'+p,'http://localhost:'+p]));
   if(process.env.KLEE_DEV_ORIGIN==='http://127.0.0.1:15173')origins.add(process.env.KLEE_DEV_ORIGIN);
   const token=req=>/^Bearer /i.test(req.headers.authorization||'')?req.headers.authorization.slice(7):'';
@@ -379,7 +380,11 @@ export async function createService({platform,base=root,adapter=adapters[platfor
           });
         } finally { clearTimeout(timer); result?.release(); }
       }
-      if(req.method==='GET'&&path==='/v1/models')return json(res,200,await models(url.searchParams.get('refresh')==='1'));
+      if(req.method==='GET'&&path==='/v1/models'){
+        const catalog=await models(url.searchParams.get('refresh')==='1');
+        const rows=catalog.data.map(model=>({...model,...capabilities(model)}));
+        return json(res,200,{...catalog,data:selectModels(rows,url.searchParams)});
+      }
       if(req.method==='GET'&&path==='/api/monitor')return json(res,200,await monitor());
       if(req.method==='GET'&&path==='/api/checkin')return json(res,200,await checkinStatus());
       const desktopBatch=platform==='trae'&&path==='/api/checkin/desktop';

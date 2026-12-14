@@ -2,7 +2,7 @@
 
 把 WorkBuddy、Trae、Qoder 的账号放到一个本地页面里管理，再通过同一个 API 地址调用它们的模型。
 
-统一网关另提供 **ChatGPT / Codex** 入口：通过官方 Codex 运行时登录自己的 ChatGPT 账号，使用账号可用的 Codex 额度接入文本聊天与单张生图。多个 ChatGPT 账号可加入共享号池，每个账号独立保存授权、套餐、5 小时及周额度，与桌面 Codex 分开管理。文本请求共享 3 个并发名额；Codex 生图独立计算，默认最多 1000 个并发，可通过 `klee-config.json` 的 `codex.imageConcurrency` 调整，设为 `0` 表示不设本地生图并发上限。上游额度和限流仍然生效。首次请查看[接入步骤](docs/TUTORIAL.md#chatgpt--codex-接入)。
+统一网关另提供 **ChatGPT / Codex** 入口：通过官方 Codex 运行时登录自己的 ChatGPT 账号，使用账号可用的 Codex 额度接入文本聊天与单张生图。多个 ChatGPT 账号可加入共享号池，每个账号独立保存授权、套餐、5 小时及周额度，与桌面 Codex 分开管理。文本对话默认不限本地并发，可在 `klee-config.json` 顶层设置 `chatConcurrency`（`0` 表示不限，正整数指定上限）；Codex 生图独立计算，默认最多 1000 个并发，可通过 `klee-config.json` 的 `codex.imageConcurrency` 调整，设为 `0` 表示不设本地生图并发上限。上游额度和限流仍然生效。首次请查看[接入步骤](docs/TUTORIAL.md#chatgpt--codex-接入)。
 
 如果你平时在几个平台之间来回切换，KleeAPI 可以帮你把账号登录、签到、余额和模型接入放到一起。浏览器里能完成日常管理，也能直接打开测试聊天，确认模型可以使用后，再接到自己的客户端。
 
@@ -55,7 +55,7 @@ Windows Docker Desktop 使用 Linux containers，Linux 服务器使用 Docker En
 
 工作台可以直接查看和编辑当前服务的完整 API Key，保存后与「连接设置」同步。页面提供深色和可莉两种外观，左侧目录可以折叠，窄屏下也能使用。
 
-网关模型 ID 统一使用 `Klee-T/区域/模型名`（Trae）、`Klee-W/区域/模型名`（WorkBuddy）、`Klee-Q/区域/模型名`（Qoder），区域为 `cn` 或 `global`；Codex 使用 `Klee-C/模型名`。模型目录可直接复制完整 ID；已有旧前缀配置与请求仍兼容。
+网关统一发布 `Klee/模型名`。不同平台和地区的同名模型只显示一次。在「统一网关 → 模型目录」点击全局主路由平台即可设置默认来源，也可逐个模型单独指定。升级后请重新复制 ID、配置别名和自动模型组。旧平台前缀已停用。
 
 ## 网关和平台页面怎么分工
 

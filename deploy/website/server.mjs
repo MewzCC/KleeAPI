@@ -52,12 +52,17 @@ export function buildSiteSnapshot(gateway, codex, now = Date.now()) {
     return { label: 'GPT 通道 ' + (index + 1), plan: ['free', 'plus', 'pro', 'team', 'business', 'enterprise', 'edu'].includes(plan) ? plan : '未确认',
       state: !valid || !windows.length ? 'unknown' : windows.some(value => value.remainingPercent === 0) ? 'unavailable' : 'available', fiveHour, weekly };
   });
+  function publicChannel(row) {
+    const sources = Array.isArray(row.platforms) ? row.platforms : [];
+    const source = sources.includes(row.primaryPlatform) ? row.primaryPlatform : sources[0];
+    return source === 'codex' ? 'Klee-C' : Object.hasOwn(channelId, source) ? channelId[source] : null;
+  }
   const seenModels = new Set();
   const models = (Array.isArray(gateway?.models) ? gateway.models : []).filter(row => {
-    if (typeof row?.id !== 'string' || row.id.length > 256 || !/^Klee-[TWQC]\/[\S]+$/.test(row.id) || sourceBrand.test(row.id) || seenModels.has(row.id)) return false;
+    if (typeof row?.id !== 'string' || row.id.length > 256 || !/^Klee\/[\S]+$/.test(row.id) || sourceBrand.test(row.id) || !publicChannel(row) || seenModels.has(row.id)) return false;
     seenModels.add(row.id); return true;
   }).slice(0, 1000).map(row => ({ id: text(row.id, 256), name: publicText(row.name) || text(row.id.split('/').at(-1)),
-    channel: row.id.slice(0, 6),
+    channel: publicChannel(row),
     available: gatewayFresh ? finite(row.availableAccounts) ? row.availableAccounts > 0 : null : null }));
   return { version: 2, generatedAt: iso(now), modelsUpdatedAt: gatewayFresh ? iso(gateway.fetchedAt) : null,
     channels: status, gpt: { state: !codex ? 'unknown' : gpt.some(row => row.state === 'available') ? 'available' : gpt.some(row => row.state === 'unknown') ? 'unknown' : 'unavailable', updatedAt: codex ? iso(now) : null, accounts: gpt }, models };

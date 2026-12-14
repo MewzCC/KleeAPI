@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelTypeLabel, supportsChat } from '../modules/model-health'
 import { computed, defineAsyncComponent, nextTick, onDeactivated, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
@@ -37,7 +38,8 @@ function openGroupUsage(model: string) {
 watch(tab, value => { if (value !== 'usage') usageGroup.value = '' })
 const tabs = computed(() => [{ id: 'overview', label: '工作台' }, ...(p === 'gateway' ? [{ id: 'pool', label: '跨平台号池' }] : [{ id: 'accounts', label: '账号管理' }]), { id: 'checkin', label: '签到中心' }, { id: 'schedules', label: '定时任务' }, { id: 'models', label: '模型目录' }, ...(p === 'gateway' ? [{ id: 'auto-models', label: '自动模型' }, { id: 'usage', label: '调用统计' }] : [{ id: 'quota', label: '额度监控' }]), { id: 'guide', label: 'API 接入' }, { id: 'settings', label: '连接设置' }])
 const filteredAccounts = computed(() => accounts.value.filter(a => `${a.nickname || ''} ${a.email || ''} ${a.uid} ${a.region || ''}`.toLowerCase().includes(accountSearch.value.toLowerCase()) && (accountState.value === 'all' || accountState.value === 'enabled' && a.enabled !== false || accountState.value === 'attention' && (a.status !== 'ready' || a.enabled === false))))
-const models = computed(() => (p === 'gateway' ? pool.value?.models || [] : catalog.value?.data || []).filter(model => model.availableAccounts === undefined || model.availableAccounts > 0))
+const directory = computed(() => (p === 'gateway' ? pool.value?.models || [] : catalog.value?.data || []).filter(model => model.availableAccounts === undefined || model.availableAccounts > 0))
+const models = computed(() => directory.value.filter(supportsChat))
 const confirmedModel = ref(''), tested = ref(false), clientConfirmed = ref(false), testRevision = ref(0)
 const guided = ref(false), clientCopied = ref(false)
 const progressPanel = ref<InstanceType<typeof OnboardingProgress>>()
@@ -117,7 +119,7 @@ function configCopied() {
 function chatClosed() {
   if (guided.value && tab.value === 'guide' && onboarding.value.testStep.done) void returnToOnboarding()
 }
-const filtered = computed(() => models.value.filter(m => `${m.id} ${m.name || ''} ${(m.canonicalIds || []).join(' ')}`.toLowerCase().includes(search.value.toLowerCase())))
+const filtered = computed(() => directory.value.filter(m => `${m.id} ${m.name || ''} ${(m.canonicalIds || []).join(' ')}`.toLowerCase().includes(search.value.toLowerCase())))
 const modelPage = ref(1), modelPageSize = ref(10)
 const pagedModels = computed(() => filtered.value.slice((modelPage.value - 1) * modelPageSize.value, modelPage.value * modelPageSize.value))
 watch([search, modelPageSize], () => { modelPage.value = 1 })
@@ -137,7 +139,7 @@ const quotaTotals = computed(() => {
   return Array.from(groups, ([unit, group]) => ({ unit, ...group }))
 })
 function selectModel(id: string) {
-  if (id === 'Klee-C/image-generation') { void router.push(platformLink('codex', 'image')); return }
+  if (id === 'Klee/image-generation') { void router.push(platformLink('codex', 'image')); return }
   confirmedModel.value = id
   selected.value = id
   if (guided.value) { void returnToOnboarding(); return }
@@ -195,13 +197,14 @@ function addAccount() { tab.value = 'accounts'; connecting.value = true; setTime
 
     <ModelHealthPanel v-if="tab === 'models' && p === 'gateway'" @select="selectModel" @changed="refreshPool()" />
     <section v-if="tab === 'models' && p !== 'gateway'" class="panel model-panel">
-      <div class="section-heading"><div><h2>模型目录 <span class="count">{{ models.length }}</span></h2><p class="muted">{{ catalog ? '来源：' + (catalog.source === 'account' ? '当前账号' : '服务端缓存') + ' · ' + date(catalog.fetchedAt) : '显式刷新后显示实际可用模型。' }}</p></div><el-button :disabled="!session.keys[p]" :loading="busy.models" @click="refreshModels()">刷新模型</el-button></div>
+      <div class="section-heading"><div><h2>模型目录 <span class="count">{{ directory.length }}</span></h2><p class="muted">{{ catalog ? '来源：' + (catalog.source === 'account' ? '当前账号' : '服务端缓存') + ' · ' + date(catalog.fetchedAt) : '显式刷新后显示实际可用模型。' }}</p></div><el-button :disabled="!session.keys[p]" :loading="busy.models" @click="refreshModels()">刷新模型</el-button></div>
       <el-alert v-if="errors.models || errors.pool" :title="errors.models || errors.pool" type="error" :closable="false" />
       <el-input v-model="search" placeholder="搜索模型名称或 ID" clearable aria-label="搜索模型" class="search" />
       <el-table :data="pagedModels" row-key="id" class="model-table" aria-label="模型目录">
         <el-table-column label="模型名称" min-width="180"><template #default="{ row }"><strong>{{ row.name || row.id }}</strong></template></el-table-column>
+        <el-table-column label="类型" width="130"><template #default="{ row }">{{ modelTypeLabel(row) }}</template></el-table-column>
         <el-table-column label="模型 ID" min-width="220"><template #default="{ row }"><code>{{ row.id }}</code></template></el-table-column>
-        <el-table-column label="操作" width="230"><template #default="{ row }"><div class="actions"><el-button text @click="copyModel(row.id)">复制 ID</el-button><el-button @click="selectModel(row.id)">{{ guided ? '确认模型' : '用于 API 示例 →' }}</el-button></div></template></el-table-column>
+        <el-table-column label="操作" width="230"><template #default="{ row }"><div class="actions"><el-button text @click="copyModel(row.id)">复制 ID</el-button><el-button :disabled="!supportsChat(row)" @click="selectModel(row.id)">{{ guided ? '确认模型' : '用于 API 示例 →' }}</el-button></div></template></el-table-column>
         <template #empty><el-empty description="没有可展示的模型，请刷新目录或检查搜索条件。" /></template>
       </el-table>
       <el-config-provider :locale="zhCn"><el-pagination v-model:current-page="modelPage" v-model:page-size="modelPageSize" :total="filtered.length" :page-sizes="[10, 20, 50]" :pager-count="5" layout="total, sizes, prev, pager, next" size="small" class="model-pagination" aria-label="模型目录分页" /></el-config-provider>

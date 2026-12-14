@@ -19,9 +19,7 @@ export function modelConnection(platform: Platform, accounts: Account[], model?:
     const ids = model.canonicalIds?.length ? model.canonicalIds : [model.id]
     return account.models?.some(entry => {
       const id = typeof entry === 'string' ? entry : entry.id
-      return ids.includes(gatewayModelId(account.platform || '', account.region || '', id))
-        || ids.includes(`${account.platform}/${account.region}/${id}`)
-        || (model.id === `${account.platform}/${id}` && ids.includes(id))
+      return ids.includes(gatewayModelId(id))
     })
   })
   return candidates.length ? JSON.stringify(candidates.map(a => [a.platform ?? platform, a.region, a.uid]).sort()) : ''

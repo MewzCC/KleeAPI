@@ -21,7 +21,7 @@ async (page) => {
   const data = { version: 2, generatedAt: stamp, modelsUpdatedAt: stamp,
     channels: ['Klee-W', 'Klee-T', 'Klee-Q'].map(id => ({ id, state: 'available', updatedAt: stamp, balances: [{ region: 'cn', unit: '积分', remaining: 12860.5, knownAccounts: 2, unknownAccounts: 0, unlimitedAccounts: 0 }] })),
     gpt: { state: 'unavailable', updatedAt: stamp, accounts: [] },
-    models: ['Klee-W/cn/one', 'Klee-T/cn/two', 'Klee-Q/cn/three', 'Klee-C/demo-gpt', 'Klee-C/image-generation', 'Klee-T/global/six', 'Klee-Q/cn/seven', 'Klee-W/cn/eight', 'Klee-T/cn/nine'].map((id, index) => ({ id, name: 'Test model ' + (index + 1), channel: id.slice(0, 6), available: true })) };
+    models: ['Klee/one', 'Klee/two', 'Klee/three', 'Klee/demo-gpt', 'Klee/image-generation', 'Klee/six', 'Klee/seven', 'Klee/eight', 'Klee/nine'].map((id, index) => ({ id, name: 'Test model ' + (index + 1), channel: ['Klee-T','Klee-Q','Klee-W','Klee-C','Klee-C','Klee-W','Klee-Q','Klee-W','Klee-T'][index], available: true })) };
   await page.context().route('**/site-data.json', route => route.fulfill({ json: data }));
   await page.goto(base + '/?demo=1');
   await page.getByText('GPT 未接入，暂无账号和额度。', { exact: true }).waitFor();
@@ -33,9 +33,9 @@ async (page) => {
   await page.locator('[data-platform="Klee-C"]').click();
   assert(await page.locator('#model-rows tr').count() === 2, 'GPT model filter works');
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
-  await page.getByRole('button', { name: '复制模型 ID：Klee-C/demo-gpt', exact: true }).click();
+  await page.getByRole('button', { name: '复制模型 ID：Klee/demo-gpt', exact: true }).click();
   await page.getByText('模型 ID 已复制', { exact: true }).waitFor();
-  assert(await page.evaluate(() => navigator.clipboard.readText()) === 'Klee-C/demo-gpt', 'Copy the complete ID');
+  assert(await page.evaluate(() => navigator.clipboard.readText()) === 'Klee/demo-gpt', 'Copy the complete ID');
   await page.locator('[data-platform="all"]').click();
   await page.locator('#model-search').fill('no-such-model');
   await page.getByText('没有找到匹配的模型，试试其他关键词。', { exact: true }).waitFor();

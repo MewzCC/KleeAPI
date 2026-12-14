@@ -1,4 +1,5 @@
 {
+  "chatConcurrency": 0,
   "chatRequestMaxMiB": 32,
   "workbuddy": {
     "port": 18791

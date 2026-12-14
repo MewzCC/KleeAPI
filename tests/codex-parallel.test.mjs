@@ -20,8 +20,19 @@ async function setup(t,options={}){
  const hold=promise=>{promise.catch(()=>{});return promise};
  return {provider,runtime,running,finish,hold,resets:()=>resets};
 }
+test('default Codex provider runs eight independent conversations',async t=>{
+ const f=await setup(t);
+ const prompts=Array.from({length:8},(_,index)=>'chat-'+index);
+ const pending=prompts.map(text=>f.hold(f.provider.chat({body:chat(text)})));
+ await until(()=>f.running.size===prompts.length);
+ assert.equal((await f.provider.status()).concurrencyLimit,0);
+ for(const id of [...f.running.keys()].reverse())f.finish(id);
+ assert.deepEqual((await Promise.all(pending)).map(result=>result.text),prompts);
+ assert.equal((await f.provider.status()).inFlight,0);
+});
+
 test('three chats and an independent image start together, fourth chat rejects, and results stay isolated',async t=>{
- const f=await setup(t),deltas=[];
+ const f=await setup(t,{chatConcurrency:3}),deltas=[];
  const a=f.hold(f.provider.chat({body:chat('first'),onDelta:text=>deltas.push(text)}));
  const image=f.hold(f.provider.image({body:{model:'codex/image-generation',prompt:'image'}}));
  const b=f.hold(f.provider.chat({body:chat('second')}));
@@ -72,11 +83,13 @@ test('image failure and timeout release configured provider capacity for the nex
  f.runtime.mode='image';assert.equal((await f.provider.image({body})).data[0].b64_json,png);
  assert.equal((await f.provider.status()).inFlight,0);
 });
-for(const limit of [1000,0])test(`runtime RPC capacity follows image concurrency ${limit}`,async t=>{
+for(const [chatConcurrency,imageConcurrency] of [[5,1000],[5,0],[0,1000],[5000,1]])test(`runtime RPC capacity follows text ${chatConcurrency} and image ${imageConcurrency} limits`,async t=>{
  const base=await mkdtemp(join(tmpdir(),'klee-codex-rpc-capacity-'));let options;
- const runtime=createCodexRuntime({base,executable:process.execPath,imageConcurrency:limit,rpcFactory:input=>{options=input;return {start:async()=>({}),subscribe:()=>()=>{},close:async()=>{}};}});
+ const runtime=createCodexRuntime({base,executable:process.execPath,chatConcurrency,imageConcurrency,rpcFactory:input=>{options=input;return {start:async()=>({}),subscribe:()=>()=>{},close:async()=>{}};}});
  t.after(async()=>{await runtime.close();await rm(base,{recursive:true,force:true});});
- await runtime.start();assert.ok(limit===0?options.maxPending===0:options.maxPending>limit);
+ await runtime.start();
+ if(!chatConcurrency||!imageConcurrency)assert.equal(options.maxPending,0);
+ else assert.ok(options.maxPending>chatConcurrency+imageConcurrency);
 });
 test('parallel cold preparation sanitizes once and never restarts peers when metadata changes',async t=>{
  const base=await mkdtemp(join(tmpdir(),'klee-codex-prepare-'));let closes=0;

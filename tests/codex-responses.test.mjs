@@ -30,7 +30,7 @@ test('Responses explicitly rejects stateful and server tool settings',()=>{
   assert.throws(()=>normalizeCodexChat(codexResponsesRequest({...base,tools:[{type:'function',name:'lookup',strict:true,parameters:{type:'object'}}]})),{code:'codex_invalid_request'});
 });
 test('Responses events preserve item identity, argument integrity, order and usage through completion',()=>{
-  const events=[],response=createCodexResponse({model:'Klee-C/gpt-test',emit:event=>events.push(structuredClone(event))});
+  const events=[],response=createCodexResponse({model:'Klee/gpt-test',emit:event=>events.push(structuredClone(event))});
   const tool={id:'call_demo',type:'function',function:{name:'lookup',arguments:'{"query":"fixture"}'}};
   response.reasoning('Think');response.text('Hel');response.text('lo');response.tool(tool);response.tool(tool);
   const result=response.finish({text:'Hello',reasoning:'Think',toolCalls:[tool],usage:{prompt_tokens:7,completion_tokens:2,total_tokens:9}});

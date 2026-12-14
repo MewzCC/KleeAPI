@@ -21,7 +21,7 @@ const connected=computed(()=>accounts.value.filter(row=>row.connected&&!row.dupl
 const url=computed(codexBaseURL)
 const example=computed(()=>[
   '$body = @{',
-  "  model = 'Klee-C/image-generation'",
+  "  model = 'Klee/image-generation'",
   "  prompt = 'A small orange cat on a windowsill'",
   '  n = 1',
   "  response_format = 'b64_json'",
@@ -74,7 +74,7 @@ defineExpose({state,error,reading,refresh})
       <el-alert v-if="!session.keys.gateway" title="先在连接设置中保存网关 API Key，再登录 ChatGPT。" type="info" :closable="false" />
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <el-alert v-if="state?.error && safe(state.error.message) !== error" :title="safe(state.error.message)" type="warning" :closable="false" />
-      <p class="muted codex-account-intro">每个账号独立保存授权、套餐和额度。文本对话最多 {{ state?.concurrencyLimit ?? 3 }} 个并发；生图{{ state?.imageConcurrencyLimit === 0 ? '不设本地并发上限' : '最多 ' + (state?.imageConcurrencyLimit ?? 1000) + ' 个并发' }}，独立计算。</p>
+      <p class="muted codex-account-intro">每个账号独立保存授权、套餐和额度。文本对话{{ state?.concurrencyLimit ? '最多 ' + state.concurrencyLimit + ' 个并发' : '不设本地并发上限' }}；生图{{ state?.imageConcurrencyLimit === 0 ? '不设本地并发上限' : '最多 ' + (state?.imageConcurrencyLimit ?? 1000) + ' 个并发' }}，独立计算。</p>
       <div class="codex-account-toolbar"><el-button type="primary" :disabled="!session.keys.gateway || pending || !!busy" :loading="busy==='login'" @click="action('login')"><ConsoleIcon v-if="busy!=='login'" name="add" :size="16" />添加 ChatGPT 账号</el-button><span class="muted">已连接 {{ connected.length }} 个账号</span></div>
       <section v-if="preparingLogin || pending" class="codex-auth-status" role="status" aria-live="polite" aria-label="ChatGPT 网页授权状态">
         <div class="codex-auth-heading"><div class="codex-auth-title"><ConsoleIcon name="key" :size="20" /><h3>{{ pending ? '等待完成网页授权' : '正在准备网页登录' }}</h3></div><el-tag :type="pending ? 'warning' : 'info'" effect="plain">{{ pending ? '等待授权' : '准备中' }}</el-tag></div>
@@ -116,10 +116,10 @@ defineExpose({state,error,reading,refresh})
     <section v-if="props.section==='all'||props.section==='image'" class="panel">
       <div class="section-heading"><div><h2>接入本地客户端</h2><p class="muted">沿用网关地址与网关 API Key。</p></div><el-button @click="copy(url)">复制 Base URL</el-button></div>
       <code class="endpoint">{{ url }}</code>
-      <p><strong>文本聊天：</strong><code>/chat/completions</code>，模型填写 <code>Klee-C/模型ID</code>。</p>
+      <p><strong>文本聊天：</strong><code>/chat/completions</code>，模型填写 <code>Klee/模型ID</code>。</p>
       <el-alert v-if="state?.modelsError" :title="state.modelsError" type="warning" :closable="false" />
-      <div v-if="state?.models?.length" class="codex-models"><el-button v-for="model in state.models.filter(m => m.id !== 'Klee-C/image-generation')" :key="model.id" @click="copy(model.id)">{{ model.name || model.id }} · 复制 ID</el-button></div>
-      <p><strong>单张生图：</strong><code>/images/generations</code>，模型填写 <code>Klee-C/image-generation</code>，返回 <code>data[0].b64_json</code>。</p>
+      <div v-if="state?.models?.length" class="codex-models"><el-button v-for="model in state.models.filter(m => m.id !== 'Klee/image-generation')" :key="model.id" @click="copy(model.id)">{{ model.name || model.id }} · 复制 ID</el-button></div>
+      <p><strong>单张生图：</strong><code>/images/generations</code>，模型填写 <code>Klee/image-generation</code>，返回 <code>data[0].b64_json</code>。</p>
       <p class="muted">{{ state?.imageGeneration ? '运行时声明支持内置生图；实际可用性以账号权限和生成结果为准。' : '当前尚未确认生图能力；登录后刷新状态。' }} 对话接口支持客户端函数工具、内联图片、推理设置与 JSON Schema 输出。工具由客户端执行；size、quality 和图片编辑尚不支持。</p>
       <div class="actions"><el-button @click="copy(example)">复制 PowerShell 生图示例</el-button></div>
       <pre class="codex-example"><code>{{ example }}</code></pre>

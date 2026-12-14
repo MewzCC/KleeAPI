@@ -5,8 +5,8 @@ import {createCodexProvider} from './provider.mjs';
 import {codexPoolAccount} from './quota.mjs';
 import {ApiError} from '../app/http.mjs';
 import {atomicWrite} from '../app/store.mjs';
-import {createConcurrencyLimiter,modelConcurrency} from '../app/concurrency.mjs';
-import {defaultImageConcurrency} from '../app/config.mjs';
+import {createConcurrencyLimiter} from '../app/concurrency.mjs';
+import {defaultChatConcurrency,defaultImageConcurrency} from '../app/config.mjs';
 import {startImageCleanup} from './image-retention.mjs';
 
 const quotaVersion=Symbol('quotaVersion');
@@ -19,11 +19,11 @@ async function waitFor(task,signal){
 const canceled=signal=>signal?.reason instanceof ApiError?signal.reason:new ApiError('请求已取消',499,'request_canceled');
 
 /** 各账号原生授权原地隔离；索引只保存不含凭据的 ID 和启停状态。 */
-export function createCodexPool({base,executable,imageConcurrency=defaultImageConcurrency,providerFactory=createCodexProvider,clock=Date.now}={}){
+export function createCodexPool({base,executable,chatConcurrency=defaultChatConcurrency,imageConcurrency=defaultImageConcurrency,providerFactory=createCodexProvider,clock=Date.now}={}){
   const home=join(base,'Gateway-Chat','data','Gateway','codex'),file=join(home,'accounts.json');
   let entries=[],closed=false,managing=false,pendingUid=null,sequence=0;
   const providers=new Map(),cache=new Map(),loading=new Map(),versions=new Map(),busy=new Map(),turns=new Map(),changing=new Set(),restricted=new Map();
-  const slots=createConcurrencyLimiter({code:'codex_concurrency_limit',message:'GPT 号池的文本对话最多同时执行 3 个请求'});
+  const slots=createConcurrencyLimiter({limit:chatConcurrency,code:'codex_concurrency_limit'});
   const images=createConcurrencyLimiter({limit:imageConcurrency,code:'codex_image_concurrency_limit',message:`GPT 生图并发已达到配置上限 ${imageConcurrency}，请稍后重试`});
   const textBusy=new Map();
   function persist(next){mkdirSync(home,{recursive:true,mode:0o700});atomicWrite(file,JSON.stringify({version:1,accounts:next},null,2));entries=next;}
@@ -37,7 +37,7 @@ export function createCodexPool({base,executable,imageConcurrency=defaultImageCo
   const imageCleanup=startImageCleanup(base);
   function entry(uid){const row=entries.find(row=>row.uid===uid);if(!row)throw new ApiError('GPT 账号不存在',404,'codex_account_not_found');return row;}
   function provider(row){
-    if(!providers.has(row.uid))providers.set(row.uid,providerFactory({base,executable,imageConcurrency,uid:row.uid,home:row.uid==='legacy'?home:join(home,'accounts',row.uid)}));
+    if(!providers.has(row.uid))providers.set(row.uid,providerFactory({base,executable,chatConcurrency,imageConcurrency,uid:row.uid,home:row.uid==='legacy'?home:join(home,'accounts',row.uid)}));
     return providers.get(row.uid);
   }
   function invalidate(uid){versions.set(uid,(versions.get(uid)||0)+1);cache.delete(uid);}
@@ -98,7 +98,7 @@ export function createCodexPool({base,executable,imageConcurrency=defaultImageCo
     const last=pending||accounts.findLast(row=>row.login);
     const connected=accounts.some(row=>row.connected&&!row.duplicateOf),available=!accounts.length||accounts.some(row=>row.available);
     return {available,connected,account:null,rateLimits:null,quotaWindows:null,accounts,models,imageGeneration:models.some(model=>model.id==='codex/image-generation'),
-      login:last?{...last.login,uid:last.uid}:null,inFlight:slots.active+images.active,concurrencyLimit:modelConcurrency,textInFlight:slots.active,imageInFlight:images.active,imageConcurrencyLimit:imageConcurrency,
+      login:last?{...last.login,uid:last.uid}:null,inFlight:slots.active+images.active,concurrencyLimit:chatConcurrency,textInFlight:slots.active,imageInFlight:images.active,imageConcurrencyLimit:imageConcurrency,
       ...(!available?{error:accounts.find(row=>row.error)?.error}:{}),
       ...(connected&&!models.length&&accounts.some(row=>row.modelsError)?{modelsError:'已连接账号的模型目录暂时无法读取'}:{})};
   }
@@ -143,7 +143,7 @@ export function createCodexPool({base,executable,imageConcurrency=defaultImageCo
       if(signal?.aborted)throw canceled(signal);
       if(!states.some(row=>row.connected))throw new ApiError('请先添加并登录 ChatGPT 账号',401,'codex_login_required');
       if(typeof body?.model!=='string')throw new ApiError('需要 Codex 模型 ID',400,'codex_invalid_request');
-      selected=states.filter(row=>eligible(row)&&row.models.some(model=>model.id===body.model)&&(image||(textBusy.get(row.uid)||0)<modelConcurrency))
+      selected=states.filter(row=>eligible(row)&&row.models.some(model=>model.id===body.model)&&(image||chatConcurrency===0||(textBusy.get(row.uid)||0)<chatConcurrency))
         .sort((left,right)=>(busy.get(left.uid)||0)-(busy.get(right.uid)||0)||(turns.get(left.uid)||0)-(turns.get(right.uid)||0))[0];
       if(!selected)throw new ApiError('GPT 号池没有具备所选模型权限和可用额度的已启用账号',503,'codex_no_available_account');
       busy.set(selected.uid,(busy.get(selected.uid)||0)+1);turns.set(selected.uid,++sequence);

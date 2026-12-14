@@ -1,3 +1,4 @@
+import type { ModelCapabilities } from '../modules/model-health'
 export type Platform = 'gateway' | 'workbuddy' | 'trae' | 'qoder'
 export type AccountPlatform = Platform | 'codex'
 export interface CodexQuotaWindow { usedPercent: number; remainingPercent: number; resetAt: number | null }
@@ -19,7 +20,7 @@ export interface Account {
   errorCode?: string; hint?: string;
   checkin?: { enabled?: boolean; checkedIn?: boolean; reward?: number | string; startsAt?: number | string; endsAt?: number | string };
 }
-export interface Model { id: string; name?: string; availableAccounts?: number; canonicalIds?: string[] }
+export interface Model extends ModelCapabilities { id: string; name?: string; availableAccounts?: number; canonicalIds?: string[] }
 export interface Snapshot { accounts: Account[]; fetchedAt?: string | number; unit?: string; warning?: string; stopped?: boolean; platforms?: { platform: AccountPlatform; status?: string; error?: string }[]; models?: Model[] }
 export interface Login { id: string; url: string; expiresAt?: number; status?: string }
 export interface Catalog { data: Model[]; fetchedAt?: string; source?: string }

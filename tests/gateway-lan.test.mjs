@@ -37,7 +37,7 @@ test('LAN CORS allows private-address browser clients and keeps public sites blo
 test('LAN mode preserves API authentication, streaming, images and local management',async t=>{
  const base=await mkdtemp(join(tmpdir(),'klee-lan-gateway-'));await writeFile(join(base,'klee-config.json'),'{"gateway":{"lanAccess":true}}');
  let chats=0,images=0;
- const provider={...disconnectedCodex(),async chat({body,onDelta}){chats++;onDelta?.('hello');return {text:'hello'}},async image(){images++;return {data:[{b64_json:'fixture'}]}}};
+ const provider={...disconnectedCodex(),async snapshot(){return {accounts:[],models:[{id:'codex/gpt-test',availableAccounts:1}]}},async chat({body,onDelta}){chats++;onDelta?.('hello');return {text:'hello'}},async image(){images++;return {data:[{b64_json:'fixture'}]}}};
  const gateway=await createGateway({base,apiKey:'klee-lan-test-key',codexProvider:provider,bridge:async()=>Response.json({accounts:[]})});
  await new Promise(resolve=>gateway.server.listen(0,'0.0.0.0',resolve));
  t.after(async()=>{await gateway.close();await rm(base,{recursive:true,force:true});});
@@ -48,10 +48,10 @@ test('LAN mode preserves API authentication, streaming, images and local managem
   });req.on('error',reject);req.end(body?JSON.stringify(body):undefined);
  });
  assert.equal((await send('/v1/models',null,'wrong')).status,401);
- const body={model:'Klee-C/gpt-test',messages:[{role:'user',content:'test'}]};
+ const body={model:'Klee/gpt-test',messages:[{role:'user',content:'test'}]};
  assert.equal((await (await send('/v1/chat/completions',body)).json()).choices[0].message.content,'hello');
  assert.match(await(await send('/v1/chat/completions',{...body,stream:true})).text(),/data: \[DONE\]/);
- assert.equal((await(await send('/v1/images/generations',{model:'Klee-C/image-generation',prompt:'test'})).json()).data.length,1);
+ assert.equal((await(await send('/v1/images/generations',{model:'Klee/image-generation',prompt:'test'})).json()).data.length,1);
  assert.equal(chats,2);assert.equal(images,1);
  if(lan){
   assert.equal((await send('/api/key/local',{})).status,403);

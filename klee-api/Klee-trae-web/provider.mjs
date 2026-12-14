@@ -1,3 +1,4 @@
+import { modelHints } from '../app/model-capabilities.mjs';
 import {randomBytes, createHash, generateKeyPairSync, createPrivateKey, createPublicKey, sign} from 'node:crypto';
 import {requestJSON, upstreamFetch, ApiError} from '../app/http.mjs';
 import {ugDeviceContext, localDeviceContext, syncDevice} from './device.mjs';
@@ -216,7 +217,7 @@ async function models(account) {
       || c.config_switch === false || c.is_invisible_to_user === true || seen.has(id)) return false;
     seen.add(id);return true;
   }).map(c => {
-    const item = {id:c.config_name, name:c.display_config?.display_name || c.config_name};
+    const item = {id:c.config_name, ...modelHints(c), name:c.display_config?.display_name || c.config_name};
     const size = Number(c.max_input_tokens ?? c.maxInputTokens ?? c.model_detail_list?.[0]?.max_input_tokens ?? c.model_detail_list?.[0]?.maxInputTokens);
     if (Number.isFinite(size) && size > 0) item.context_length = size;
     return item;

@@ -8,12 +8,12 @@ import { buildSiteSnapshot, createSiteServer } from '../deploy/website/server.mj
 
 const now = Date.parse('2026-12-04T10:00:00Z');
 const account = (extra = {}) => ({ uid: 'private-uid', email: 'private@example.test', nickname: 'private-name', token: 'private-token', platform: 'trae', region: 'cn', enabled: true, status: 'ready', remaining: 10, quotaAt: now, unit: '积分', ...extra });
-const gateway = accounts => ({ fetchedAt: now, accounts, platforms: [{ platform: 'trae', error: null }], models: [{ id: 'Klee-T/cn/demo', name: 'Demo', availableAccounts: 1, credential: 'private-token' }] });
+const gateway = accounts => ({ fetchedAt: now, accounts, platforms: [{ platform: 'trae', error: null }], models: [{ id: 'Klee/demo', name: 'Demo', platforms: ['trae'], availableAccounts: 1, credential: 'private-token' }] });
 
 test('public contract and static assets use Klee channels without exposing source platform names', async () => {
   const source = gateway([account()]);
   source.models[0].name = 'Trae WorkBuddy Qoder Demo';
-  source.models.push({ id: 'Klee-T/cn/Trae-private', name: 'Private source', availableAccounts: 1 });
+  source.models.push({ id: 'Klee/Trae-private', name: 'Private source', availableAccounts: 1 });
   const data = buildSiteSnapshot(source, { accounts: [] }, now);
   assert.equal(data.version, 2);
   assert.doesNotMatch(JSON.stringify(data), /workbuddy|trae|qoder|codex/i);
@@ -58,7 +58,7 @@ test('public snapshot aggregates compatible balances, keeps unknown and unlimite
   assert.deepEqual(cn, { region: 'cn', unit: '积分', remaining: 25, knownAccounts: 2, unknownAccounts: 1, unlimitedAccounts: 1 });
   assert.equal(result.channels.find(row => row.id === 'Klee-T').balances.length, 3);
   for (const secret of ['private-uid', 'private@example.test', 'private-name', 'private-token']) assert.ok(!JSON.stringify(result).includes(secret));
-  assert.deepEqual(result.models, [{ id: 'Klee-T/cn/demo', name: 'Demo', channel: 'Klee-T', available: true }]);
+  assert.deepEqual(result.models, [{ id: 'Klee/demo', name: 'Demo', channel: 'Klee-T', available: true }]);
 });
 
 test('failed and stale quota reads stay unknown instead of becoming zero or full', () => {

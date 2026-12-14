@@ -9,7 +9,7 @@ import { createService } from '../klee-api/app/server.mjs';
 import { disconnectedCodex } from './fixtures/codex-disconnected.mjs';
 
 const key = 'klee-responses-offline-test';
-const models = { workbuddy: 'Klee-W/cn/flash', trae: 'Klee-T/cn/solo', qoder: 'Klee-Q/cn/dfmodel' };
+const models = { workbuddy: 'Klee/flash', trae: 'Klee/solo', qoder: 'Klee/dfmodel' };
 const upstreamModels = { workbuddy: 'flash', trae: 'solo', qoder: 'dfmodel' };
 const usage = { prompt_tokens: 7, completion_tokens: 4, total_tokens: 11 };
 const encoder = new TextEncoder();
@@ -37,9 +37,9 @@ function client(service, host, token) {
   });
 }
 
-async function setupGateway(t, handler = () => completion(), { aliases = {} } = {}) {
+async function setupGateway(t, handler = () => completion(), { aliases = {}, chatConcurrency } = {}) {
   const base = await mkdtemp(join(tmpdir(), 'klee-responses-gateway-'));
-  await writeFile(join(base, 'klee-config.json'), JSON.stringify({ gateway: { aliases } }));
+  await writeFile(join(base, 'klee-config.json'), JSON.stringify({ chatConcurrency, gateway: { aliases } }));
   const calls = [];
   const service = await createGateway({ base, apiKey: key, codexProvider: disconnectedCodex(), bridge: async (platform, path, init) => {
     if (path.startsWith('/api/pool?')) return Response.json({ accounts: [{ uid: platform + '-account', nickname: platform + ' fixture', region: 'cn', enabled: true, status: 'ready', remaining: 100, models: [{ id: upstreamModels[platform] }] }] });
@@ -238,7 +238,7 @@ test('rejected Responses reasoning is logged as field types without request cont
   const rejected=await send('/v1/responses',{model:models.trae,input:secret,reasoning:{unsupported_control:secret}});
   assert.equal(rejected.status,400);assert.equal(calls.length,0);
   const record=(await send('/api/gateway/usage')).data.records[0];
-  assert.equal(record.platform,'trae');assert.equal(record.stage,'request_validation');assert.equal(record.attempts,0);
+  assert.equal(record.platform,null);assert.equal(record.stage,'request_validation');assert.equal(record.attempts,0);
   assert.deepEqual(record.reasoningDetails,{type:'object',fields:[{name:'unsupported_control',type:'string'}]});
   assert.equal(record.hasConversation,undefined);assert.equal(record.inputTokens,null);
   assert.equal(JSON.stringify(record).includes(secret),false);
@@ -352,7 +352,7 @@ test('Responses cancellation cancels the upstream reader, releases the account a
   const { service, send } = await setupGateway(t, () => hold ? new Response(new ReadableStream({
     start(controller) { controllers.add(controller); controller.enqueue(encoder.encode(delta({ content: 'started' }))); },
     cancel() { canceled(); },
-  }), { headers: { 'Content-Type': 'text/event-stream' } }) : completion());
+  }), { headers: { 'Content-Type': 'text/event-stream' } }) : completion(), { chatConcurrency: 3 });
   const open = () => new Promise((resolve, reject) => {
     const req = httpRequest({ host: '127.0.0.1', port: service.server.address().port, path: '/v1/responses', method: 'POST', headers: { Host: '127.0.0.1:18887', Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' } }, res => {
       let text = '';

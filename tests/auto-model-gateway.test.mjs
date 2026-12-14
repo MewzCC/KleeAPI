@@ -2,7 +2,7 @@ import { disconnectedCodex } from './fixtures/codex-disconnected.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { request as httpRequest } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -13,7 +13,7 @@ import { openaiResponse } from '../klee-api/Klee-qoder-web/codec.mjs';
 const key = 'klee-auto-test';
 const completion = content => Response.json({ choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
 const message = { messages: [{ role: 'user', content: 'test' }], model: 'auto/test' };
-const group = changes => ({ id: 'auto/test', name: '测试自动模型', enabled: true, targets: ['a', 'b', 'c'].map(model => ({ model: 'Klee-T/cn/' + model, enabled: true })), ...changes });
+const group = changes => ({ id: 'auto/test', name: '测试自动模型', enabled: true, targets: ['a', 'b', 'c'].map(model => ({ model: 'Klee/' + model, enabled: true })), ...changes });
 const stream = text => new Response(text, { headers: { 'Content-Type': 'text/event-stream' } });
 const event = delta => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta }] }) + '\n\n';
 
@@ -79,17 +79,17 @@ test('model directories hide groups without eligible candidates while retaining 
     { uid: 'disabled', region: 'cn', enabled: false, status: 'ready', remaining: 100, models: [{ id: 'c' }] },
   ];
   const { request } = await setup(t, () => completion('ok'), { poolAccounts });
-  await request('/api/gateway/auto-models', group({ targets: [{ model: 'Klee-T/cn/b', enabled: true }] }));
+  await request('/api/gateway/auto-models', group({ targets: [{ model: 'Klee/b', enabled: true }] }));
   const catalog = (await request('/v1/models')).data.data;
-  assert.deepEqual(catalog.map(model => model.id).sort(), ['Klee-T/cn/a', 'a']);
+  assert.deepEqual(catalog.map(model => model.id).sort(), ['Klee/a']);
   const state = (await request('/api/gateway/auto-models')).data;
-  assert.deepEqual(state.models.map(model => model.id), ['Klee-T/cn/a']);
+  assert.deepEqual(state.models.map(model => model.id), ['Klee/a']);
   assert.equal(state.groups.length, 1);
-  assert.equal(state.groups[0].targets[0].model, 'Klee-T/cn/b');
+  assert.equal(state.groups[0].targets[0].model, 'Klee/b');
 });
 
 test('WorkBuddy channel rejection is actionable for direct requests and falls back for automatic requests', async t => {
-  const rejectedModel = 'Klee-W/cn/flash';
+  const rejectedModel = 'Klee/flash';
   const { request, dispatched } = await setup(t, model => model === 'flash'
     ? Response.json({ error: { code: '11128', message: 'PRIVATE-UPSTREAM-DETAIL' } }, { status: 502 })
     : completion('fallback'), {
@@ -100,7 +100,7 @@ test('WorkBuddy channel rejection is actionable for direct requests and falls ba
   assert.equal(direct.data.error.code, 'workbuddy_channel_rejected');
   assert.equal(direct.data.error.retryable, false);
   assert.doesNotMatch(direct.text, /PRIVATE-UPSTREAM-DETAIL/);
-  await request('/api/gateway/auto-models', group({ targets: [rejectedModel, 'Klee-T/cn/a'].map(model => ({ model, enabled: true })) }));
+  await request('/api/gateway/auto-models', group({ targets: [rejectedModel, 'Klee/a'].map(model => ({ model, enabled: true })) }));
   assert.equal((await request('/v1/chat/completions', message)).data?.choices?.[0]?.message?.content, 'fallback');
   assert.deepEqual(dispatched, ['flash', 'flash', 'a']);
   const { records } = (await request('/api/gateway/usage')).data;
@@ -145,7 +145,7 @@ test('switching platforms before first output forwards the entire client convers
   }, {
     workbuddyAccounts: [{ uid: 'workbuddy-test', region: 'cn', enabled: true, status: 'ready', remaining: 100, models: [{ id: 'flash' }] }],
   });
-  const targets = ['Klee-W/cn/flash', 'Klee-T/cn/a'].map(model => ({ model, enabled: true }));
+  const targets = ['Klee/flash', 'Klee/a'].map(model => ({ model, enabled: true }));
   assert.equal((await request('/api/gateway/auto-models', group({ targets }))).status, 201);
   const result = await request('/v1/chat/completions', input);
   assert.equal(result.status, 200);
@@ -188,7 +188,7 @@ test('per-attempt timeout falls back when enabled and does not retry when disabl
   await request('/api/gateway/auto-models/auto%2Ftest', { retryOnTimeout: false }, 'PATCH');
   // Changing retry settings does not wait through an existing cooldown.
   await new Promise(resolve=>setTimeout(resolve,1050));
-  await request('/api/gateway/auto-models/auto%2Ftest', { targets: [{ model: 'Klee-T/cn/a', enabled: true }] }, 'PATCH');
+  await request('/api/gateway/auto-models/auto%2Ftest', { targets: [{ model: 'Klee/a', enabled: true }] }, 'PATCH');
   const before = dispatched.length;
   const response = await request('/v1/chat/completions', message);
   assert.equal(response.status, 504);
@@ -210,8 +210,11 @@ test('bad request is not retried and exhausted groups report bounded attempts wi
 });
 
 test('full accounts reject immediately without dispatching', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'klee-auto-busy-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  await writeFile(join(base, 'klee-config.json'), JSON.stringify({ chatConcurrency: 3 }));
   const poolAccounts = [{ uid: 'busy-account', region: 'cn', enabled: true, status: 'ready', remaining: 100, inFlight: 3, models: ['a', 'b', 'c'].map(id => ({ id })) }];
-  const { request, dispatched } = await setup(t, () => new Promise(() => {}), { requestTimeoutMs: 100, poolAccounts });
+  const { request, dispatched } = await setup(t, () => new Promise(() => {}), { base, requestTimeoutMs: 100, poolAccounts });
   await request('/api/gateway/auto-models', group());
   assert.equal((await request('/v1/chat/completions', message)).status, 429);
   assert.deepEqual(dispatched, []);
@@ -239,7 +242,7 @@ test('editing a group changes new requests without changing an in-flight configu
   await request('/api/gateway/auto-models', group());
   const pending = request('/v1/chat/completions', message);
   await started;
-  await request('/api/gateway/auto-models/auto%2Ftest', { targets: [{ model: 'Klee-T/cn/c', enabled: true }] }, 'PATCH');
+  await request('/api/gateway/auto-models/auto%2Ftest', { targets: [{ model: 'Klee/c', enabled: true }] }, 'PATCH');
   release();
   assert.equal((await pending).data.choices[0].message.content, 'b');
   assert.equal((await request('/v1/chat/completions', message)).data.choices[0].message.content, 'c');
@@ -370,7 +373,7 @@ test('Qoder 10605 switches platforms and cools the regional model across account
       : [] });
     return completion('Trae fallback');
   } });
-  const targets = ['Klee-Q/cn/dfmodel', 'Klee-T/cn/a'].map(model => ({ model, enabled: true }));
+  const targets = ['Klee/dfmodel', 'Klee/a'].map(model => ({ model, enabled: true }));
   assert.equal((await request('/api/gateway/auto-models', group({ targets, cooldownMs: 90000 }))).status, 201);
   const first = await request('/v1/chat/completions', { ...message, stream: true });
   assert.match(first.text, /Trae fallback/);
@@ -382,8 +385,8 @@ test('Qoder 10605 switches platforms and cools the regional model across account
   assert.equal(snapshot.targets[0].availableAccounts, 0);
   assert.equal(snapshot.targets[0].cooldownUntil, now + 30000);
   const coolingCatalog = (await request('/v1/models')).data.data;
-  assert.ok(!coolingCatalog.some(model => ['Klee-Q/cn/dfmodel', 'dfmodel'].includes(model.id)));
-  assert.ok(!(await request('/api/gateway/auto-models')).data.models.some(model => model.id === 'Klee-Q/cn/dfmodel'));
+  assert.ok(!coolingCatalog.some(model => ['Klee/dfmodel', 'dfmodel'].includes(model.id)));
+  assert.ok(!(await request('/api/gateway/auto-models')).data.models.some(model => model.id === 'Klee/dfmodel'));
   const direct = await request('/v1/chat/completions', { ...message, model: targets[0].model });
   assert.equal(direct.status, 429);
   assert.equal(direct.headers['retry-after'], '30');
@@ -393,7 +396,7 @@ test('Qoder 10605 switches platforms and cools the regional model across account
   assert.equal((await request('/v1/chat/completions', message)).data.choices[0].message.content, 'Trae fallback');
   assert.equal(qoderCalls, 1);
   now += 1;
-  assert.ok((await request('/v1/models')).data.data.some(model => model.id === 'Klee-Q/cn/dfmodel'));
+  assert.ok((await request('/v1/models')).data.data.some(model => model.id === 'Klee/dfmodel'));
   assert.equal((await request('/v1/chat/completions', message)).data.choices[0].message.content, 'Qoder recovered');
   assert.equal(qoderCalls, 2);
 });
@@ -468,4 +471,127 @@ test('disconnect after first output still cancels the active model', async t => 
   await canceled;
   assert.deepEqual(dispatched, ['a']);
   assert.equal((await request('/api/gateway/usage')).data.records[0].status, 'canceled');
+});
+
+const source = (region, uid = region) => ({ uid, region, enabled: true, status: 'ready', remaining: 100, models: [{ id: 'shared' }] });
+const sharedRequest = { ...message, model: 'Klee/shared' };
+const healthPath = '/api/gateway/model-health';
+
+test('WorkBuddy defaults to CN, honors version preferences and does not let international 502 veto a healthy model', async t => {
+  const seen = [];
+  let rejectGlobal = false;
+  const {request} = await setup(t, (_, init) => {
+    const {uid} = JSON.parse(init.body);
+    seen.push(uid);
+    return uid === 'global' && rejectGlobal ? Response.json({error:{code:'denied'}},{status:502}) : completion(uid);
+  }, { workbuddyAccounts: [source('global'),source('cn')], poolAccounts: [] });
+  const chat = () => request('/v1/chat/completions', sharedRequest);
+  assert.equal((await chat()).data.choices[0].message.content,'cn');
+  assert.equal((await request(healthPath, {defaultPlatform:'trae',defaultRegion:'global'}, 'PATCH')).status,400);
+  assert.equal((await request(healthPath, {defaultPlatform:'workbuddy',defaultRegion:'other'}, 'PATCH')).status,400);
+  assert.equal((await request(healthPath, {defaultPlatform:'workbuddy',defaultRegion:'global'}, 'PATCH')).data.defaultRegion,'global');
+  assert.equal((await chat()).data.choices[0].message.content,'global');
+  const path = healthPath + '/Klee%2Fshared';
+  assert.equal((await request(path, {primaryPlatform:'workbuddy',primaryRegion:'cn'}, 'PATCH')).status,200);
+  assert.equal((await chat()).data.choices[0].message.content,'cn');
+  assert.equal((await request(path, {primaryPlatform:null}, 'PATCH')).status,200);
+  rejectGlobal = true;
+  assert.equal((await request(healthPath+'/tests', {modelIds:['Klee/shared']})).status,202);
+  let state;
+  const end = Date.now()+2000;
+  do {
+    state = (await request(healthPath)).data;
+    if (Date.now()>end) throw Error('Model test stalled');
+  } while (state.job.status==='running');
+  assert.deepEqual(seen,['cn','global','cn','global','cn']);
+  assert.equal(state.models[0].status,'available');
+  assert.equal(state.models[0].enabled,true);
+  assert.equal((await request('/v1/models')).data.data[0].id,'Klee/shared');
+  assert.equal((await chat()).data.choices[0].message.content,'cn');
+});
+
+for (const reason of ['502','11128','role-only timeout','partial output','bad request']) test('same-name routing handles '+reason, async t => {
+  const seen = [];
+  let canceled = false;
+  const {request} = await setup(t, (_,init) => {
+    const {uid} = JSON.parse(init.body);
+    seen.push(uid);
+    if (uid === 'backup') return completion('domestic backup');
+    if (reason === 'partial output') return stream(event({content:'started'})+'data: {broken\n\n');
+    if (reason === 'role-only timeout') return new Response(new ReadableStream({
+      start(controller){controller.enqueue(new TextEncoder().encode(event({role:'assistant'})));},
+      cancel(){canceled=true;},
+    }),{headers:{'Content-Type':'text/event-stream'}});
+    return Response.json({error:{code:reason}}, {status:reason==='bad request'?400:502});
+  }, {workbuddyAccounts:[source('global')],poolAccounts:[source('cn','backup')],requestTimeoutMs:800});
+  await request(healthPath,{defaultPlatform:'workbuddy',defaultRegion:'global'},'PATCH');
+  const reply=await request('/v1/chat/completions',{...sharedRequest,stream:true});
+  if (reason==='partial output'||reason==='bad request') {
+    assert.deepEqual(seen,['global']);
+    if(reason==='partial output')assert.match(reply.text,/started/);
+    else assert.equal(reply.status,400);
+  } else {
+    assert.deepEqual(seen,['global','backup']);
+    assert.match(reply.text,/domestic backup/);
+    assert.equal((await request('/api/gateway/usage')).data.records[0].attempts,2);
+    if(reason==='role-only timeout')assert.equal(canceled,true);
+  }
+  assert.ok((await request('/api/gateway/status')).data.accounts.every(row=>row.inFlight===0));
+});
+
+test('unified gateway switches both ways across Codex before output only', async t => {
+  let failCodex=false, partial=false;
+  const seen=[];
+  const provider={...disconnectedCodex(),snapshot:async()=>({accounts:[],models:[{id:'codex/shared',availableAccounts:1}]}),
+    chat:async options=>{
+      seen.push('codex');
+      if (partial) options.onDelta('already started');
+      if (failCodex) throw Object.assign(Error('rejected'),{status:502});
+      return {text:'codex answer'};
+    }};
+  const {request}=await setup(t,()=>{
+    seen.push('native');
+    return failCodex ? completion('native answer') : Response.json({error:{}},{status:502});
+  },{poolAccounts:[source('cn')],codexProvider:provider});
+  assert.match((await request('/v1/chat/completions',sharedRequest)).text,/codex answer/);
+  await request(healthPath,{defaultPlatform:'codex'},'PATCH');
+  failCodex=true;
+  assert.match((await request('/v1/responses',{model:'Klee/shared',input:'Hi'})).text,/native answer/);
+  partial=true;
+  assert.equal((await request('/v1/chat/completions',sharedRequest)).status,502);
+  assert.deepEqual(seen,['native','codex','codex','native','codex']);
+});
+
+test('media capabilities separate conversational models from unconnected endpoints and export New API metadata', async t => {
+  const { newApiMetadata, newApiArchive } = await import('../frontend/src/modules/newapi-metadata.ts');
+  const models = ['glm-4.6v', 'kimi-k2.5', 'hunyuan-image-alpha', 'hunyuan-image-alpha-edit', 'kling-video-v3', 'minimax-video-h3'].map(id => ({ id }));
+  models.push({ id: 'fixture', output_modalities: ['video'] }, { id: 'visual', inputModalities: ['text', 'image'] });
+  const { request, dispatched } = await setup(t, () => completion('ok'), {
+    poolAccounts: [], workbuddyAccounts: [{ ...source('cn', 'private-account'), models }],
+  });
+  const published = (await request('/v1/models?type=conversation')).data.data;
+  assert.equal(published.length, 3);
+  assert.ok(published.every(m => m.modelType === 'vision' && m.inputModalities.includes('image')));
+  assert.equal((await request('/v1/models?type=video_generation')).data.data.length, 0);
+  assert.equal((await request('/v1/models?type=video_generation&includeUnsupported=1')).data.data.length, 3);
+  assert.equal((await request('/v1/models?type=invalid')).status, 400);
+  const id = 'Klee/kling-video-v3';
+  const rows = (await request('/api/gateway/model-health')).data.models;
+  const video = rows.find(m => m.id === id);
+  assert.equal(video.status, 'unsupported');
+  assert.equal(video.testable, false);
+  assert.equal((await request('/api/gateway/model-health/tests', { modelIds: [id] })).status, 409);
+  assert.equal((await request('/v1/chat/completions', { ...message, model: id })).status, 400);
+  assert.deepEqual(dispatched, []);
+  const metadata = newApiMetadata(rows.map(m => ({ ...m, errorMessage: 'private-error' })));
+  assert.doesNotMatch(JSON.stringify(metadata), /private-/);
+  const find = id => metadata.models.data.find(m => m.model_name === id);
+  assert.equal(find(id).status, 0);
+  assert.deepEqual(find(id).endpoints, {});
+  assert.match(find('Klee/hunyuan-image-alpha-edit').tags, /图片编辑/);
+  assert.match(find('Klee/hunyuan-image-alpha').tags, /图片生成/);
+  assert.equal(find('Klee/glm-4.6v').endpoints['openai-response'].path, '/v1/responses');
+  assert.equal(find('Klee/glm-4.6v').vendor_name, metadata.vendors.data[0].name);
+  assert.equal(find('Klee/glm-4.6v').status, 1);
+  assert.equal(Buffer.from(newApiArchive(rows)).subarray(0, 2).toString(), 'PK');
 });

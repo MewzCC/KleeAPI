@@ -4,7 +4,7 @@ import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createModelHealth,createModelTests} from '../klee-api/app/model-health.mjs';
-const id='Klee-T/cn/demo',other='Klee-Q/cn/other';
+const id='Klee/demo',other='Klee/other';
 const entries=()=>[{id,platform:'trae',testable:true},{id:other,platform:'qoder',testable:true}];
 
 test('manual results and enablement control discovery without an account verification prerequisite',()=>{
@@ -24,7 +24,15 @@ test('manual gateway results persist and stale results cannot overwrite a newer 
  const file=join(dir,'health.json'),health=createModelHealth({file});health.register(entries());
  const old=health.begin(id),current=health.begin(id);
  health.record(id,{status:'failed'},current);assert.equal(health.record(id,{status:'available'},old),false);
+ health.setDefaultPlatform('qoder');
+ health.setPrimary(id,'trae',['trae','qoder']);
  health.setEnabled(other,false);const restored=createModelHealth({file});
+ assert.equal(restored.primary(id),'trae');
+ assert.equal(restored.primary(other),'qoder');
+ assert.equal(restored.primary('Klee/future'),'qoder');
+ restored.setDefaultPlatform(null);
+ assert.equal(createModelHealth({file}).primary(other),null);
+ assert.equal(restored.primary(id),'trae');
  assert.equal(restored.enabled(id),false);assert.equal(restored.enabled(other),false);
  assert.equal(restored.rows(entries()).find(m=>m.id===other).status,'unknown');
  assert.equal(JSON.parse(await readFile(file,'utf8')).version,2);
@@ -56,7 +64,7 @@ test('each selected model is called once with the supplied gateway key and no ac
 });
 
 test('selected batches share workers, skip duplicates and stop without blacklisting canceled models',async t=>{
- const health=createModelHealth(),third='Klee-Q/cn/third',unselected='Klee-Q/cn/unselected',ids=[id,other,third,unselected],seen=[],release=new Map();let active=0,maximum=0;
+ const health=createModelHealth(),third='Klee/third',unselected='Klee/unselected',ids=[id,other,third,unselected],seen=[],release=new Map();let active=0,maximum=0;
  const tests=createModelTests({health,concurrency:1,load:async()=>ids.map(id=>({id,platform:'qoder',testable:true})),probe:async(model,signal)=>{
   seen.push(model.id);active++;maximum=Math.max(maximum,active);await new Promise(resolve=>{release.set(model.id,resolve);signal.addEventListener('abort',resolve,{once:true});});active--;
  }});t.after(()=>tests.close());
@@ -75,4 +83,28 @@ test('a valid first output clears only the manual probe timer; a silent probe ti
   await new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
  }});await tests.start();await tests.idle();
  assert.equal(health.rows(entries())[0].status,'available');assert.equal(health.rows(entries())[1].errorCode,'model_test_timeout');await tests.close();
+});
+
+test('route coverage invalidates stale failures without inventing successes or changing manual switches', async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'klee-coverage-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const file=join(dir,'health.json'),health=createModelHealth({file});
+  health.register(entries());
+  health.setDefaultPlatform('workbuddy','global');
+  health.setPrimary(id,'workbuddy',['workbuddy'],'cn');
+  health.setEnabled(other,false);
+  health.record(id,{status:'failed'});
+  const restored=createModelHealth({file});
+  assert.equal(restored.region(id),'cn');
+  assert.equal(restored.region(other),'global');
+  const both=['workbuddy/global','workbuddy/cn'];
+  restored.reconcile(entries().map(m=>({...m,sources:both})));
+  assert.equal(restored.rows(entries())[0].status,'unknown');
+  assert.equal(restored.enabled(id),true);
+  assert.equal(restored.enabled(other),false);
+  restored.record(id,{status:'failed',sources:both});
+  const current=createModelHealth({file});
+  current.reconcile([{id,sources:both}]);
+  assert.equal(current.enabled(id),false);
+  current.reconcile([{id,sources:[...both,'trae/cn']}]);
+  assert.equal(current.enabled(id),true);
 });
