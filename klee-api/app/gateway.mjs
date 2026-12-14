@@ -18,6 +18,7 @@ import { checkinTarget } from "./checkin.mjs";
 import { createCheckinSchedules } from './checkin-schedule.mjs';
 import { createAutoModelStore } from './auto-models.mjs';
 import { poolPlatforms as platforms, gatewayModelId, isGatewayModelId, isUpstreamModelId } from './gateway-models.mjs';
+import { createChannels } from './custom-channels.mjs';
 import { createCodexRoutes } from './codex-routes.mjs';
 import { gatewayNetwork } from './network.mjs';
 import { responsesRequest, createResponsesOutput } from './responses.mjs';
@@ -25,20 +26,20 @@ import { createModelHealth, createModelTests } from './model-health.mjs';
 import { probeGatewayModel } from './model-probe.mjs';
 
 const keyPattern = /^klee-[\x21-\x7e]{3,251}$/;
-const reservedModel = /^(Klee|Klee-W|Klee-T|Klee-Q|Klee-C|workbuddy|trae|qoder|codex)\//;
+const reservedModel = /^(Klee|Klee-W|Klee-T|Klee-Q|Klee-C|workbuddy|trae|qoder|codex|custom)\//;
 const qoderResourceCooldownMs = 30000;
 const eligible = (a) =>
   a.enabled === true &&
   a.status === "ready" &&
   !a.quotaError &&
   !a.modelsError &&
-  (a.unlimited === true || (Number.isFinite(a.remaining) && a.remaining > 0));
+  (a.platform === 'custom' || a.unlimited === true || (Number.isFinite(a.remaining) && a.remaining > 0));
 const accountId = (a) => JSON.stringify([a.platform, a.region, a.uid]);
 const candidateId = c => JSON.stringify([accountId(c.account), c.canonicalId]);
 const canRetryBeforeOutput = (error, group) => {
   if (['auto_attempt_timeout', 'upstream_timeout'].includes(error.code) && group?.retryOnTimeout === false) return false;
   return ['upstream_unavailable', 'invalid_platform_response', 'upstream_stream_error'].includes(error.code)
-    || [401, 403, 404, 408, 409, 429].includes(error.status) || error.status >= 500;
+    || [401, 402, 403, 404, 408, 409, 429].includes(error.status) || error.status >= 500;
 };
 const abortError = (signal) =>
   signal?.reason instanceof ApiError
@@ -262,6 +263,7 @@ export async function createGateway({
   apiKey,
   requestTimeoutMs = 300000,
   codexProvider,
+  customTransport,
 } = {}) {
   if (!Number.isFinite(requestTimeoutMs) || requestTimeoutMs <= 0)
     throw new ApiError("Invalid request timeout", 500, "invalid_config");
@@ -288,6 +290,7 @@ export async function createGateway({
   const usageLog = createUsageLog(memoryKey ? undefined : join(base, "Gateway-Chat", "data", "Gateway", "usage.json"));
   const autoModels = createAutoModelStore(memoryKey ? undefined : join(base, 'Gateway-Chat', 'data', 'Gateway', 'klee-auto-models.json'));
   const modelHealth = createModelHealth({file:memoryKey?undefined:join(base,'Gateway-Chat','data','Gateway','klee-model-health.json')});
+  const custom = await createChannels(memoryKey ? null : join(base, 'Gateway-Chat', 'data', 'Custom'), responseJSON, customTransport);
   const autoHealth = new Map();
   const qoderModelCooldowns = new Map();
   const routeKey = c => JSON.stringify([c.account.platform, c.account.region, c.canonicalId]);
@@ -300,7 +303,8 @@ export async function createGateway({
     delayed.set(key, Date.now() + 30000);
   };
   const preferred = c => Number(modelHealth.primary(c.canonicalId) === c.account.platform);
-  const hasSlot = c => config.chatConcurrency===0 || Math.max(c.account.inFlight,busy.get(accountId(c.account))||0)<config.chatConcurrency;
+  const hasSlot = c => Math.max(c.account.inFlight, busy.get(accountId(c.account)) || 0)
+    < Math.min(config.chatConcurrency || Infinity, c.account.concurrency || Infinity);
   const candidateCooldownUntil = candidate => Math.max(
     qoderModelCooldowns.get(routeKey(candidate)) ?? 0,
     autoHealth.get(candidateId(candidate))?.cooldownUntil ?? 0,
@@ -525,6 +529,8 @@ export async function createGateway({
         ...(await snapshot(platform, force)),
       })),
     );
+    const external = custom.accounts();
+    if (external.length) entries.push({ platform: 'custom', accounts: external, at: Date.now(), error: null });
     const accounts = entries.flatMap((e) => e.accounts),
       canonical = new Map(),
       bare = new Map();
@@ -556,7 +562,7 @@ export async function createGateway({
             .get(id)
             .candidates.some((c) => accountId(c.account) === accountId(account))
         )
-          entry.candidates.push({ account, upstream: model.id, canonicalId: id, modelType: model.modelType });
+          entry.candidates.push({ account, upstream: model.upstream ?? model.id, canonicalId: id, modelType: model.modelType });
         if (!bare.has(model.id)) bare.set(model.id, new Set());
         bare.get(model.id).add(JSON.stringify([account.platform, account.region]));
       }
@@ -768,6 +774,7 @@ export async function createGateway({
       Number(!autoGroup && (delayed.get(candidateId(c)) ?? 0) > now),
       -preferred(c),
       Number(c.account.platform === 'workbuddy' && c.account.region !== (modelHealth.region(c.canonicalId) ?? 'cn')),
+      c.account.priority ?? 0,
       turns.get(accountId(c.account)) || 0,
     ];
     const compare = (a,b) => {
@@ -788,7 +795,8 @@ export async function createGateway({
 
   /** 只在首个有效输出之前切换来源。每次尝试独立占用并释放账号槽位。 */
   async function chat(req, res, request, responses, initial, routing) {
-    const candidates = initial?.canonical.get(request.model)?.candidates ?? [];
+    if (!initial && custom.configured()) initial = await lookup(req, res, catalog());
+    const candidates = initial?.logical.get(request.model)?.candidates ?? [];
     const codexBackup = !routing.triedCodex && codexModelIds.has(request.model);
     const shared = candidates.length > 1 || codexBackup;
     const routeCount = new Set(candidates.map(routeKey)).size;
@@ -874,19 +882,18 @@ export async function createGateway({
           record.account = logLabel(candidate.account.nickname || candidate.account.uid);
           record.upstreamModel = logLabel(candidate.upstream);
           record.attempts++;
-          const response = await call(
-            candidate.account.platform,
-            "/api/pool/chat/completions",
-            {
-              method: "POST",
-              body: JSON.stringify({
-                uid: candidate.account.uid,
-                ...(autoGroup && request.stream === true ? { timeoutUntilFirstOutput: true } : {}),
-                request: { ...request, model: candidate.upstream },
-              }),
-              signal,
-            },
-          );
+          const upstreamRequest = { ...request, model: candidate.upstream };
+          const response = candidate.account.platform === 'custom'
+            ? await custom.chat(candidate.account, upstreamRequest, signal)
+            : await call(candidate.account.platform, '/api/pool/chat/completions', {
+                method: 'POST',
+                body: JSON.stringify({
+                  uid: candidate.account.uid,
+                  ...(autoGroup && request.stream === true ? { timeoutUntilFirstOutput: true } : {}),
+                  request: upstreamRequest,
+                }),
+                signal,
+              });
           if (!response.ok) {
             const data = await responseJSON(response, signal).catch(() => null);
             const platformCode = data?.error?.code;
@@ -916,7 +923,7 @@ export async function createGateway({
           await relay(response, res, request, signal, (data, capture = true) => {
             usage = mergeCompletionUsage(usage, data);
             if (capture) conversation?.observe(data);
-          }, !!autoGroup || shared, () => {
+          }, !!autoGroup || shared || candidate.account.platform === 'custom', () => {
             receivedOutput = routing.generated = true;
             clearTimeout(attemptTimer);
             if (autoGroup) {
@@ -1070,6 +1077,18 @@ export async function createGateway({
         throw new ApiError("Invalid API key", 401, "invalid_api_key");
       if(req.method==='POST'&&['/v1/chat/completions','/v1/responses','/codex/v1/chat/completions','/codex/v1/responses'].includes(path))releaseRequest=requests.acquire();
       if(req.method==='POST'&&['/v1/images/generations','/codex/v1/images/generations'].includes(path))releaseRequest=imageRequests.acquire();
+      if (path === '/api/gateway/channels') {
+        if (req.method === 'GET') return json(res, 200, custom.list());
+        if (req.method === 'POST') {
+          const body = await readBody(req, 2 * 1024 * 1024);
+          const controller = new AbortController();
+          const cancel = () => controller.abort();
+          controllers.add(controller);
+          res.once('close', cancel);
+          try { return json(res, 200, await custom.change(body, controller.signal)); }
+          finally { controllers.delete(controller); res.off('close', cancel); }
+        }
+      }
       if (await codex.handle(req,res,path)) return;
       if(path==='/api/gateway/model-health'&&req.method==='GET')return json(res,200,await modelTests.snapshot());
       if(path==='/api/gateway/model-health'&&req.method==='PATCH'){

@@ -1,12 +1,13 @@
 import { reactive } from "vue";
 import type { Platform, AccountPlatform } from "../types";
 export const platforms: Platform[] = ["gateway", "workbuddy", "trae", "qoder"];
-export const workspacePlatforms: AccountPlatform[] = [...platforms, "codex"];
+export const workspacePlatforms: AccountPlatform[] = [...platforms, "codex", "custom"];
 export const names: Record<AccountPlatform, string> = {
   gateway: "统一网关",
   workbuddy: "WorkBuddy",
   trae: "Trae",
   qoder: "Qoder",
+  custom: "自定义渠道",
   codex: "ChatGPT / Codex",
 };
 export const session = reactive({
@@ -81,7 +82,7 @@ export async function initialize() {
       session.onboarding = config.onboarding;
     const routePlatform = location.pathname.split("/")[2] as Platform;
     const codexRoute = location.pathname === "/admin/codex";
-    const current = codexRoute
+    const current = codexRoute || location.pathname === "/admin/custom"
       ? "gateway"
       : platforms.includes(routePlatform)
         ? routePlatform

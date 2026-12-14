@@ -14,7 +14,7 @@ const props = defineProps<{ platform: Platform; accounts: Account[]; pool?: Snap
 const emit = defineEmits<{ navigate: [tab: string]; connect: []; saved: [] }>()
 const rows = computed(() => props.platform === 'gateway' ? props.pool?.accounts || [] : props.accounts)
 const loaded = computed(() => props.platform === 'gateway' ? !!props.pool : props.connected && !props.loading && !props.error)
-const daily = computed(() => summarizeCheckins(props.checkins, loaded.value || rows.value.length ? rows.value.filter(account => account.platform !== 'codex') : undefined))
+const daily = computed(() => summarizeCheckins(props.checkins, loaded.value || rows.value.length ? rows.value.filter(account => account.platform !== 'codex' && account.platform !== 'custom') : undefined))
 const dailyNote = computed(() => {
   const notes = ['已签到 / 总账号']
   if (daily.value.noActivity) notes.push(daily.value.noActivity + ' 个无活动')

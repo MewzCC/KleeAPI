@@ -8,7 +8,7 @@ export interface GatewayCall {
   startedAt: number
   model: string
   upstreamModel: string | null
-  platform: Exclude<Platform, 'gateway'> | 'codex' | null
+  platform: Exclude<Platform, 'gateway'> | 'codex' | 'custom' | null
   region: string | null
   account: string | null
   status: 'success' | 'failed' | 'canceled'

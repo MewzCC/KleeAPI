@@ -15,7 +15,7 @@ export function modelConnection(platform: Platform, accounts: Account[], model?:
     if (!authorized(account)) return false
     if (platform !== 'gateway') return account.active
     if (account.platform === 'codex') return accountEligible(account) && account.models?.some(entry => (typeof entry === 'string' ? entry : entry.id) === model.id)
-    if (account.quotaError || account.modelsError || !(account.unlimited || (account.remaining ?? 0) > 0)) return false
+    if (account.quotaError || account.modelsError || account.platform !== 'custom' && !(account.unlimited || (account.remaining ?? 0) > 0)) return false
     const ids = model.canonicalIds?.length ? model.canonicalIds : [model.id]
     return account.models?.some(entry => {
       const id = typeof entry === 'string' ? entry : entry.id

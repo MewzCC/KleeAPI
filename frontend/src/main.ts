@@ -12,6 +12,7 @@ import PortalView from './views/PortalView.vue'
 import WorkspaceView from './views/WorkspaceView.vue'
 const router = createRouter({ history: createWebHistory(), scrollBehavior(to, from, saved) { return saved || (to.path !== from.path ? { top: 0 } : false) }, routes: [
   { path: '/admin', component: PortalView },
+  { path: '/admin/custom', component: () => import('./views/CustomWorkspaceView.vue') },
   { path: '/admin/codex', component: () => import('./views/CodexWorkspaceView.vue') },
   { path: '/admin/:platform(gateway|workbuddy|trae|qoder)', component: WorkspaceView },
   { path: '/:pathMatch(.*)*', redirect: '/admin' },

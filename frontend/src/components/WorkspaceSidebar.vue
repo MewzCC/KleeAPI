@@ -6,7 +6,7 @@ import {sidebarCollapsed,toggleSidebar} from '../modules/sidebar'
 import type {AccountPlatform} from '../types'
 const props=defineProps<{platform:AccountPlatform;tab:string;tabs:{id:string;label:string}[];accountCount?:number}>()
 const emit=defineEmits<{'update:tab':[value:string]}>()
-const address=computed(()=>props.platform==='codex'?codexBaseURL():baseURL(props.platform))
+const address=computed(()=>props.platform==='codex'?codexBaseURL():baseURL(props.platform==='custom'?'gateway':props.platform))
 </script>
 <template>
   <aside class="sidebar">

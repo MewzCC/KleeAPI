@@ -73,6 +73,7 @@ export function useWorkspace(p: Platform) {
     if (busy.claim || (target !== undefined && (busy.checkins || busy.quota))) return
     await load(target === undefined ? kind : 'claim', async () => {
       const targetPlatform = typeof target === 'object' ? target.platform : platform
+      if (targetPlatform === 'custom') throw new Error('自定义渠道不支持签到。')
       if (targetPlatform === 'codex') throw new Error('ChatGPT / Codex 不提供平台签到，请到对应入口查看额度。')
       const key = session.keys[p]
       const body = typeof target === 'object'

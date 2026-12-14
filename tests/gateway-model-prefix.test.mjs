@@ -52,7 +52,7 @@ test('gateway aggregates same-name sources, honors preferences and rejects legac
   const set = primaryPlatform => request(health + '/Klee%2Fshared', { primaryPlatform }, 'PATCH');
   const setDefault = defaultPlatform => request(health, { defaultPlatform }, 'PATCH');
   const snapshot = (await request(health)).data;
-  assert.deepEqual(snapshot.routingPlatforms.sort(), shared.platforms);
+  assert.deepEqual(snapshot.routingPlatforms.sort(), [...shared.platforms, 'custom'].sort());
   assert.equal(snapshot.defaultPlatform, null);
   for (const body of [{ defaultPlatform: 'invalid' }, { defaultPlatform: false }, { defaultPlatform: 'trae', enabled: true }, {}])
     assert.equal((await request(health, body, 'PATCH')).status, 400);

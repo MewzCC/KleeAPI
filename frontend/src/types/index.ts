@@ -1,6 +1,6 @@
 import type { ModelCapabilities } from '../modules/model-health'
 export type Platform = 'gateway' | 'workbuddy' | 'trae' | 'qoder'
-export type AccountPlatform = Platform | 'codex'
+export type AccountPlatform = Platform | 'codex' | 'custom'
 export interface CodexQuotaWindow { usedPercent: number; remainingPercent: number; resetAt: number | null }
 export interface CodexQuotaWindows { fiveHour: CodexQuotaWindow | null; weekly: CodexQuotaWindow | null }
 export interface Account {

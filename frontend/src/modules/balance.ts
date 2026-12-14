@@ -2,6 +2,7 @@ import type { Account } from '../types'
 
 export function accountEligible(account: Account): boolean {
   if(account.enabled !== true || account.status !== 'ready' || account.quotaError || account.modelsError || !account.models?.length) return false
+  if(account.platform === 'custom') return true
   if(account.platform === 'codex') {
     const windows = Object.values(account.quotaWindows || {}).filter(Boolean)
     return windows.length > 0 && windows.every(window => typeof window.remainingPercent === 'number' && Number.isFinite(window.remainingPercent) && window.remainingPercent > 0 && window.remainingPercent <= 100)
