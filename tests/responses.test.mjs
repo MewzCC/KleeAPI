@@ -33,7 +33,7 @@ test('generic Responses maps stateless history, images, tools and generation con
   assert.equal(request.temperature,0);assert.equal(request.top_p,1);assert.equal(request.parallel_tool_calls,false);
   assert.deepEqual(request.tool_choice,{type:'function',function:{name:'lookup'}});
   assert.equal(request.response_format.json_schema.strict,true);
-  assert.throws(()=>codexResponsesRequest({model:'Klee-C/test',input:'hello',max_output_tokens:120}),{code:'codex_invalid_request'});
+  assert.deepEqual(codexResponsesRequest({model:'Klee-C/test',input:'hello',max_output_tokens:120}),codexResponsesRequest({model:'Klee-C/test',input:'hello'}));
 });
 
 test('generic request rejects unsupported state and invalid fields before upstream work',()=>{

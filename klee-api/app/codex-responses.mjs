@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {ApiError} from './http.mjs';
+import {codexTokenLimits} from '../Klee-codex-web/chat-request.mjs';
 
 const bad=message=>new ApiError(message,400,'codex_invalid_request');
 function fields(value,allowed,label){
@@ -8,7 +9,8 @@ function fields(value,allowed,label){
 
 /** Stateless Responses compatibility: all conversation/tool history must arrive in input. */
 export function codexResponsesRequest(body){
-  fields(body,['model','input','instructions','stream','tools','tool_choice','reasoning','text','store','previous_response_id','include','user'],'Responses 请求');
+  fields(body,['model','input','instructions','stream','tools','tool_choice','reasoning','text','store','previous_response_id','include','user','max_output_tokens'],'Responses 请求');
+  codexTokenLimits(body,['max_output_tokens']);
   if(body.store!==undefined&&body.store!==false)throw bad('Codex Responses 仅支持 store=false，请由客户端保留上下文');
   if(body.previous_response_id!=null)throw bad('不支持 previous_response_id，请在 input 中传入完整上下文');
   if(body.include!==undefined&&(!Array.isArray(body.include)||body.include.length))throw bad('当前不支持 Responses include 扩展');

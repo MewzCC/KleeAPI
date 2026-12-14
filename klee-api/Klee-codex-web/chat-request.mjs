@@ -5,6 +5,18 @@ const maxImageBytes = 8 * 1024 * 1024;
 const bad = message => new ApiError(message, 400, 'codex_invalid_request');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+/** Compatibility fields: app-server cannot enforce an output token cap. */
+export function codexTokenLimits(body, names = ['max_tokens','max_completion_tokens']) {
+  const ignored = [];
+  for (const name of names) {
+    if (!object(body) || !Object.hasOwn(body,name)) continue;
+    const value = body[name];
+    if (value != null && (!Number.isSafeInteger(value) || value <= 0)) throw bad(`${name} 必须是正整数或 null`);
+    if (value != null) ignored.push(name);
+  }
+  return ignored;
+}
+
 function fields(value, allowed, label) {
   if (!object(value) || Object.keys(value).some(key => !allowed.includes(key))) {
     throw bad(`${label} 含不支持的字段或格式`);
@@ -183,8 +195,8 @@ function turnOptions(body) {
 
 /** Translate caller-owned Chat Completions data into isolated app-server inputs. */
 export function normalizeCodexChat(body) {
-  if (object(body) && (Object.hasOwn(body,'max_tokens') || Object.hasOwn(body,'max_completion_tokens'))) throw bad('当前 Codex app-server 不支持 max_tokens 或 max_completion_tokens，请移除这些参数');
-  fields(body,['model','messages','stream','stream_options','tools','tool_choice','reasoning_effort','reasoning','response_format','user'],'Codex 请求');
+  fields(body,['model','messages','stream','stream_options','tools','tool_choice','reasoning_effort','reasoning','response_format','user','max_tokens','max_completion_tokens'],'Codex 请求');
+  codexTokenLimits(body);
   checkJson(body);
   if (typeof body.model !== 'string' || !/^codex\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/.test(body.model) || body.model === 'codex/image-generation') throw bad('需要有效的 Codex 对话模型');
   if (body.stream !== undefined && typeof body.stream !== 'boolean') throw bad('stream 必须是布尔值');

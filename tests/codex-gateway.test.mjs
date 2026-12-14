@@ -12,6 +12,24 @@ let text='';response.on('data',chunk=>text+=chunk);response.on('end',()=>{let da
 });req.on('error',reject);req.end(body===undefined?undefined:JSON.stringify(body));});return {runtime,gateway,send,base,otherPlatformReads:()=>bridgeCalls};}
 const message={model:'Klee-C/gpt-test',messages:[{role:'user',content:'Hi'}]};
 
+test('Codex token caps work through both API bases, JSON and SSE with explicit unsupported-limit headers',async t=>{
+ const {send,runtime}=await setup(t);
+ for(const prefix of ['/v1','/codex/v1'])for(const stream of [false,true]){
+  const chat=await send(prefix+'/chat/completions',{...message,stream,max_tokens:1,max_completion_tokens:1});
+  assert.equal(chat.status,200);assert.equal(chat.headers['x-klee-ignored-parameters'],'max_tokens, max_completion_tokens');
+  assert.equal(chat.headers['x-klee-token-limit-supported'],'false');assert.match(chat.text,/Hello/);
+  const response=await send(prefix+'/responses',{model:message.model,input:'Hi',stream,max_output_tokens:1});
+  assert.equal(response.status,200);assert.equal(response.headers['x-klee-ignored-parameters'],'max_output_tokens');assert.match(response.text,/Hello/);
+ }
+ for(const call of runtime.calls.filter(call=>call.method==='turn/start')){
+  assert.equal(call.params.max_tokens,undefined);assert.equal(call.params.max_completion_tokens,undefined);assert.equal(call.params.max_output_tokens,undefined);
+ }
+ const before=runtime.calls.filter(call=>call.method==='turn/start').length;
+ assert.equal((await send('/v1/chat/completions',{...message,max_tokens:-1})).status,400);
+ assert.equal((await send('/v1/responses',{model:message.model,input:'Hi',max_output_tokens:'1'})).status,400);
+ assert.equal(runtime.calls.filter(call=>call.method==='turn/start').length,before);
+});
+
 function routeFixture(chat,timeoutMs=100){
  const req=new EventEmitter(),res=new EventEmitter(),records=[],controllers=new Set();
  res.text='';res.headersSent=false;res.writableEnded=false;

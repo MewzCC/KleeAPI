@@ -163,7 +163,7 @@ test('Codex rejects malformed tools, duplicate tool names and invalid JSON schem
 
 test('Codex rejects unsupported settings and unsafe runtime configuration instead of ignoring them', () => {
   for (const extra of [
-    {temperature:1},{max_tokens:20},{max_completion_tokens:20},{parallel_tool_calls:false},
+    {temperature:1},{parallel_tool_calls:false},
     {config:{}},{cwd:'C:\\private'},{response_format:{type:'json_object'}},
     {reasoning_effort:'high',reasoning:{effort:'low'}},{reasoning:{summary:'unknown'}},
     {reasoning:{effort:''}},{reasoning:{effort:null}},{reasoning_effort:null},{reasoning:{budget:5}},{stream:'true'},
@@ -180,3 +180,9 @@ test('Codex bounds message counts, content sizes, schema depth and tool counts',
   for(let i=0;i<40;i++) schema={type:'array',items:schema};
   invalid(request({tools:[{...tool,function:{...tool.function,parameters:{type:'object',properties:{x:schema}}}}]}));
 });
+
+ test('Codex accepts token caps as compatibility fields without changing the runtime turn',()=>{
+  const base=request(),expected=normalizeCodexChat(base);
+  for(const extra of [{max_tokens:20},{max_completion_tokens:20},{max_tokens:null},{max_tokens:50,max_completion_tokens:30}])assert.deepEqual(normalizeCodexChat({...base,...extra}),expected);
+  for(const field of ['max_tokens','max_completion_tokens'])for(const value of [0,-1,1.5,'20',false,{},Number.MAX_SAFE_INTEGER+1])invalid({...base,[field]:value});
+ });

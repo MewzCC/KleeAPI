@@ -4,6 +4,7 @@ import {ApiError,json,readBody} from './http.mjs';
 import {usageFields} from './gateway-usage.mjs';
 import {normalizeGatewayModel} from './gateway-models.mjs';
 import {codexResponsesRequest,createCodexResponse} from './codex-responses.mjs';
+import {codexTokenLimits} from '../Klee-codex-web/chat-request.mjs';
 
 function publicModels(state){
   return {...state,
@@ -22,6 +23,14 @@ export function createCodexRoutes({base,executable,imageConcurrency,provider=cre
   async function completion(req,res,body,image=false,responses=false){
     const requestBody=responses?codexResponsesRequest(body):body;
     const upstreamBody={...requestBody,model:typeof body?.model==='string'?body.model.replace(/^Klee-C\//,'codex/'):body?.model};
+    if (!image) {
+      const ignored=codexTokenLimits(body,responses?['max_output_tokens']:['max_tokens','max_completion_tokens']);
+      if (ignored.length) {
+        res.setHeader('X-Klee-Ignored-Parameters',ignored.join(', '));
+        res.setHeader('X-Klee-Token-Limit-Supported','false');
+      }
+      delete upstreamBody.max_tokens;delete upstreamBody.max_completion_tokens;
+    }
     const controller=new AbortController();controllers.add(controller);
     const timer=setTimeout(()=>controller.abort(new ApiError('Codex 请求超时，未自动重试',504,'codex_timeout')),timeoutMs);
     const onFirstOutput=()=>clearTimeout(timer);

@@ -24,9 +24,9 @@ test('Responses image input maps to inline image capability without enabling URL
   assert.deepEqual(request.messages[0].content[1],{type:'image_url',image_url:{url,detail:'low'}});
   assert.equal(normalizeCodexChat(request).input[1].url,url);
 });
-test('Responses explicitly rejects stateful, server tools and unsupported token controls',()=>{
+test('Responses explicitly rejects stateful and server tool settings',()=>{
   const base={model:'codex/gpt-test',input:'Hi'};
-  for(const extra of [{store:true},{previous_response_id:'resp_old'},{max_output_tokens:40},{include:['reasoning.encrypted_content']},{tools:[{type:'web_search'}]},{background:true},{text:{verbosity:'high'}},{input:[{type:'input_file',file_id:'f'}]}])assert.throws(()=>codexResponsesRequest({...base,...extra}),{code:'codex_invalid_request'});
+  for(const extra of [{store:true},{previous_response_id:'resp_old'},{include:['reasoning.encrypted_content']},{tools:[{type:'web_search'}]},{background:true},{text:{verbosity:'high'}},{input:[{type:'input_file',file_id:'f'}]}])assert.throws(()=>codexResponsesRequest({...base,...extra}),{code:'codex_invalid_request'});
   assert.throws(()=>normalizeCodexChat(codexResponsesRequest({...base,tools:[{type:'function',name:'lookup',strict:true,parameters:{type:'object'}}]})),{code:'codex_invalid_request'});
 });
 test('Responses events preserve item identity, argument integrity, order and usage through completion',()=>{
@@ -50,4 +50,11 @@ test('Responses events preserve item identity, argument integrity, order and usa
   assert.equal(normalized.history.find(item=>item.type==='function_call_output').output,'Tool answer');
   assert.ok(normalized.history.some(item=>item.type==='message'&&item.content.some(part=>part.text?.includes('Think'))));
   assert.throws(()=>codexResponsesRequest({model:'codex/gpt-test',input:[{type:'reasoning',summary:[],encrypted_content:'opaque'}]}),{code:'codex_invalid_request'});
+});
+
+test('Codex Responses accepts output token compatibility without inventing a runtime limit',()=>{
+ const base={model:'codex/gpt-test',input:'Hi'};
+ assert.deepEqual(codexResponsesRequest({...base,max_output_tokens:40}),codexResponsesRequest(base));
+ assert.deepEqual(codexResponsesRequest({...base,max_output_tokens:null}),codexResponsesRequest(base));
+ for(const value of [0,-1,1.5,'40',false,{}])assert.throws(()=>codexResponsesRequest({...base,max_output_tokens:value}),{code:'codex_invalid_request'});
 });

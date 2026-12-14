@@ -216,7 +216,7 @@ Qoder 返回资源限制 `10605` 时，网关将同一地区的该模型冷却 3
 
 `input` 可为文本或完整历史数组；支持 `instructions`、消息、内联图片、`function_call`、`function_call_output` 及可见推理摘要。函数工具由客户端执行，下一轮把原始 `input`、上次 `output` 和对应工具结果一起提交。仅支持无状态调用，`previous_response_id`、`store=true`、加密推理续接、服务端内置工具会返回 400。
 
-非 Codex 模型的 `max_output_tokens` 转为 `max_tokens`，`reasoning.effort` 转为 `reasoning_effort`，`text.format` 转为 Chat 的 `response_format`。`reasoning` 及其可选字段允许 `null`，旧版 `generate_summary` 转为 `summary`；两者非空且值不一致时返回 400。其他已支持参数按平台能力处理。Codex 仍遵循下方的限制，不能设置输出 Token 上限。流式响应使用 `response.*` 事件：正常完成为 `response.completed`，达到输出上限为 `response.incomplete`，已输出后的失败为 `response.failed`。开始有效输出后不跨模型重试，避免拼接不同模型的结果。
+非 Codex 模型的 `max_output_tokens` 转为 `max_tokens`，`reasoning.effort` 转为 `reasoning_effort`，`text.format` 转为 Chat 的 `response_format`。`reasoning` 及其可选字段允许 `null`，旧版 `generate_summary` 转为 `summary`；两者非空且值不一致时返回 400。其他已支持参数按平台能力处理。Codex 兼容接收 `max_output_tokens`，但当前 app-server 无法执行该上限，详见下方说明。流式响应使用 `response.*` 事件：正常完成为 `response.completed`，达到输出上限为 `response.incomplete`，已输出后的失败为 `response.failed`。开始有效输出后不跨模型重试，避免拼接不同模型的结果。
 
 非 Codex Responses 请求在入口校验失败时也会记入有界调用统计，`stage=request_validation`、`attempts=0` 表示未调用上游；诊断仅保留错误原因、推理字段名及类型，不保存参数值或对话原文。普通文本回复中的空旧版 `function_call` 占位对象不会被误认成工具调用；实际工具参数缺少名称等错误仍明确返回失败。
 
@@ -298,13 +298,16 @@ curl 'http://127.0.0.1:18887/v1/chat/completions' \
 | 图片消息 | `content` 数组中的 `image_url`，仅内联 `data:image/png/jpeg/webp;base64,...`；单图最多 8 MiB、每请求最多 16 张；不下载远程 URL、不接受本地路径 |
 | `reasoning_effort` 或 `reasoning.effort` | 按所选模型实际公布的推理强度校验；`reasoning.summary` 可设置 `auto/concise/detailed/none`，仅转发运行时实际提供的可见摘要 |
 | `response_format` | `type=json_schema`，把对象 Schema 传给运行时 `outputSchema`；不支持的 Schema 字段会明确拒绝 |
-| `max_tokens`、`max_completion_tokens`、`temperature` 等 | 当前运行时无法可靠映射，返回 400；不会接收后忽略输出上限 |
+| `max_tokens`、`max_completion_tokens` | 兼容接收正整数或 `null`，不会因此返回 400；当前 app-server 无法执行输出 Token 上限，非空值仅接收但不转交运行时，不截断正文或工具调用 |
+| `temperature` 等未支持的采样参数 | 当前运行时无法可靠映射，仍返回 400 |
 
 模型工具仅交给客户端执行，同次模型输出中的多个工具调用会收齐后再交接。服务端仍禁用 Shell、MCP、补丁和本地文件工具，也禁用个人技能说明注入。首段有效文本、推理摘要或工具调用到达后解除首包等待超时，后续任务继续运行至正常结束、客户端取消或运行时失败。HTTP 总请求体继续遵循网关配置；Codex RPC 单帧最多 64 MiB，超出会明确返回 413。
 
-Responses 接受 `input`、`instructions`、函数工具与结果、`reasoning`、`text.format=json_schema`，并提供对应 SSE 事件。仅支持无状态调用：`store=false`，下一次把完整 `input` 和上次 `output` 一起回放；可见推理摘要作为上下文保留。`previous_response_id`、加密推理回放、服务端内置工具、`max_output_tokens` 尚不支持，返回 400。
+Responses 接受 `input`、`instructions`、函数工具与结果、`reasoning`、`text.format=json_schema`，并提供对应 SSE 事件。仅支持无状态调用：`store=false`，下一次把完整 `input` 和上次 `output` 一起回放；可见推理摘要作为上下文保留。`previous_response_id`、加密推理回放、服务端内置工具尚不支持，返回 400。`max_output_tokens` 兼容接收正整数或 `null`，与 Chat 的 Token 上限参数一样不保证执行。
 
-接入 NewAPI 时选 **OpenAI 兼容渠道**，上游地址填 `http://KleeAPI主机:18887/codex`（NewAPI 会追加 `/v1/...`），密钥填网关 Key，模型填目录中的完整 `Klee-C/模型名`。本次 NewAPI 渠道测试会解析模型映射，Codex 文本默认使用 Chat Completions，生图模型使用图片接口；不再自动添加 Token 上限。客户端主动提供的参数仍原样处理，需移除上述不支持字段。两台服务分开部署时，KleeAPI 需开启局域网访问或使用既有 API 代理地址。
+当请求带非空 Token 上限时，响应头包含 `X-Klee-Ignored-Parameters`（列出未执行的字段）和 `X-Klee-Token-Limit-Supported: false`。这仅修复协议兼容，不代表能够硬性控制生成长度或费用；无该字段时不新增限制。不能用字符数代替 Token 数截断，也不会伪造 `finish_reason=length`。需要严格 Token 上限时请使用支持该参数的原生模型 API。
+
+接入 NewAPI 时选 **OpenAI 兼容渠道**，上游地址填 `http://KleeAPI主机:18887/codex`（NewAPI 会追加 `/v1/...`），密钥填网关 Key，模型填目录中的完整 `Klee-C/模型名`。本次 NewAPI 渠道测试会解析模型映射，Codex 文本默认使用 Chat Completions，生图模型使用图片接口；不再自动添加 Token 上限。客户端主动提供的合法 Token 上限参数现在可兼容接收，其他不支持字段仍需移除。两台服务分开部署时，KleeAPI 需开启局域网访问或使用既有 API 代理地址。
 
 生图只接受 `model="Klee-C/image-generation"`、非空 `prompt`、可选 `n=1` 和 `response_format="b64_json"`。这个 ID 表示 Codex 内置工具桥接，不代表可自行选择底层图片模型。`size`、`quality`、批量生成和图片编辑尚未支持。
 
