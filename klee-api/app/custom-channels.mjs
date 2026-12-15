@@ -59,9 +59,8 @@ function parseModel(row) {
   const id = typeof row === 'string' ? row : row?.id;
   if (!validRaw(id)) return null;
   const hints = modelHints(row);
-  const unsupported = /(?:embed|rerank|dall-e|gpt-image|image-generation|image-edit|text-to-image|sora-|whisper|tts-|moderation|realtime|imagen-|veo-)/i.test(id)
-    || /embed|rerank|audio|speech/i.test(row.type || '')
-    || !capabilities({ id, ...hints }).supportedEndpoints.length;
+  const unsupported = /(?:embed|rerank|whisper|tts-|moderation|realtime)/i.test(id)
+    || /embed|rerank|audio|speech/i.test(row.type || '');
   return { id, ...hints, unsupported };
 }
 

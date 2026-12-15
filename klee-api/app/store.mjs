@@ -365,22 +365,23 @@ export class AccountStore {
     });
   }
   /** 上游吊销会话时落盘标记，避免界面继续显示可用；只有重新登录或刷新成功才清除。 */
-  requireReauth(uid) {
+  requireReauth(uid, accessToken) {
     const found = this.state.accounts.find((a) => a.uid === uid);
     if (!found || found.reauthRequired === true) return Promise.resolve(false);
     return this.mutate((s) => {
       const a = s.accounts.find((item) => item.uid === uid);
-      if (!a) return false;
+      // 旧会话迟到的 401 不能再次吊销新授权。
+      if (!a || (accessToken !== undefined && a.accessToken !== accessToken)) return false;
       a.reauthRequired = true;
       return true;
     });
   }
-  clearReauth(uid) {
+  clearReauth(uid, accessToken) {
     const found = this.state.accounts.find((a) => a.uid === uid);
     if (!found || found.reauthRequired !== true) return Promise.resolve(false);
     return this.mutate((s) => {
       const a = s.accounts.find((item) => item.uid === uid);
-      if (!a) return false;
+      if (!a || (accessToken !== undefined && a.accessToken !== accessToken)) return false;
       delete a.reauthRequired;
       return true;
     });

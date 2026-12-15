@@ -1,10 +1,11 @@
 import { computed, onActivated, onDeactivated, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
-import { post, request } from '../api/client'
+import { ApiError, post, request } from '../api/client'
 import { safe, session, storedKey } from './session'
 import type { Account, Catalog, Login, Platform, Snapshot } from '../types'
 import { mergeCheckins } from './checkin'
+type WorkspaceLogin = Login & { target?: Account }
 export async function copy(text: string) {
   try {
     await navigator.clipboard.writeText(text)
@@ -22,9 +23,10 @@ export function useWorkspace(p: Platform) {
   const validTabs = p === 'gateway' ? ['overview', 'pool', 'models', 'auto-models', 'usage', 'checkin', 'schedules', 'guide', 'settings'] : ['overview', 'accounts', 'models', 'checkin', 'schedules', 'quota', 'guide', 'settings']
   const initialTab = typeof route.query.tab === 'string' && validTabs.includes(route.query.tab) ? route.query.tab : 'overview'
   const accounts = ref<Account[]>([]), catalog = ref<Catalog>(), pool = ref<Snapshot>(), quota = ref<Snapshot>(), checkins = ref<Snapshot>()
-  const credential = ref(''), login = ref<Login>(), region = ref('cn'), tab = ref(initialTab), auto = ref(false)
+  const credential = ref(''), login = ref<WorkspaceLogin>(), region = ref('cn'), tab = ref(initialTab), auto = ref(false)
+  const loginPlatform = p === 'gateway' ? 'workbuddy' : p
   const errors = reactive<Record<string, string>>({}), busy = reactive<Record<string, boolean>>({}), warning = ref('')
-  let loginTimer: ReturnType<typeof setTimeout> | undefined, active = true, polling = false
+  let loginTimer: ReturnType<typeof setTimeout> | undefined, active = true, polling: WorkspaceLogin | undefined
   let connectionVersion = 0
   async function load(kind: string, task: () => Promise<void>) {
     if (busy[kind]) return
@@ -71,6 +73,7 @@ export function useWorkspace(p: Platform) {
   }
   async function query(kind: 'quota' | 'checkins', target?: boolean | Account, platform?: Platform) {
     if (busy.claim || (target !== undefined && (busy.checkins || busy.quota))) return
+    const version = connectionVersion
     await load(target === undefined ? kind : 'claim', async () => {
       const targetPlatform = typeof target === 'object' ? target.platform : platform
       if (targetPlatform === 'custom') throw new Error('自定义渠道不支持签到。')
@@ -82,16 +85,18 @@ export function useWorkspace(p: Platform) {
       const data = target === undefined
         ? await request<Snapshot>(p, kind === 'quota' ? '/api/monitor' : '/api/checkin')
         : await post<Snapshot>(p, '/api/checkin', body)
-      if (key !== session.keys[p]) return
+      if (key !== session.keys[p] || version !== connectionVersion) return
       if (!Array.isArray(data.accounts)) throw new Error('服务返回的账号数据无效。')
       data.fetchedAt ||= new Date().toISOString()
       if (kind === 'quota') {
         quota.value = data
         accounts.value = accounts.value.map(a => {
-          const row = data.accounts.find(q => q.uid === a.uid)
+          const row = data.accounts.find(q => q.uid === a.uid && (!a.region || !q.region || q.region === a.region))
           if (!row) return a
           const { remaining, limit, used, unlimited, unit, quotaError } = row
-          return { ...a, remaining, limit, used, unlimited, unit, quotaError, credits: !quotaError && Number.isFinite(remaining) ? remaining : a.credits }
+          const recovered = a.status === 'reauth' && row.status === 'ready' && !quotaError
+          const status = a.enabled !== false && (row.status === 'reauth' || recovered) ? row.status : a.status
+          return { ...a, status, remaining, limit, used, unlimited, unit, quotaError, credits: !quotaError && Number.isFinite(remaining) ? remaining : a.credits }
         })
       } else if (target === undefined) checkins.value = data
       else {
@@ -103,6 +108,7 @@ export function useWorkspace(p: Platform) {
       }
       errors[kind] = ''
     })
+    if (kind === 'quota' && version !== connectionVersion && active && session.keys[p]) void refreshQuota()
     if (target !== undefined && errors.claim) errors.checkins = errors.claim
   }
   const refreshQuota = () => query('quota'), refreshCheckins = () => query('checkins')
@@ -118,7 +124,16 @@ export function useWorkspace(p: Platform) {
     const path = '/api/accounts/' + encodeURIComponent(account.uid)
     if (action === 'delete') { await ElMessageBox.confirm('删除此本地账号及其完整凭据？此操作无法撤销。', '删除账号', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }); await request(p, path, { method: 'DELETE' }) }
     else if (action === 'export') { credential.value = JSON.stringify(await request(p, path + '/export'), null, 2); ElMessage.success('完整凭据已填入编辑区。'); return }
-    else if (action === 'refresh') { const data = await post<{ credential?: unknown; warning?: string }>(p, path + '/refresh', {}); if (data.credential) credential.value = JSON.stringify(data.credential, null, 2); if (data.warning) ElMessage.warning(safe(data.warning)) }
+    else if (action === 'refresh') {
+      try {
+        const data = await post<{ credential?: unknown; warning?: string }>(p, path + '/refresh', {})
+        if (data.credential) credential.value = JSON.stringify(data.credential, null, 2)
+        if (data.warning) ElMessage.warning(safe(data.warning))
+      } catch (error) {
+        if (error instanceof ApiError && error.code === 'workbuddy_reauth_required') await refreshAccounts()
+        throw error
+      }
+    }
     else if (action === 'device') { await post(p, path + '/device', {}); checkins.value = undefined; errors.checkins = ''; errors.claim = '' }
     else await request(p, path, { method: 'PATCH', body: JSON.stringify(action === 'active' ? { active: true } : { enabled: !account.enabled }) })
     await refreshAccounts()
@@ -138,15 +153,31 @@ export function useWorkspace(p: Platform) {
     const text = await file.text(); JSON.parse(text); credential.value = text
   } catch (e) { ElMessage.error(safe(e)) } finally { input.value = '' } }
   function download() { void feedback(async () => { const text = JSON.stringify(JSON.parse(credential.value), null, 2); const url = URL.createObjectURL(new Blob([text], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = `klee-${p}-account.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000) }) }
-  async function poll(current: Login) {
-    if (!active || login.value?.id !== current.id || polling) return
-    polling = true
+  async function poll(current: WorkspaceLogin) {
+    if (!active || login.value !== current || polling === current) return
+    polling = current
     try {
-      const data = await request<{ status: string; message?: string; account?: Account; credential?: unknown }>(p, '/api/login/' + encodeURIComponent(current.id))
-      if (!active || login.value?.id !== current.id) return
+      const data = await request<{ status: string; message?: string; account?: Account; credential?: unknown }>(loginPlatform, '/api/login/' + encodeURIComponent(current.id))
+      if (!active || login.value !== current) return
       if (data.status === 'pending') { if (current.expiresAt && Date.now() > current.expiresAt) throw new Error('登录已超时，请重新发起。'); loginTimer = setTimeout(() => void poll(current), 2000); return }
       login.value = undefined
       if (data.status === 'ready') {
+        if (current.target) {
+          if (data.account?.uid !== current.target.uid || (current.target.region && data.account.region !== current.target.region)) {
+            ElMessage.warning('返回的账号或区域与原账号不匹配，请刷新账号后重试。')
+            return
+          }
+          ElMessage.success(safe(`已重新登录「${current.target.nickname || current.target.uid}」。`))
+          connectionVersion++
+          if (p === 'gateway') await refreshPool(true)
+          else {
+            catalog.value = undefined
+            checkins.value = undefined
+            await refreshAccounts()
+            if (tab.value === 'overview') void refreshCheckins()
+          }
+          return
+        }
         if (data.credential) credential.value = JSON.stringify(data.credential, null, 2)
         const existing = data.account && accounts.value.some(a => a.uid === data.account?.uid)
         const label = data.account?.nickname || data.account?.uid
@@ -154,19 +185,35 @@ export function useWorkspace(p: Platform) {
         ElMessage.success(label ? safe(`${existing ? '已更新账号授权' : '已连接账号'}「${label}」。`) : '登录成功，账号已导入。')
       }
       else ElMessage.warning(safe(data.message || '登录未完成。'))
-    } catch (e) { if (active) { login.value = undefined; ElMessage.error(safe(e)) } } finally { polling = false }
+    } catch (e) { if (active && login.value === current) { login.value = undefined; ElMessage.error(safe(e)) } } finally { if (polling === current) polling = undefined }
   }
-  async function startLogin() {
+  async function startLogin(target?: Account) {
     if (login.value || busy.login) return
-    const popup = window.open('about:blank', '_blank'); if (popup) popup.opener = null
+    const key = session.keys[loginPlatform]
+    let popup: Window | null = null
+    try { popup = window.open('about:blank', '_blank'); if (popup) popup.opener = null } catch { /* 使用页面内的授权链接。 */ }
     await load('login', async () => { try {
-      const data = await post<Login>(p, '/api/login', { region: p === 'trae' ? 'cn' : region.value })
+      const body = target ? { uid: target.uid, region: target.region } : { region: p === 'trae' ? 'cn' : region.value }
+      const data = await post<Login>(loginPlatform, '/api/login', body)
+      if (key !== session.keys[loginPlatform]) { popup?.close(); return }
       const url = new URL(data.url); if (!['https:', 'http:'].includes(url.protocol)) throw new Error('官方登录地址无效。')
-      login.value = { ...data, url: url.href }; if (popup) popup.location.href = url.href
+      login.value = { ...data, url: url.href, target }
+      try { if (popup && !popup.closed) popup.location.href = url.href } catch { popup?.close() }
       void poll(login.value)
     } catch (e) { popup?.close(); throw e } })
   }
-  async function cancelLogin() { if (!login.value) return; const current = login.value; await load('login', async () => { await request(p, '/api/login/' + encodeURIComponent(current.id), { method: 'DELETE' }); clearTimeout(loginTimer); login.value = undefined; ElMessage.success('本次登录已取消。') }) }
+  function resetLogin() { clearTimeout(loginTimer); login.value = undefined }
+  watch(() => session.keys[loginPlatform], resetLogin, { flush: 'sync' })
+  async function cancelLogin() {
+    const current = login.value
+    if (!current) return
+    await load('login', async () => {
+      await request(loginPlatform, '/api/login/' + encodeURIComponent(current.id), { method: 'DELETE' })
+      if (login.value !== current) return
+      resetLogin()
+      ElMessage.success('本次登录已取消。')
+    })
+  }
   function refresh() { if (!session.keys[p]) return; if (p === 'gateway') void refreshPool(); else void refreshAccounts(); if (['overview', 'checkin'].includes(tab.value)) void refreshCheckins() }
   watch(() => session.keys[p], () => {
     connectionVersion++

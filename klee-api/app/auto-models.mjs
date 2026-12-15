@@ -1,4 +1,3 @@
-import { capabilities } from './model-capabilities.mjs';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { ApiError } from './http.mjs';
@@ -36,7 +35,7 @@ function normalizeGroup(input) {
     const { enabled = true } = target;
     const model = target.model;
     if (typeof model !== 'string' || model.length > 1024 || /[\s\p{Cc}]/u.test(model) ||
-      !isGatewayModelId(model) || model === 'Klee/image-generation' || !capabilities({id:model}).supportedEndpoints.length || !/^Klee\/[^/]+(?:\/[^/]+)*$/.test(model) || typeof enabled !== 'boolean' || models.has(model)) throw invalid();
+      !isGatewayModelId(model) || model === 'Klee/image-generation' || !/^Klee\/[^/]+(?:\/[^/]+)*$/.test(model) || typeof enabled !== 'boolean' || models.has(model)) throw invalid();
     models.add(model);
     return { model, enabled };
   });

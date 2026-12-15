@@ -103,11 +103,6 @@ export function createModelHealth({file,legacyFile,clock=Date.now}={}){
       return [...models.values()].filter(m=>live.has(m.id)).map(m=>{
         const result=results.get(m.id),status=testing.has(m.id)?'testing':result?.status||'unknown';
         const current=live.get(m.id);
-        if(current.capabilities?.supportedEndpoints.length===0){
-          return {id:m.id,name:clean(current.name||m.id),platform:current.platform,platforms:current.platforms,
-            ...current.capabilities,enabled:false,canEnable:false,testable:false,status:'unsupported',
-            checkedAt:null,durationMs:null,errorCode:'unsupported_model_endpoint',errorMessage:'网关尚未接入该生成接口'};
-        }
         return {id:m.id,...current.capabilities,enabled:m.enabled,primaryPlatform:m.primaryPlatform,primaryRegion:m.primaryRegion,name:clean(current.name||m.id),platform:current.platform,platforms:current.platforms,testable:current.testable===true,canEnable:!warning&&result?.status!=='failed',status,checkedAt:result?.checkedAt??null,durationMs:result?.durationMs??null,errorCode:result?.errorCode||'',errorMessage:result?.errorMessage||''};
       });
     },

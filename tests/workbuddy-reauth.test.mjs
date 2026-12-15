@@ -29,11 +29,103 @@ async function fixture(t, upstream) {
     checkin: async a => upstream.checkin(a),
     models: async a => [{id:'demo'}],
     refresh: async a => upstream.refresh(a),
+    startLogin: async ({region}) => ({region, url:'https://login.test/' + region}),
+    pollLogin: async data => ({status:'ready', account:await upstream.login(data)}),
   }});
   t.after(async () => { await service.close(); await rm(base, {recursive:true,force:true}); });
   await new Promise(resolve => service.server.listen(0, '127.0.0.1', resolve));
   return service;
 }
+
+test('targeted login uses the stored region, restores only that account and keeps the active selection', async t => {
+  const service = await fixture(t, {
+    login: async ({region}) => ({uid:'target',region,accessToken:'new',refreshToken:'new-refresh'}),
+  });
+  await service.store.save({uid:'target',region:'global',accessToken:'old'});
+  await service.store.save({uid:'current',region:'cn',accessToken:'other'});
+  await service.store.requireReauth('target');
+  const start = await call(service, '/api/login', 'POST', {uid:'target'});
+  assert.equal(start.data.url, 'https://login.test/global');
+  const result = await call(service, '/api/login/' + start.data.id);
+  assert.equal(result.data.status, 'ready');
+  assert.equal(result.data.account.status, 'ready');
+  assert.equal(result.data.credential, undefined);
+  assert.equal(service.store.get('target').refreshToken, 'new-refresh');
+  assert.equal(service.store.selected().uid, 'current');
+  assert.equal(service.store.list().length, 2);
+});
+
+test('targeted login rejects a different identity or region and cannot overwrite newer credentials', async t => {
+  let identity;
+  const service = await fixture(t, {login: async () => ({...identity,accessToken:'wrong'})});
+  await service.store.save({uid:'target',region:'cn',accessToken:'old'});
+  await service.store.requireReauth('target');
+  const start = () => call(service, '/api/login', 'POST', {uid:'target',region:'cn'});
+  for (identity of [{uid:'other',region:'cn'},{uid:'target',region:'global'}]) {
+    const result = await call(service, '/api/login/' + (await start()).data.id);
+    assert.equal(result.data.status, 'failed');
+    assert.match(result.data.message, /不匹配/);
+    assert.equal(service.store.get('target').accessToken, 'old');
+    assert.equal(service.store.list()[0].status, 'reauth');
+    assert.equal(service.store.list().length, 1);
+  }
+  identity = {uid:'target',region:'cn'};
+  const pending = await start();
+  await service.store.save({...identity,accessToken:'newer'});
+  assert.equal((await call(service, '/api/login/' + pending.data.id)).data.status, 'failed');
+  assert.equal(service.store.get('target').accessToken, 'newer');
+  assert.equal((await call(service, '/api/login', 'POST', {uid:'missing'})).status, 404);
+  assert.equal((await call(service, '/api/login', 'POST', {uid:'target',region:'global'})).status, 409);
+});
+
+test('a delayed 401 from the old session cannot revoke the replacement login', async t => {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const service = await fixture(t, {
+    quota: async () => { started.resolve(); await finish.promise; throw revoked(); },
+    checkin: async () => ({enabled:true}),
+    login: async () => ({uid:'target',region:'cn',accessToken:'new'}),
+  });
+  await service.store.save({uid:'target',region:'cn',accessToken:'old'});
+  await service.store.requireReauth('target');
+  const monitor = call(service, '/api/monitor');
+  await started.promise;
+  const start = await call(service, '/api/login', 'POST', {uid:'target'});
+  const result = await call(service, '/api/login/' + start.data.id);
+  finish.resolve();
+  await monitor;
+  assert.equal(result.data.status, 'ready');
+  assert.equal(service.store.list()[0].status, 'ready');
+});
+
+test('a check-in rejection remains visible in the monitor and pool when quota succeeds', async t => {
+  const service = await fixture(t, {
+    quota: async () => ({remaining:10}),
+    checkin: async () => { throw revoked(); },
+  });
+  await service.store.save({uid:'target',region:'cn',accessToken:'old'});
+  const monitor = await call(service, '/api/monitor');
+  assert.equal(monitor.data.accounts[0].status, 'reauth');
+  assert.equal((await service.pool.snapshot()).accounts[0].status, 'reauth');
+});
+
+test('canceling a targeted login prevents an in-flight result from changing the account', async t => {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const service = await fixture(t, {
+    login: async () => { started.resolve(); return finish.promise; },
+  });
+  await service.store.save({uid:'target',region:'cn',accessToken:'old'});
+  await service.store.requireReauth('target');
+  const start = await call(service, '/api/login', 'POST', {uid:'target'});
+  const path = '/api/login/' + start.data.id;
+  const poll = call(service, path);
+  await started.promise;
+  const canceled = await call(service, path, 'DELETE');
+  finish.resolve({uid:'target',region:'cn',accessToken:'new'});
+  await poll;
+  assert.equal(canceled.status, 200);
+  assert.equal(service.store.get('target').accessToken, 'old');
+  assert.equal(service.store.list()[0].status, 'reauth');
+});
 
 test('upstream revocation reason is read locally without being echoed to clients', async t => {
   const header = new Response('<html>401</html>', {status:401, headers:{'www-authenticate':'Bearer realm="copilot", error="invalid_token", error_description="Session has been revoked, please login again"'}});

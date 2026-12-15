@@ -1,7 +1,7 @@
 async (page) => {
   const assert=(value,message)=>{if(!value)throw Error(message);};
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
-  const rows=Array.from({length:12},(_,i)=>({id:'Klee/demo-'+i,name:'Demo '+i,modelType:i===11?'vision':'chat',supportedEndpoints:['/v1/chat/completions'],supported_endpoint_types:['openai'],platform:'trae',platforms:i===0?['trae','qoder','workbuddy']:['trae'],primaryPlatform:null,enabled:i<3,canEnable:i<3||i>=5,testable:true,status:i<3?'available':i<5?'failed':'unknown',checkedAt:i<5?Date.now():null,durationMs:i<5?123:null,errorCode:i===3?'workbuddy_channel_rejected':'',errorMessage:i===3?'上游拒绝当前调用渠道（11128）':'模型输出不完整'}));
+  const rows=Array.from({length:12},(_,i)=>({id:'Klee/demo-'+i,name:'Demo '+i,modelType:i===11?'image':'chat',supportedEndpoints:['/v1/chat/completions'],supported_endpoint_types:['openai'],platform:'trae',platforms:i===0?['trae','qoder','workbuddy']:['trae'],primaryPlatform:null,enabled:i<3,canEnable:i<3||i>=5,testable:true,status:i<3?'available':i<5?'failed':'unknown',checkedAt:i<5?Date.now():null,durationMs:i<5?123:null,errorCode:i===3?'workbuddy_channel_rejected':'',errorMessage:i===3?'上游拒绝当前调用渠道（11128）':'模型输出不完整'}));
   const routingPlatforms=['trae','workbuddy','qoder','codex','fixture'];
   let defaultPlatform=null,defaultRegion=null;
   let job=null,starts=0,stops=0,toggles=0,unavailable=false;const tested=[];
@@ -43,7 +43,7 @@ async (page) => {
   assert((await download).suggestedFilename()==='Klee-NewAPI.zip','元数据导出失败');
   const types=panel.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'筛选模型类型'})});
   await types.click();
-  await page.getByRole('option',{name:'图片理解',exact:true}).click();
+  await page.getByRole('option',{name:'图片模型',exact:true}).click();
   await panel.getByText('全部 (1)',{exact:true}).waitFor();
   await panel.getByText('Klee/demo-11',{exact:true}).waitFor();
   await types.click();

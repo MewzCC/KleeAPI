@@ -1,5 +1,5 @@
 import { capabilities, selectModels } from './model-capabilities.mjs';
-import {serveFrontend} from './web.mjs';
+import {isAdminPage,serveFrontend} from './web.mjs';
 import {localKey} from './local-key.mjs';
 import {gatewayNetwork,allowsExtensionOrigin} from './network.mjs';
 import {readOnboarding,saveOnboarding} from './onboarding.mjs';
@@ -59,7 +59,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     if(!refreshing.has(account.uid))refreshing.set(account.uid,(async()=>{
       const original=structuredClone(account);
       let changes;
-      try{changes=await adapter.refresh(account,options);}catch(error){throw await rejectUnauthorized(error,account.uid);}
+      try{changes=await adapter.refresh(account,options);}catch(error){throw await rejectUnauthorized(error,account);}
       const next={...account,...changes};
       // 令牌刷新未修改的设备字段交给当前存储，避免覆盖刷新期间刚同步的绑定。
       for(const key of [...deviceFields,'machineId','devicePrivateKey','deviceRegistered','oauthClientId'])if(next[key]===original[key])delete next[key];
@@ -79,9 +79,9 @@ export async function createService({platform,base=root,adapter=adapters[platfor
 
   const deviceReauth=()=>new ApiError('Qoder 设备授权已失效，请在账号管理中使用「官方登录」重新授权该账号。',401,'qoder_device_reauth_required');
   /** 上游拒绝授权后只记录状态并换成可操作提示；不自动重试，也不清空令牌。 */
-  async function rejectUnauthorized(error,uid){
+  async function rejectUnauthorized(error,account){
     if(platform!=='workbuddy'||!upstreamUnauthorized(error))return error;
-    await store.requireReauth(uid).catch(()=>{});
+    await store.requireReauth(account.uid,account.accessToken).catch(()=>{});
     const message=sessionRevoked(error)
       ?'WorkBuddy 登录会话已被上游吊销，请重新登录该账号'
       :'WorkBuddy 登录凭证已被上游拒绝，请重新登录该账号';
@@ -93,7 +93,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     try{return {account,data:await read(account)};}
     catch(error){
       if(!upstreamUnauthorized(error))throw error;
-      if(platform==='workbuddy')throw await rejectUnauthorized(error,account.uid);
+      if(platform==='workbuddy')throw await rejectUnauthorized(error,account);
       if(platform!=='qoder')throw error;
     }
     try{
@@ -112,14 +112,18 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     try{return {account,data:await read(account)};}
     catch(error){if(upstreamUnauthorized(error))throw deviceReauth();throw error;}
   }
-  async function importAccount(input,accept=()=>true){
+  async function importAccount(input,accept=()=>true,target){
     const account=await adapter.normalize(input);
     if(!accept())throw new ApiError('登录请求已取消或过期',409,'login_canceled');
     if(!account?.uid||typeof account.uid!=='string'||!account.accessToken)throw new ApiError('登录 JSON 缺少有效账号或令牌');
     // 重新导入的凭据和设备信息需重新核验绑定。
     if(platform==='trae')account.desktopBound=false;
-    const saved=await store.save(account,true);renewedShortTokens.delete(saved.uid);modelCache=null;pool.invalidate(saved.uid);
-    return {account:store.list().find(a=>a.uid===saved.uid),credential:saved};
+    if(target&&(account.uid!==target.uid||(account.region||'cn')!==(target.region||'cn')))
+      throw new ApiError('登录账号或区域与原账号不匹配，请切换到原账号后重试。',409,'login_account_mismatch');
+    // 定向登录沿用刷新时的凭据比对，保留启用状态和当前账号。
+    const saved=target?await store.saveRefreshed(target,account):await store.save(account,true);
+    renewedShortTokens.delete(saved.uid);modelCache=null;pool.invalidate(saved.uid);
+    return {account:store.list().find(a=>a.uid===saved.uid),...(target?{}:{credential:saved})};
   }
 
   async function models(force){
@@ -128,7 +132,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     if(!force&&modelCache?.uid===account.uid&&Date.now()-Date.parse(modelCache.updated_at)<300000)return {...modelCache,source:'cache',fetchedAt:modelCache.updated_at};
     try{
       let entries;
-      try{entries=await adapter.models(account);}catch(error){throw await rejectUnauthorized(error,account.uid);}
+      try{entries=await adapter.models(account);}catch(error){throw await rejectUnauthorized(error,account);}
       if(!Array.isArray(entries)||!entries.length)throw new ApiError('平台没有返回模型目录',502);
       const updated_at=new Date().toISOString(),result={object:'list',platform,uid:account.uid,data:entries.map(m=>({...m,object:'model',owned_by:platform})),updated_at};
       atomicWrite(join(dir,'models.json'),JSON.stringify(result,null,2));atomicWrite(join(dir,'models.txt'),result.data.map(m=>m.id).join('\n')+'\n');modelCache=result;
@@ -176,7 +180,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
       if(quota.status==='fulfilled'){
         Object.assign(row,quota.value);
         // 上游重新接受授权后清除吊销标记，账号自动恢复可用。
-        await store.clearReauth(account.uid).catch(()=>{});
+        if(daily.status!=='rejected'||daily.reason?.code!=='workbuddy_reauth_required')await store.clearReauth(account.uid,account.accessToken).catch(()=>{});
         if(Number.isFinite(row.remaining))await store.updateCredits(account.uid,row.remaining);pool.invalidate(account.uid,false);
       }
       else row.quotaError=quota.reason.message||'额度查询失败';
@@ -301,7 +305,16 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     pruneLogins();const entry=pending.get(id);if(!entry)throw new ApiError('登录请求已过期，请重新打开登录页',404);
     if(entry.status==='pending'&&typeof adapter.pollLogin==='function'&&Date.now()>(entry.nextCheck||0)){
       entry.nextCheck=Date.now()+1500;
-      if(!entry.polling)entry.polling=(async()=>{try{const result=await adapter.pollLogin(entry.data);if(result.status==='ready'&&pending.get(id)===entry){const imported=await importAccount(result.account,()=>pending.get(id)===entry&&Date.now()-entry.createdAt<=600000);Object.assign(entry,imported,{status:'ready'});}}catch(error){entry.status='failed';entry.message=error.message;}finally{entry.polling=null;}})();
+      if(!entry.polling)entry.polling=(async()=>{
+        try{
+          const result=await adapter.pollLogin(entry.data);
+          if(result.status==='ready'&&pending.get(id)===entry){
+            const imported=await importAccount(result.account,()=>pending.get(id)===entry&&Date.now()-entry.createdAt<=600000,entry.target);
+            Object.assign(entry,imported,{status:'ready'});
+          }
+        }catch(error){entry.status='failed';entry.message=error.message;}
+        finally{entry.polling=null;if(entry.status!=='pending')delete entry.target;}
+      })();
       await entry.polling;
     }
     return {status:entry.status==='processing'?'pending':entry.status,...(entry.message?{message:entry.message}:{}),...(entry.status==='ready'?{account:entry.account,credential:entry.credential}:{})};
@@ -324,11 +337,11 @@ export async function createService({platform,base=root,adapter=adapters[platfor
       const url=new URL(req.url,'http://127.0.0.1:'+port),path=url.pathname;
       if(req.headers.origin){if(!origins.has(req.headers.origin)&&!allowsExtensionOrigin(req.headers.origin,path))throw new ApiError('不允许的跨站请求',403);res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Vary','Origin');}
       if(req.method==='OPTIONS'){res.writeHead(204,{'Access-Control-Allow-Methods':'GET,POST,PUT,PATCH,DELETE,OPTIONS','Access-Control-Allow-Headers':'Authorization,Content-Type','Access-Control-Max-Age':'300'});res.end();return;}
-      if(req.method==='GET'&&path==='/'){res.writeHead(302,{Location:'/admin'});res.end();return;}
-      // 平台页面始终由对应服务提供，避免路径名称和实际操作的账号平台不一致。
-      if(req.method==='GET'&&/^\/admin\/(gateway|workbuddy|trae|qoder|codex)(?:\/.*)?$/.test(path)){
-        const target=path.split('/')[2];
-        if(target!==platform){res.writeHead(302,{Location:'http://127.0.0.1:'+config.ports[target==='codex'?'gateway':target]+path+url.search,'Cache-Control':'no-store'});res.end();return;}
+      // 旧书签回到网关控制台，保留已校验的本机主机名和当前标签页。
+      if((req.method==='GET'||req.method==='HEAD')&&(path==='/'||isAdminPage(path))){
+        const host=req.headers.host.split(':')[0];
+        const location='http://'+host+':'+config.ports.gateway+(path==='/'?'/admin':path)+url.search;
+        res.writeHead(302,{Location:location,'Cache-Control':'no-store'});res.end();return;
       }
       if(serveFrontend(req,res,path,base))return;
       if(req.method==='GET'&&path==='/api/config')return json(res,200,{name:'KleeAPI',platform,ports:config.ports,gatewayLanAccess:config.gateway.lanAccess,gatewayLanBaseURLs:gatewayNetwork(config).baseURLs,onboarding:readOnboarding(base)});
@@ -402,8 +415,15 @@ export async function createService({platform,base=root,adapter=adapters[platfor
       if(req.method==='POST'&&path==='/api/login'){
         pruneLogins();if(platform==='trae'&&!callbackAvailable)throw new ApiError('登录回调端口 18080 被占用，请先释放该端口或手动导入 JSON',503);
         if(pending.size>=20)throw new ApiError('登录请求过多，请取消旧请求后重试',429);
-        const body=await readBody(req,4096),data=await adapter.startLogin({region:body.region||'cn',callbackURL:'http://127.0.0.1:18080/authorize'}),id=randomUUID();
-        pending.set(id,{data,status:'pending',createdAt:Date.now()});return json(res,200,{id,url:data.url,expiresAt:Date.now()+600000});
+        const body=await readBody(req,4096);
+        let target;
+        if(body.uid!==undefined){
+          if(platform!=='workbuddy'||typeof body.uid!=='string'||!body.uid.trim())throw new ApiError('重新登录需要有效的 WorkBuddy 账号 ID');
+          target=store.get(body.uid);
+          if(body.region!==undefined&&body.region!==(target.region||'cn'))throw new ApiError('账号区域已变化，请刷新账号后重试。',409,'account_changed');
+        }
+        const data=await adapter.startLogin({region:target?.region||body.region||'cn',callbackURL:'http://127.0.0.1:18080/authorize'}),id=randomUUID();
+        pending.set(id,{data,target,status:'pending',createdAt:Date.now()});return json(res,200,{id,url:data.url,expiresAt:Date.now()+600000});
       }
       const login=path.match(/^\/api\/login\/([a-f\d-]+)$/i);
       if(login&&req.method==='GET')return json(res,200,await pollLogin(login[1]));
@@ -416,7 +436,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
           const account=await fresh(store.selected()),response=await adapter.chat(account,body,{signal:controller.signal});
           // 401 在开始转发前抛出，可安全换成「需重新登录」提示。
           try{return await relayCompletion(response,res,{stream:body.stream===true,model:body.model,format:adapter.streamFormat,platform,signal:controller.signal,responseFormat:responses?'responses':'chat'});}
-          catch(error){throw await rejectUnauthorized(error,account.uid);}
+          catch(error){throw await rejectUnauthorized(error,account);}
         }finally{req.off('aborted',abort);res.off('close',close);}
       }
       if(req.method==='GET'&&path==='/status')return json(res,200,{platform,accounts:store.list()});
@@ -441,7 +461,7 @@ function listen(server,port){return new Promise((resolve,reject)=>{server.once('
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
   const platform=(process.argv[process.argv.indexOf('--provider')+1]||'').toLowerCase();
   try{
-    const service=await createService({platform});await service.listen();console.log('KleeAPI '+platform+' ready: http://127.0.0.1:'+service.config.ports[platform]+'/admin');
+    const service=await createService({platform});await service.listen();console.log('KleeAPI '+platform+' ready: http://127.0.0.1:'+service.config.ports.gateway+'/admin/'+platform);
     for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{await service.close();process.exit(0);});
   }catch(error){console.error(error instanceof ApiError?error.message:'服务启动失败：请检查端口、配置和本机数据目录。');process.exitCode=1;}
 }

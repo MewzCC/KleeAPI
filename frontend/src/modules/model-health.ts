@@ -1,10 +1,9 @@
 export const modelTypeLabels = {
-  chat: '文本对话', vision: '图片理解', image_generation: '图片生成', image_edit: '图片编辑', video_generation: '视频生成',
+  chat: '普通模型', image: '图片模型', video: '视频模型',
 }
 export type ModelType = keyof typeof modelTypeLabels
 export interface ModelCapabilities {
   modelType?: ModelType
-  inputModalities?: string[]
   outputModalities?: string[]
   supportedEndpoints?: string[]
   supported_endpoint_types?: string[]
@@ -16,12 +15,12 @@ export function supportsChat(model: ModelCapabilities) {
   return model.supportedEndpoints?.includes('/v1/chat/completions') ?? true
 }
 
-export type HealthStatus = 'unknown' | 'testing' | 'available' | 'failed' | 'unsupported'
+export type HealthStatus = 'unknown' | 'testing' | 'available' | 'failed'
 export type HealthFilter = 'all' | 'available' | 'failed' | 'enabled' | 'unknown'
 export interface HealthModel extends ModelCapabilities { id: string; name: string; platform: string; platforms?: string[]; primaryPlatform?: string | null; primaryRegion?: 'cn' | 'global' | null; enabled: boolean; canEnable: boolean; status: HealthStatus; testable: boolean; checkedAt: number | null; durationMs: number | null; errorCode: string; errorMessage: string }
 export interface ModelTestJob { id: string; status: 'running' | 'completed' | 'canceled'; total: number; completed: number; failed: number; available: number; modelCount: number; pendingModelIds: string[] }
 export interface ModelHealthSnapshot { routingPlatforms?: string[]; defaultPlatform?: string | null; defaultRegion?: 'cn' | 'global' | null; models: HealthModel[]; job: ModelTestJob | null; warning?: string }
-export const healthLabels: Record<HealthStatus, string> = { unknown: '未检测', testing: '检测中', available: '可用', failed: '失败', unsupported: '未接入' }
+export const healthLabels: Record<HealthStatus, string> = { unknown: '未检测', testing: '检测中', available: '可用', failed: '失败' }
 export function canTestHealthModel(model: HealthModel, pending: ReadonlySet<string> = new Set()) {
   return model.status !== 'testing' && !pending.has(model.id) && model.testable
 }

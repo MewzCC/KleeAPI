@@ -5,10 +5,13 @@ async (page) => {
   page.on('request', request => requests.push({ type: request.resourceType(), method: request.method(), url: new URL(request.url()) }));
   await page.context().route('**/api/accounts', async route => { await new Promise(resolve => setTimeout(resolve, 200)); await route.fallback(); });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('http://127.0.0.1:17865/admin/qoder');
+  const origin = 'http://127.0.0.1:18887';
+  await page.goto('http://127.0.0.1:18791/admin/workbuddy?tab=accounts');
+  await page.getByRole('heading', { name: /^日常开发账号/ }).waitFor();
+  assert(page.url() === origin + '/admin/workbuddy?tab=accounts', 'Legacy links keep their tab on the gateway');
   await page.evaluate(() => localStorage.removeItem('klee.sidebar.collapsed'));
   for (const theme of ['default', 'klee']) {
-    await page.goto('http://127.0.0.1:17865/admin/qoder?tab=accounts#theme=' + theme);
+    await page.goto(origin + '/admin/qoder?tab=accounts#theme=' + theme);
     await page.getByRole('heading', { name: /^Qoder 国内开发/ }).waitFor();
     await page.evaluate(() => { window.__routingDocument = document; window.__qoderWorkspace = document.querySelector('.console-workspace'); });
     await page.getByRole('textbox', { name: '搜索账号' }).fill('国际版');
@@ -16,7 +19,7 @@ async (page) => {
     const switchPlatform = async (name, platform) => {
       await page.locator('.platform-switcher').getByRole('link', { name, exact: true }).click();
       await page.waitForURL(url => url.pathname === '/admin/' + platform);
-      assert(new URL(page.url()).origin === 'http://127.0.0.1:17865' && !new URL(page.url()).hash, 'Keep navigation on the same origin without credential fragments');
+      assert(new URL(page.url()).origin === origin && !new URL(page.url()).hash, 'Keep navigation on the gateway without credential fragments');
       assert(await page.evaluate(() => window.__routingDocument === document), 'Switching platforms must preserve the document');
       assert(await page.locator('.platform-switcher .current').getAttribute('aria-label') === name, 'Highlight the requested platform');
       assert(await page.getByRole('button', { name: '切换主题', exact: true }).getAttribute('aria-pressed') === String(theme === 'klee'), 'Preserve the theme during routing');
@@ -51,9 +54,20 @@ async (page) => {
     assert(!requests.some(request => request.method === 'POST'), 'Navigation must not mutate accounts or claim rewards');
     await page.screenshot({ path: 'output/playwright/routing-' + theme + '.png' });
   }
-  assert(!errors.length, 'Browser errors: ' + errors.join('; '));
   await page.reload();
   await page.getByRole('button', { name: '调用统计', exact: true }).waitFor();
   assert(await page.locator('.platform-switcher .current').getAttribute('aria-label') === '统一网关', 'Direct reload must use the route platform, not the hosting service');
+  for (const [platform, port, name] of [['workbuddy','18791','日常开发账号'], ['trae','17864','Trae 主账号'], ['qoder','17865','Qoder 国内开发']]) {
+    const url = origin + '/admin/' + platform + '?tab=accounts';
+    await page.goto(url);
+    await page.getByRole('heading', {name:new RegExp('^' + name)}).waitFor();
+    requests.length = 0;
+    await page.reload();
+    await page.getByRole('heading', {name:new RegExp('^' + name)}).waitFor();
+    assert(page.url() === url, 'Reload preserves gateway port, platform and tab for ' + platform);
+    const accounts = requests.filter(r => r.url.pathname === '/api/accounts');
+    assert(accounts.length && accounts.every(r => r.url.port === port), 'Use the correct platform account API after reload');
+  }
+  assert(!errors.length, 'Browser errors: ' + errors.join('; '));
   return 'PASS: no document reloads, cached platform state, correct API services, shared sidebar/theme, browser history, portal navigation and direct-route reload.';
 }

@@ -4,13 +4,15 @@ import {ApiError} from './http.mjs';
 
 const types={'.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.ico':'image/x-icon','.woff':'font/woff','.woff2':'font/woff2'};
 
+export const isAdminPage=path=>/^\/admin(?:\/(?:gateway|workbuddy|trae|qoder|codex|custom)(?:\/[^?]*)?)?\/?$/.test(path);
+
 /**
  * 仅从构建目录提供 Vue 页面和白名单资源，API 路径不会回退到 HTML。
  * 编码路径与符号链接都必须保持在构建目录内，防止泄露本机账号和密钥。
  */
 export function serveFrontend(req,res,path,base){
   if(!['GET','HEAD'].includes(req.method))return false;
-  const page=/^\/admin(?:\/(?:gateway|workbuddy|trae|qoder|codex|custom)(?:\/[^?]*)?)?\/?$/.test(path);
+  const page=isAdminPage(path);
   if(!page&&!path.startsWith('/assets/')&&path!=='/favicon.svg')return false;
   const dist=resolve(base,'frontend','dist');
   let decoded;

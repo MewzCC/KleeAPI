@@ -10,12 +10,12 @@ export function createPool({platform,store,adapter,fresh,chatConcurrency=default
   const safeError=(error,fallback)=>error instanceof ApiError?error.message:fallback;
   const unavailable=message=>Object.assign(new ApiError(message,503,'no_available_account'),{retryable:true});
   /** 上游判定会话吊销时落盘标记，并把通用 HTTP 错误换成可操作提示。 */
-  async function rejected(error,uid){
+  async function rejected(error,account){
     if(platform!=='workbuddy'||!upstreamUnauthorized(error))return error;
-    await store.requireReauth(uid).catch(()=>{});
+    await store.requireReauth(account.uid,account.accessToken).catch(()=>{});
     return new ApiError(sessionRevoked(error)?'WorkBuddy 登录会话已被上游吊销，请重新登录该账号':'WorkBuddy 登录凭证已被上游拒绝，请重新登录该账号',401,'workbuddy_reauth_required');
   }
-  const guarded=async(uid,read)=>{try{return await read();}catch(error){throw await rejected(error,uid);}};
+  const guarded=async(account,read)=>{try{return await read();}catch(error){throw await rejected(error,account);}};
 
   /** 账号修改清空全部元数据；对话完成只失效额度，不使其他账号的目录失效。 */
   function invalidate(uid,all=true){
@@ -56,20 +56,21 @@ export function createPool({platform,store,adapter,fresh,chatConcurrency=default
         account=await fresh(store.get(uid));
         if(account.expiresAt&&account.expiresAt<=clock())throw new ApiError('账号授权已过期，请重新登录',401);
       }catch(error){row={...empty(summary),status:error.code==='workbuddy_reauth_required'?'reauth':'expired',quotaError:safeError(error,'账号授权无法确认')};if((versions.get(uid)||0)===version)cache.set(uid,row);return row;}
+      let needsLogin=false;
       const now=clock(),needsQuota=force||!row.quotaAt||now-row.quotaAt>=60000,needsModels=force||!row.modelsAt||now-row.modelsAt>=300000;
       await Promise.all([
         needsQuota?(async()=>{try{
-          applyQuota(row,await guarded(uid,()=>adapter.quota(account)));
-        }catch(error){row.remaining=null;row.limit=null;row.used=null;row.unlimited=false;row.quotaAt=0;row.quotaError=safeError(error,'额度查询失败');if(error.code==='workbuddy_reauth_required')row.status='reauth';}})():null,
+          applyQuota(row,await guarded(account,()=>adapter.quota(account)));
+        }catch(error){row.remaining=null;row.limit=null;row.used=null;row.unlimited=false;row.quotaAt=0;row.quotaError=safeError(error,'额度查询失败');if(error.code==='workbuddy_reauth_required')needsLogin=true;}})():null,
         needsModels?(async()=>{try{
-          const models=await guarded(uid,()=>adapter.models(account));
+          const models=await guarded(account,()=>adapter.models(account));
           if(!Array.isArray(models)||!models.length||models.some(m=>typeof m?.id!=='string'||!m.id.trim()))throw new ApiError('平台未返回有效模型目录',502);
           row.models=models.map(m=>({id:m.id,...modelHints(m),...(typeof m.name==='string'?{name:m.name}:{}),...(Number.isFinite(m.context_length)?{context_length:m.context_length}:{})}));
           row.modelsAt=clock();row.modelsError=null;
-        }catch(error){row.models=[];row.modelsAt=0;row.modelsError=safeError(error,'模型目录查询失败');}})():null,
+        }catch(error){row.models=[];row.modelsAt=0;row.modelsError=safeError(error,'模型目录查询失败');if(error.code==='workbuddy_reauth_required')needsLogin=true;}})():null,
       ]);
       if((versions.get(uid)||0)!==version)return {...empty(summary),quotaError:'账号状态已变化，请刷新号池'};
-      row.status=row.status==='reauth'?'reauth':row.quotaError||row.modelsError?'unknown':row.unlimited||row.remaining>0?'ready':'no_credits';
+      row.status=needsLogin||account.reauthRequired?'reauth':row.quotaError||row.modelsError?'unknown':row.unlimited||row.remaining>0?'ready':'no_credits';
       cache.set(uid,row);return {...row,inFlight:busy.get(uid)?.size||0};
     })();
     loading.set(uid,task);
@@ -108,7 +109,7 @@ export function createPool({platform,store,adapter,fresh,chatConcurrency=default
       if(signal?.aborted)throw new ApiError('请求已取消',499,'request_canceled');
       if((versions.get(uid)||0)!==version||store.get(uid).enabled===false)throw unavailable('账号状态已变化，请刷新号池');
       dispatched=true;const response=await adapter.chat(account,request,{signal});
-      if(!response.ok&&response.status===401){await response.body?.cancel();throw await rejected(new ApiError('平台拒绝号池请求（HTTP '+response.status+'）',response.status,'upstream_http_error'),uid);}
+      if(!response.ok&&response.status===401){await response.body?.cancel();throw await rejected(new ApiError('平台拒绝号池请求（HTTP '+response.status+'）',response.status,'upstream_http_error'),account);}
       if(!response.ok){await response.body?.cancel();const error=new ApiError('平台拒绝号池请求（HTTP '+response.status+'）',response.status,'upstream_http_error');if(response.status===429)error.retryable=true;throw error;}
       return {response,release,finalizeUsage};
     }catch(error){release();if(!dispatched&&!signal?.aborted&&error instanceof ApiError&&(error.code==='account_changed'||error.status===404))throw unavailable('账号已移出号池或授权已改变');if(error instanceof ApiError&&error.status===429)error.retryable=true;throw error;}

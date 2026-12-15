@@ -52,7 +52,7 @@ test('custom keys discover independently, map, rotate, switch stations and prese
   assert.doesNotMatch(add.text, /test-first|test-next|test-none/);
   await call(path, station('two', ['test-last'], 2));
   const data = JSON.parse((await call('/v1/models')).text).data;
-  assert.deepEqual(data.map(m => [m.id, m.availableAccounts]), [['Klee/Shared', 3]]);
+  assert.deepEqual(data.map(m => [m.id, m.availableAccounts]), [['Klee/Shared', 3], ['Klee/visual', 3]]);
   assert.equal((await call('/api/gateway/model-health', { defaultPlatform: 'custom' }, 'PATCH')).status, 200);
   const chat = stream => call('/v1/chat/completions', { model: 'Klee/Shared', messages: [{ role: 'user', content: 'hi' }], stream });
   assert.equal(JSON.parse((await chat(false)).text).model, 'Klee/Shared');

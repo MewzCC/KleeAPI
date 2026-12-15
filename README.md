@@ -98,7 +98,7 @@ scripts/               启动管理器和组件安装脚本
 docs/                  教程、接口与来源说明
 ```
 
-开发模式、构建和测试命令放在 [教程末尾](docs/TUTORIAL.md#想改代码的话)。
+准备贡献代码或报告问题时，请先看[贡献指南](CONTRIBUTING.md)。开发模式、构建和测试命令放在[教程末尾](docs/TUTORIAL.md#想改代码的话)。
 
 制作 Windows x64 便携包：在 Windows x64 上执行 `npm run release:win`，命令会安装构建依赖、构建前端、校验官方运行时并生成 `output/releases/` 下的 ZIP 和 SHA-256。打包采用文件白名单，不包含本机账号、Key、聊天记录或运行日志。使用后的目录含个人数据，请分发原始发布 ZIP，勿重新压缩正在使用的目录。
 

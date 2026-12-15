@@ -13,7 +13,7 @@ async (page) => {
   await page.waitForFunction(() => document.querySelectorAll('.model-table .el-table__body-wrapper tbody tr').length === 1);
   await page.getByRole('button', { name: '用于 API 示例 →', exact: true }).click();
   await page.getByRole('heading', { name: 'API 接入指南' }).waitFor();
-  assert((await page.locator('pre').first().innerText()).includes('qoder/Auto'), 'Selected model should be carried to example');
+  assert((await page.locator('pre').first().innerText()).includes('Klee/Auto'), 'Selected model should be carried to example');
   assert(!page.url().includes('#'), 'Tab navigation should not expose fragment keys');
   await overflow('Mobile API guide');
   await page.getByRole('navigation', { name: '工作空间导航' }).getByRole('button', { name: /账号管理/ }).click();
@@ -45,7 +45,7 @@ async (page) => {
   assert(new URL(page.url()).hash === '', 'Current platform link must not leave keys in URL');
   await page.locator('.platform-switcher').getByRole('link', { name: 'Trae', exact: true }).click();
   await page.getByRole('heading', { name: '一切就绪，从这里开始。', exact: true }).waitFor();
-  assert(new URL(page.url()).port === '17865' && new URL(page.url()).pathname === '/admin/trae' && !new URL(page.url()).hash, 'Platform routing must retain the current origin and keep keys out of the URL');
+  assert(new URL(page.url()).port === '18887' && new URL(page.url()).pathname === '/admin/trae' && !new URL(page.url()).hash, 'Platform routing must stay on the gateway and keep keys out of the URL');
   await page.getByRole('button', { name: '切换主题', exact: true }).click();
   await page.locator('.platform-switcher').getByRole('link', { name: 'WorkBuddy', exact: true }).click();
   await page.getByRole('button', { name: '切换主题', exact: true }).waitFor();

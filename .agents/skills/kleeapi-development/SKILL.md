@@ -5,7 +5,7 @@ description: 在 KleeAPI 项目中编写或修改 Node.js 后端、Vue/TypeScrip
 
 # KleeAPI 开发规范
 
-这是项目开发规范第一版。沿用现有 Node.js ESM 和 Vue 3 / TypeScript 技术栈，以任务所需的最小完整变更交付。仅在确认当前仓库是 KleeAPI 后应用，不约束其他项目。
+沿用现有 Node.js ESM 和 Vue 3 / TypeScript 技术栈。处理开源贡献、框架选型或 PR 时，先读[贡献指南](../../../CONTRIBUTING.md)。代码分层与评审规则见[代码规范](references/code-standards.md)，提交说明沿用[PR 模板](../../../.github/pull_request_template.md)。
 
 ## 执行流程
 
@@ -33,7 +33,7 @@ description: 在 KleeAPI 项目中编写或修改 Node.js 后端、Vue/TypeScrip
 
 ## 模型目录与主路由
 
-- 新增渠道或模型时，检查原始输入输出模态是否经适配器和账号池保留，在 model-capabilities.mjs 统一映射能力。区分图片理解、图片生成、编辑和视频生成。未接入专用端点时不得发布为聊天模型、参与聊天探测或自动路由。
+- 新增渠道或模型时只按输出区分普通模型、图片模型和视频模型。图片生成和编辑都归图片模型。多模态输入默认透传，由上游处理，不根据模型类型、图片输入标记或名称限制请求、改变路由或强制启停模型。专用端点按实际协议提供。
 - 同步检查目录标签、类型筛选、New API 元数据 ZIP 的模型名、标签、状态和端点。仅导出规范模型的白名单字段，禁止导出账号、凭据、原始错误或请求内容。验证方法见 docs/API-GUIDE.md。
 
 

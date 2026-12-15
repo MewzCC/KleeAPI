@@ -127,7 +127,6 @@ export function createCodexProvider({base,executable,home,chatConcurrency=defaul
     if(!selected||!models.some(m=>m.id==='codex/'+selected))throw new ApiError('此账号没有该 Codex 模型',404,'codex_model_unavailable');
     const metadata=models.find(m=>m.id==='codex/'+selected);
     if(turnOptions.effort&&metadata.supportedReasoningEfforts&&!metadata.supportedReasoningEfforts.includes(turnOptions.effort))throw bad('所选 Codex 模型不支持此 reasoning effort');
-    if((input?.some(item=>item.type==='image')||history.some(item=>item.content?.some?.(part=>part.type==='input_image')))&&metadata.inputModalities&&!metadata.inputModalities.includes('image'))throw bad('所选 Codex 模型不支持图片输入');
     if(tools.length&&!runtime.onToolCall)throw new ApiError('当前 Codex 运行时不支持客户端工具，请升级运行时',503,'codex_tools_unavailable');
     await waitFor(runtime.prepare(selected,signal),signal);
     if(signal.aborted)throw abortError(signal);

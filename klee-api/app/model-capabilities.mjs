@@ -1,62 +1,37 @@
 import { ApiError } from './http.mjs';
 
-const types = ['chat', 'vision', 'image_generation', 'image_edit', 'video_generation'];
-const modalities = ['text', 'image', 'video'];
-const known = new Map([
-  ['kimi-k2.5', 'vision'],
-  ['kimi-k3', 'vision'],
-  ['kimi-k3.1-pro', 'vision'],
-  ['minimax-m3', 'vision'],
-  ['minimax-m4', 'vision'],
-  ['doubao-seed-2.1-pro', 'vision'],
-  ['doubao-seed-2.1-turbo', 'vision'],
-  ['glm-4.6v', 'vision'],
-  ['hunyuan-image-alpha', 'image_generation'],
-  ['hunyuan-image-alpha-edit', 'image_edit'],
-  ['kling-video-v3', 'video_generation'],
-  ['minimax-video-h3', 'video_generation'],
+// Categories describe the output. Input content is handled by the upstream model.
+const types = ['chat', 'image', 'video'];
+const media = new Map([
+  ['hunyuan-image-alpha', 'image'],
+  ['hunyuan-image-alpha-edit', 'image'],
+  ['kling-video-v3', 'video'],
+  ['minimax-video-h3', 'video'],
 ]);
 
-// Only carry recognized capability fields across the provider and pool boundaries.
 export function modelHints(model) {
-  const hints = {};
-  for (const [key, raw] of [['inputModalities', model.inputModalities ?? model.input_modalities],
-    ['outputModalities', model.outputModalities ?? model.output_modalities]]) {
-    if (!Array.isArray(raw)) continue;
-    const values = modalities.filter(value => raw.includes(value));
-    if (values.length) hints[key] = values;
-  }
-  const type = model.modelType ?? model.model_type;
-  if (types.includes(type)) hints.modelType = type;
-  return hints;
+  const outputs = model.outputModalities ?? model.output_modalities;
+  const type = model.modelType ?? model.model_type ?? model.type;
+  if (['video', 'video_generation'].includes(type) || model.videoGeneration ||
+      (Array.isArray(outputs) && outputs.includes('video'))) return { modelType: 'video' };
+  if (['image', 'image_edit', 'image_generation'].includes(type) || model.imageGeneration ||
+      (Array.isArray(outputs) && outputs.includes('image'))) return { modelType: 'image' };
+  return {};
 }
 
 export function capabilities(model, codex = false) {
-  const hints = modelHints(model);
   const id = model.id.replace(/^Klee\//, '').toLowerCase();
   const imageBridge = codex && model.id === 'Klee/image-generation';
-  const outputs = hints.outputModalities || [];
-  let modelType = hints.modelType || known.get(id) || 'chat';
-  if (modelType === 'vision' && hints.inputModalities && !hints.inputModalities.includes('image')) modelType = 'chat';
-  if (known.has(id) && known.get(id) !== 'vision') modelType = known.get(id);
-  if (imageBridge) modelType = 'image_generation';
-  else if (outputs.includes('video')) modelType = 'video_generation';
-  else if (outputs.includes('image') && modelType !== 'image_edit') modelType = 'image_generation';
-  else if (modelType === 'chat' && hints.inputModalities?.includes('image')) modelType = 'vision';
-
-  const chat = modelType === 'chat' || modelType === 'vision';
-  const endpoints = chat ? { openai: '/v1/chat/completions', 'openai-response': '/v1/responses' }
-    : imageBridge ? { 'image-generation': '/v1/images/generations' } : {};
-  const inputModalities = hints.inputModalities ?? (['vision','image_edit'].includes(modelType) ? ['text','image'] : ['text']);
-  const outputModalities = chat ? ['text'] : modelType === 'video_generation' ? ['video'] : ['image'];
-  return { modelType, inputModalities, outputModalities,
+  const modelType = imageBridge ? 'image' : modelHints(model).modelType ?? media.get(id) ?? 'chat';
+  const endpoints = imageBridge ? { 'image-generation': '/v1/images/generations' }
+    : { openai: '/v1/chat/completions', 'openai-response': '/v1/responses' };
+  return { modelType, outputModalities: [modelType === 'chat' ? 'text' : modelType],
     supportedEndpoints: Object.values(endpoints), supported_endpoint_types: Object.keys(endpoints) };
 }
 
-// Mixed routes advertise only the input modes shared by all eligible candidates.
-export function chatCapabilities(candidates) {
-  const vision = candidates.length > 0 && candidates.every(c => c.modelType === 'vision');
-  return capabilities({ id: '', modelType: vision ? 'vision' : 'chat' });
+export function aggregateCapabilities(candidates) {
+  const first = candidates[0]?.modelType;
+  return capabilities({ id: '', modelType: candidates.every(c => c.modelType === first) ? first : 'chat' });
 }
 
 export function selectModels(models, params) {

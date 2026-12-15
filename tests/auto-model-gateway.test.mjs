@@ -562,34 +562,38 @@ test('unified gateway switches both ways across Codex before output only', async
   assert.deepEqual(seen,['native','codex','codex','native','codex']);
 });
 
-test('media capabilities separate conversational models from unconnected endpoints and export New API metadata', async t => {
+test('output categories never gate multimodal input or model routing', async t => {
   const { newApiMetadata, newApiArchive } = await import('../frontend/src/modules/newapi-metadata.ts');
-  const models = ['glm-4.6v', 'kimi-k2.5', 'hunyuan-image-alpha', 'hunyuan-image-alpha-edit', 'kling-video-v3', 'minimax-video-h3'].map(id => ({ id }));
+  const models = ['deepseek-v4.1-flash', 'glm-4.6v', 'kimi-k2.5', 'hunyuan-image-alpha', 'hunyuan-image-alpha-edit', 'kling-video-v3', 'minimax-video-h3'].map(id => ({ id }));
   models.push({ id: 'fixture', output_modalities: ['video'] }, { id: 'visual', inputModalities: ['text', 'image'] });
-  const { request, dispatched } = await setup(t, () => completion('ok'), {
+  const received = [];
+  const { request, dispatched } = await setup(t, (_, init) => {
+    received.push(JSON.parse(init.body).request.messages[0].content);
+    return completion('ok');
+  }, {
     poolAccounts: [], workbuddyAccounts: [{ ...source('cn', 'private-account'), models }],
   });
-  const published = (await request('/v1/models?type=conversation')).data.data;
-  assert.equal(published.length, 3);
-  assert.ok(published.every(m => m.modelType === 'vision' && m.inputModalities.includes('image')));
-  assert.equal((await request('/v1/models?type=video_generation')).data.data.length, 0);
-  assert.equal((await request('/v1/models?type=video_generation&includeUnsupported=1')).data.data.length, 3);
+  const published = (await request('/v1/models?type=chat')).data.data;
+  assert.equal(published.length, 4);
+  assert.ok(published.every(m => m.modelType === 'chat'));
+  assert.equal((await request('/v1/models?type=video')).data.data.length, 3);
+  assert.equal((await request('/v1/models?type=image')).data.data.length, 2);
   assert.equal((await request('/v1/models?type=invalid')).status, 400);
   const id = 'Klee/kling-video-v3';
   const rows = (await request('/api/gateway/model-health')).data.models;
-  const video = rows.find(m => m.id === id);
-  assert.equal(video.status, 'unsupported');
-  assert.equal(video.testable, false);
-  assert.equal((await request('/api/gateway/model-health/tests', { modelIds: [id] })).status, 409);
-  assert.equal((await request('/v1/chat/completions', { ...message, model: id })).status, 400);
-  assert.deepEqual(dispatched, []);
+  assert.equal(rows.find(m => m.id === id).testable, true);
+  assert.equal((await request('/v1/chat/completions', { ...message, model: id })).status, 200);
+  const content = [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } }];
+  assert.equal((await request('/v1/chat/completions', { model: 'Klee/deepseek-v4.1-flash', messages: [{role:'user', content}] })).status, 200);
+  assert.deepEqual(dispatched, ['kling-video-v3', 'deepseek-v4.1-flash']);
+  assert.deepEqual(received.at(-1), content);
   const metadata = newApiMetadata(rows.map(m => ({ ...m, errorMessage: 'private-error' })));
   assert.doesNotMatch(JSON.stringify(metadata), /private-/);
   const find = id => metadata.models.data.find(m => m.model_name === id);
-  assert.equal(find(id).status, 0);
-  assert.deepEqual(find(id).endpoints, {});
-  assert.match(find('Klee/hunyuan-image-alpha-edit').tags, /图片编辑/);
-  assert.match(find('Klee/hunyuan-image-alpha').tags, /图片生成/);
+  assert.equal(find(id).tags, '视频模型');
+  assert.equal(find('Klee/deepseek-v4.1-flash').tags, '普通模型');
+  assert.equal(find('Klee/hunyuan-image-alpha-edit').tags, '图片模型');
+  assert.equal(find('Klee/hunyuan-image-alpha').tags, '图片模型');
   assert.equal(find('Klee/glm-4.6v').endpoints['openai-response'].path, '/v1/responses');
   assert.equal(find('Klee/glm-4.6v').vendor_name, metadata.vendors.data[0].name);
   assert.equal(find('Klee/glm-4.6v').status, 1);

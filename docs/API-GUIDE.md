@@ -264,6 +264,12 @@ curl 'http://127.0.0.1:18887/v1/chat/completions' \
 - 网关文本默认不限并发，超出配置的正整数上限时立即返回 429 `concurrency_limit`；Codex 生图使用独立配置的名额。账号名额已满或冷却中会返回 `account_busy`，上游也可能独立限流。504 表示请求超时；503 表示没有可确认合格的账号；404 表示模型未知或裸 ID 存在歧义。查看网关页的平台错误和账号资格说明，必要时刷新号池。网关只按上面的严格条件换号，平台直连不自动换号。
 
 
+## WorkBuddy 会话吊销后重新登录
+
+在 WorkBuddy 工作台、账号管理、额度监控或统一网关的跨平台号池中，点击受影响账号的「重新登录」，在官方页面使用原账号授权。若浏览器拦截了弹窗，可在提示框内点击「打开官方登录页面」。从号池发起时也需先配置 WorkBuddy 的 Key。
+
+本机 WorkBuddy 服务的 `POST /api/login` 可传入 `{"uid":"账号ID"}`，自动沿用该账号的区域。可选的 `region` 必须与原区域一致。使用返回的 `id` 调用 `GET /api/login/{id}` 查询，或用 `DELETE /api/login/{id}` 取消。定向登录成功时返回 `status: "ready"` 和账号摘要，保留当前账号选择和启用状态。登录身份或区域不一致时返回 `status: "failed"`，不导入其他账号。省略 `uid` 仍使用普通添加账号流程。
+
 ## ChatGPT / Codex
 
 此接入使用官方 Codex app-server 与自己的 ChatGPT 账号。首页和侧栏的 ChatGPT / Codex 进入独立工作区 `/admin/codex`，包含账号管理、模型目录、额度监控、对话测试、出图测试、API 接入及连接设置。工作区仅查询 ChatGPT 状态，不要求其他平台已登录或可用。
@@ -355,15 +361,14 @@ GPT 文本与生图可在独立临时线程并行。`/v1` 和 `/codex/v1` 的文
 
 ## 模型能力与 New API 元数据
 
-统一网关的 `GET /v1/models` 默认列出已发布模型。可以按 `?type=conversation` 取全部对话模型，或按 `chat`、`vision`、`image_generation`、`image_edit`、`video_generation` 单独筛选。加 `includeUnsupported=1` 可查看尚未接入专用端点的模型，其 `supportedEndpoints` 为空，账号数为 0，批量检测跳过这些条目。
+统一网关的 `GET /v1/models` 默认列出已发布模型。用 `?type=chat`、`?type=image`、`?type=video` 分别筛选普通模型、图片模型和视频模型。
 
-- `modelType` 区分文本对话、图片理解、图片生成、图片编辑和视频生成。`inputModalities`、`outputModalities` 分别表示输入和输出。未确认额外能力时按文本对话处理，模型有视觉能力也需当前渠道支持图片输入。
-- `supportedEndpoints` 和 `supported_endpoint_types` 按相同顺序列出网关路径与 New API 的端点类型。对话使用 `openai` 和 `openai-response`，`Klee/image-generation` 使用 `image-generation`。生图仅支持单张、默认尺寸、b64_json，含 size 的下游测试可能被拒绝。
-- 图片理解参考 [GLM-4.6V](https://huggingface.co/zai-org/GLM-4.6V)、[Kimi K2.5](https://huggingface.co/moonshotai/Kimi-K2.5)、[Kimi K3](https://huggingface.co/moonshotai/Kimi-K3)、[Kimi K3.1 Pro](https://huggingface.co/moonshotai/Kimi-K3.1-Pro)、[MiniMax M3](https://www.minimax.io/blog/minimax-m3)、[MiniMax M4](https://www.minimax.io/blog/m4) 和 [火山方舟模型广场](https://console.volcengine.com/ark/region%3Acn-beijing/model?view=CARD_VIEW)。不根据相似名称推断其他版本的能力。
+- `modelType` 按输出分类。能看图的对话模型仍归普通模型，生成图片和编辑图片都归图片模型。网关默认允许多模态输入，按各平台协议转发，由上游判断能否处理。分类只用于目录和元数据，不改变主路由或模型启停状态。
+- `supportedEndpoints` 与 `supported_endpoint_types` 按相同顺序列出网关路径和 New API 端点类型。常规转发使用 `openai` 和 `openai-response`。上游能否通过对话接口返回图片或视频取决于平台。专用生图模型 `Klee/image-generation` 使用 `/v1/images/generations`，仅支持单张、默认尺寸、b64_json。
 
 ### 导入步骤
 
-1. 在统一网关的模型目录刷新后点击「导出 New API 元数据」。ZIP 包含当前完整的 Klee 规范模型清单 `catalog.json`、模型与厂商文件以及说明。筛选条件不影响导出。未发布的模型状态为 0，未接入的模型没有调用端点。
+1. 在统一网关的模型目录刷新后点击「导出 New API 元数据」。ZIP 包含当前完整的 Klee 规范模型清单 `catalog.json`、模型与厂商文件以及说明。筛选条件不影响导出。未发布的模型状态为 0。
 2. 解压后仅将包内的 api 目录放在 New API 可访问的内网静态站点。确认站点根地址下 `/api/i18n/zh/newapi/models.json` 和 `vendors.json` 可读取。不要公开项目目录。
 3. 在下游将 `SYNC_UPSTREAM_BASE` 临时设为站点根地址，重启下游，在模型管理中预览并仅选择需要的 Klee 条目和字段。保留本地自定义字段，完成后可恢复原同步源。中文标签沿用到所有语言路径。
 4. [渠道拉取](https://github.com/QuantumNous/new-api/blob/main/controller/channel_upstream_update.go) 仍使用网关地址和密钥。[元数据同步](https://github.com/QuantumNous/new-api/blob/main/controller/model_sync.go) 用于补充标签、描述、厂商和端点，无法代替渠道配置、定价或控制 New API 自行推断的默认端点。

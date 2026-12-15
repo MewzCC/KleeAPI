@@ -1,4 +1,4 @@
-import { capabilities, chatCapabilities, selectModels } from './model-capabilities.mjs';
+import { capabilities, aggregateCapabilities, selectModels } from './model-capabilities.mjs';
 import {createConcurrencyLimiter} from './concurrency.mjs';
 import { serveFrontend } from "./web.mjs";
 import { localKey } from './local-key.mjs';
@@ -548,14 +548,7 @@ export async function createGateway({
             candidates: [],
           });
         const entry = canonical.get(id);
-        if (!model.supportedEndpoints.length && entry.capabilities.supportedEndpoints.length) continue;
-        if (model.supportedEndpoints.length && !entry.capabilities.supportedEndpoints.length) {
-          entry.platforms.clear();
-          entry.capabilities = capabilities(model);
-          entry.name = model.name;
-        }
         entry.platforms.add(account.platform);
-        if (!model.supportedEndpoints.length) continue;
         if (
           eligible(account) &&
           !canonical
@@ -608,7 +601,7 @@ export async function createGateway({
         const candidates = m.candidates.filter(candidate => candidateCooldownUntil(candidate) <= now && modelHealth.enabled(candidate.canonicalId));
         return {
           id: m.id,
-          ...chatCapabilities(candidates),
+          ...aggregateCapabilities(candidates),
           object: "model",
           owned_by: "klee",
           ...(m.name ? { name: m.name } : {}),
@@ -658,7 +651,7 @@ export async function createGateway({
     const codexRows = [];
     const entries = new Map([...data.canonical.values()].map(m => [m.id, {
       id: m.id, name: m.name,
-      capabilities: m.candidates.length ? chatCapabilities(m.candidates) : m.capabilities,
+      capabilities: m.candidates.length ? aggregateCapabilities(m.candidates) : m.capabilities,
       platforms: [...m.platforms], testable: m.candidates.length > 0,
       sources: [...new Set(m.candidates.map(c => c.account.platform + '/' + c.account.region))],
     }]));
@@ -672,7 +665,7 @@ export async function createGateway({
         entry.platforms = [];
         entry.capabilities = capabilities(model, true);
       } else if (entry.testable && count > 0) {
-        entry.capabilities = chatCapabilities([entry.capabilities, model]);
+        entry.capabilities = aggregateCapabilities([entry.capabilities, model]);
       }
       entry.platforms.push('codex');
       entry.testable ||= count > 0;
@@ -689,7 +682,7 @@ export async function createGateway({
       if (!modelHealth.enabled(id)) continue;
       const row = published.get(id);
       if (row) {
-        Object.assign(row, chatCapabilities([row, model]));
+        Object.assign(row, aggregateCapabilities([row, model]));
         row.platforms.push('codex');
         row.availableAccounts += count;
       } else {
@@ -755,8 +748,6 @@ export async function createGateway({
     const data=initial ?? await abortable(catalog(),signal);
     const model=autoGroup?{candidates:autoCandidates(autoGroup,data.logical)}:data.logical.get(modelId);
     if(!model)throw new ApiError('Model is unknown or ambiguous; use its canonical ID',404,'model_not_found');
-    if(model.capabilities?.supportedEndpoints.length === 0)
-      throw new ApiError('此模型的生成接口尚未接入网关',400,'unsupported_model_endpoint');
     if(!model.candidates.length)throw new ApiError('No eligible account is available for this model',503,'no_available_account');
     const remaining=model.candidates.filter(c=>!tried.has(autoGroup?candidateId(c):accountId(c.account)));
     if(!remaining.length)throw (autoGroup?new ApiError('自动模型组的所有可用候选均调用失败',503,'auto_models_exhausted'):lastError)||new ApiError('No eligible account is available',503,'no_available_account');
@@ -1030,29 +1021,6 @@ export async function createGateway({
         res.end();
         return;
       }
-      if (
-        req.method === "GET" &&
-        /^\/admin\/(workbuddy|trae|qoder)$/.test(path)
-      ) {
-        const p = path.split("/")[2];
-        res.writeHead(302, {
-          Location: "http://127.0.0.1:" + config.ports[p] + path,
-        });
-        res.end();
-        return;
-      }
-      if (
-        req.method === "GET" &&
-        /^\/admin\/(workbuddy|trae|qoder)(?:\/.*)?$/.test(path)
-      ) {
-        const target = path.split("/")[2];
-        res.writeHead(302, {
-          Location: "http://127.0.0.1:" + config.ports[target] + path,
-          "Cache-Control": "no-store",
-        });
-        res.end();
-        return;
-      }
       if (serveFrontend(req, res, path, base)) return;
       if (req.method === "GET" && path === "/health")
         return json(res, 200, {
@@ -1189,13 +1157,6 @@ export async function createGateway({
       ) {
         const data = await unifiedCatalog(url.searchParams.get("refresh") === "1");
         if (path === '/v1/models') {
-          if (url.searchParams.get('includeUnsupported') === '1') {
-            for (const entry of data.entries) {
-              if (entry.capabilities.supportedEndpoints.length) continue;
-              data.models.push({ id: entry.id, name: entry.name, object: 'model', owned_by: 'klee',
-                canonicalIds: [entry.id], platforms: entry.platforms, availableAccounts: 0, ...entry.capabilities });
-            }
-          }
           data.models = selectModels(data.models, url.searchParams);
         }
         return json(

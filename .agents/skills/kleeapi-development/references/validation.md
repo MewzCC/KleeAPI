@@ -2,6 +2,8 @@
 
 ## 选择与执行
 
+[PR 检查](../../../../.github/workflows/pr-check.yml) 在 Ubuntu 和 Node.js 24 上依次执行 `npm run setup`、`npm test`、`npm run build`。仅改 Markdown 或根目录 EditorConfig 的 PR 跳过该流程。浏览器、Docker、最低 Node 版本和跨平台便携包另行验证。
+
 先运行最接近行为变化的定向检查，再按影响面执行下表。命令从仓库根目录执行，以当前 `package.json` 和相关说明为准。依赖缺失时使用现有 setup 流程，不把环境缺失伪装成测试通过。
 
 | 改动 | 验证要求 |
