@@ -70,7 +70,7 @@ for (const stream of [false, true]) test(`pool ${stream ? 'streaming' : 'JSON'} 
   const account = { uid: 'test', region: 'cn', enabled: true };
   const adapter = {
     models: async () => [{ id: 'demo' }],
-    quota: async () => { if (++reads === 3) { postStarted(); await gate; } return quota(remaining); },
+    quota: async () => { reads++; if (remaining < 100) { postStarted(); await gate; } return quota(remaining); },
     chat: async () => { remaining = 97.5; return Response.json({ id: 'test', choices: [{ message: { role: 'assistant', content: 'demo' }, finish_reason: 'stop' }], usage: { total_tokens: 10 } }); },
   };
   const pool = createPool({ platform: 'trae', store: { list: () => [account], get: () => account }, adapter, fresh: async account => account });
@@ -86,7 +86,37 @@ for (const stream of [false, true]) test(`pool ${stream ? 'streaming' : 'JSON'} 
   const data = stream ? output.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6))).findLast(frame => frame.usage) : JSON.parse(output);
   assert.equal(usageFields(data.usage).estimatedCredits, 2.5);
   assert.equal(usageFields(data.usage).credits, null);
-  assert.equal(reads, 3, 'use fresh before/after samples instead of a cached balance');
+  assert.equal(reads, 2, 'the dispatch quota check also provides the before sample');
+});
+
+test('only a fresh unused quota sample can replace the pre-call estimate read', async () => {
+  let now = 10000, balance = 100, reads = 0;
+  const account = {uid:'one', region:'cn', enabled:true};
+  const pool = createPool({
+    platform:'trae', clock:() => now, store:{list:() => [account], get:() => account}, fresh:async a => a,
+    adapter:{
+      models:async () => [{id:'demo'}],
+      quota:async () => { reads++; return quota(balance); },
+      chat:async () => { balance--; return Response.json({}); },
+    },
+  });
+  await pool.snapshot();
+  now += 500;
+  const first = await pool.chat('one', {model:'demo'});
+  assert.equal(reads, 1);
+  assert.equal(usageFields(await first.finalizeUsage({})).estimatedCredits, 1);
+  first.release();
+  balance = 95;
+  const second = await pool.chat('one', {model:'demo'});
+  assert.equal(reads, 3, 'completion invalidates the old quota even inside the reuse window');
+  second.release();
+  await pool.snapshot();
+  now += 2001;
+  balance = 90;
+  const third = await pool.chat('one', {model:'demo'});
+  assert.equal(reads, 5);
+  assert.equal(usageFields(await third.finalizeUsage({})).estimatedCredits, 1);
+  third.release();
 });
 
 test('gateway preserves the estimate through relaying and records its source without replacing reported credits', async t => {

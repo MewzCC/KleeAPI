@@ -15,12 +15,12 @@ export function creditEstimate(usage) {
 }
 
 /** 每次余额探测最多等待三秒；失败不影响模型响应。账号槽位在复查结束前保持占用。 */
-export async function createCreditEstimator({ readQuota, unit, signal, timeoutMs = 3000 }) {
-  async function read() {
+export async function createCreditEstimator({ readQuota, initialQuota, unit, signal, timeoutMs = 3000 }) {
+  async function read(sample) {
     if (signal?.aborted) return null;
     let timer, abort;
     try {
-      const quota = await Promise.race([
+      const quota = sample ?? await Promise.race([
         Promise.resolve().then(readQuota),
         new Promise(resolve => { timer = setTimeout(() => resolve(null), timeoutMs); abort = () => resolve(null); signal?.addEventListener('abort', abort, { once: true }); }),
       ]);
@@ -31,7 +31,7 @@ export async function createCreditEstimator({ readQuota, unit, signal, timeoutMs
     } catch { return null; }
     finally { clearTimeout(timer); if (abort) signal?.removeEventListener('abort', abort); }
   }
-  const before = await read();
+  const before = await read(initialQuota);
   return async usage => {
     if (!before || reportedCredits(usage) !== null) return usage;
     const after = await read();

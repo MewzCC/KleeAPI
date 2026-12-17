@@ -116,7 +116,7 @@ defineExpose({state,error,reading,refresh})
     <section v-if="props.section==='all'||props.section==='image'" class="panel">
       <div class="section-heading"><div><h2>接入本地客户端</h2><p class="muted">沿用网关地址与网关 API Key。</p></div><el-button @click="copy(url)">复制 Base URL</el-button></div>
       <code class="endpoint">{{ url }}</code>
-      <p><strong>文本聊天：</strong><code>/chat/completions</code>，模型填写 <code>Klee/模型ID</code>。</p>
+      <p>文本聊天可使用原生 <code>/responses</code> 或兼容接口 <code>/chat/completions</code>，模型填写 <code>Klee/模型ID</code>。</p>
       <el-alert v-if="state?.modelsError" :title="state.modelsError" type="warning" :closable="false" />
       <div v-if="state?.models?.length" class="codex-models"><el-button v-for="model in state.models.filter(m => m.id !== 'Klee/image-generation')" :key="model.id" @click="copy(model.id)">{{ model.name || model.id }} · 复制 ID</el-button></div>
       <p><strong>单张生图：</strong><code>/images/generations</code>，模型填写 <code>Klee/image-generation</code>，返回 <code>data[0].b64_json</code>。</p>

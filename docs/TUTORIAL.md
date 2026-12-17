@@ -388,10 +388,10 @@ GitHub Actions 的「Windows portable release」支持手动执行或推送与�
 
 独立工作区地址是 `http://127.0.0.1:18887/admin/codex`。左侧有自己的账号管理、模型目录、额度监控、对话测试、出图测试与 API 接入菜单。「模型目录」可选择文本模型直接测试，支持多轮、流式/非流式及停止；只有点击发送才调用模型。单平台客户端填写 `http://127.0.0.1:18887/codex/v1`，使用当前网关 Key；此地址只调用 ChatGPT，不切换到其他平台。旧统一网关地址仍可使用。
 
-1. 安装或使用现有的[官方 Codex 运行时](https://github.com/openai/codex)。不要求精确版本号；运行时需支持所用 app-server 协议和工具隔离配置，模型调用前会检查实际生效配置。运行 `codex --version` 可查看版本；协议不兼容的版本仍可能无法接入。Windows 便携包不会捆绑你的 Codex 程序或 ChatGPT 登录。
+1. 安装或使用现有的[官方 Codex 运行时](https://github.com/openai/codex)。不要求精确版本号；运行时需支持所用 app-server 协议和工具隔离配置，生图前会检查实际生效配置。运行 `codex --version` 可查看版本；协议不兼容的版本仍可能无法接入。Windows 便携包不会捆绑你的 Codex 程序或 ChatGPT 登录。
 2. 重启 KleeAPI，从首页卡片或左侧「切换平台 → ChatGPT / Codex」进入独立工作区，确认已保存网关 Key。
 3. 在「账号管理」点击「添加 ChatGPT 账号 · 网页登录」，会直接打开官方授权网页（新窗口被拦截时可使用页面上的官方链接），在浏览器选择自己的账号完成授权。页面会自动检查结果。授权由官方运行时管理，不需要把桌面端令牌粘贴给 KleeAPI。要加入其他账号，再点击添加并选择对应的官方账号；同时只发起一个网页登录，已有账号仍可继续使用。
-4. 登录后刷新状态，查看套餐、额度窗口和可用模型；「跨平台号池」和「额度监控」会逐账号展示套餐、5 小时额度、周额度及重置时间，额度不相加。各账号可独立暂停调度、重新登录或退出。文本客户端可使用专属 `/codex/v1` Base URL 与网关 Key，模型使用页面复制的 `Klee/` 完整 ID。
+4. 登录后刷新状态，查看套餐、额度窗口和可用模型；「跨平台号池」和「额度监控」会逐账号展示套餐、5 小时额度、周额度及重置时间，额度不相加。各账号可独立暂停调度、重新登录或退出。文本客户端可使用专属 `/codex/v1` Base URL 与网关 Key，模型使用页面复制的 `Klee/` 完整 ID。原生 Responses 客户端调用 `/responses`，Chat 客户端继续调用 `/chat/completions`。两者均直连 ChatGPT 的 Codex Responses 上游，服务端需能通过 HTTPS 访问 `chatgpt.com`。
 5. 文生图可在左侧「出图测试」填写提示词，点击「生成测试图片」，生成后预览并下载。也可使用该页的 PowerShell 示例或 `POST /v1/images/generations`；模型固定为桥接 ID `Klee/image-generation`。返回 Base64 图片，并保留本地文件。每次测试生成一张图片并消耗号池实际选中账号的 Codex 额度；支持取消请求。
 
 Windows 已安装官方 Codex 桌面应用时，KleeAPI 会通过系统应用注册信息自动定位运行时，不要求双击启动的服务继承 Codex 的 PATH。自定义安装位置或自动定位不可用时，可在 `klee-config.json` 的现有配置中添加以下字段，再重启服务：
@@ -427,10 +427,16 @@ Remove-Item Env:KLEE_CODEX_PROTOCOL_TEST
 ```json
 {
   "chatConcurrency": 0,
+  "poolQueryConcurrency": 10,
+  "poolRefreshIntervalSeconds": 15,
   "codex": {
     "imageConcurrency": 1000
   }
 }
 ```
+
+**号池查询**与模型调用分别控制。WorkBuddy、Trae 和 Qoder 各自使用 `poolQueryConcurrency` 个查询名额，默认 10，可设为 1 到 64 的整数。额度和模型目录查询共用名额。遇到上游频繁限流时可调低这个值。
+
+**后台预刷新**默认每轮结束 15 秒后检查一次，只刷新缺失或即将过期的额度和模型目录。每个平台最多同时预刷新 2 个账号，跳过停用、过期、需要重新登录或正在处理模型请求的账号。将 `poolRefreshIntervalSeconds` 设为 `0` 可关闭，设为 1 到 3600 的整数可调整检查间隔。预刷新不发起模型调用或签到。
 
 `imageConcurrency` 接受非负安全整数：`0` 表示不设本地并发上限，正整数表示所有 GPT 账号合计的生图并发上限。达到上限立即返回 HTTP 429 `image_concurrency_limit`，不排队。此配置仅控制本地接入，不增加官方额度、不解除上游限流；实际吞吐仍取决于官方运行时、账号和机器资源。Windows、Linux 和 Docker 使用同一配置项，Docker 编辑其持久化配置文件后重启容器。

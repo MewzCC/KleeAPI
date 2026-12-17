@@ -60,8 +60,8 @@ function billingBase(account) {
   return account.domain.endsWith('workbuddy.cn') ? 'https://www.workbuddy.cn' : 'https://www.codebuddy.cn';
 }
 
-async function billing(account, path, body = {}) {
-  return unpack(await requestJSON(`${billingBase(account)}${path}`, { method: 'POST', headers: headers(account), body, timeout: 15000 }));
+async function billing(account, path, body = {}, signal) {
+  return unpack(await requestJSON(`${billingBase(account)}${path}`, { method: 'POST', headers: headers(account), body, signal, timeout: 15000 }));
 }
 
 /** 从桌面客户端自己的只读密钥接口读取字段密钥，不修改客户端文件。 */
@@ -161,7 +161,7 @@ async function refresh(account) {
 }
 
 /** 合并两个官方模型目录，任一目录可提供区域适用的模型。 */
-async function models(account) {
+async function models(account, { signal } = {}) {
   account = await normalize(account);
   const merged = new Map();
   let error;
@@ -169,7 +169,7 @@ async function models(account) {
     try {
       const catalogHeaders = headers(account);
       if (account.region === 'global') catalogHeaders['User-Agent'] = `WorkBuddyAI/${regionConfig(account.region).version}`;
-      const data = unpack(await requestJSON(`${account.endpoint}${path}`, { headers: catalogHeaders, timeout: 15000 }));
+      const data = unpack(await requestJSON(`${account.endpoint}${path}`, { headers: catalogHeaders, signal, timeout: 15000 }));
       const list = data.models ?? data.data?.models ?? data.Data?.models;
       if (!Array.isArray(list)) throw new ApiError('WorkBuddy 模型目录缺少 models', 502);
       for (const model of list) {
@@ -178,7 +178,10 @@ async function models(account) {
         const context = Number(model.contextWindow?.maxTokens ?? model.contextWindow?.max ?? model.context ?? model.contextLength ?? (Array.isArray(lengths) ? Math.max(...lengths) : 0));
         merged.set(model.id, { id: model.id, ...modelHints(model), name: text(model.name) || text(model.displayName) || model.id, ...(context > 0 ? { context_length: context } : {}) });
       }
-    } catch (e) { error = e; }
+    } catch (e) {
+      if (signal?.aborted || e.status === 429) throw e;
+      error = e;
+    }
   }
   if (!merged.size) throw error || new ApiError('WorkBuddy 未返回可用模型', 502);
   return [...merged.values()];
@@ -190,10 +193,10 @@ function amount(value, label) {
 }
 
 /** 返回个人套餐或企业额度；缺失计费字段时明确报错，避免假余额。 */
-async function quota(account) {
+async function quota(account, { signal } = {}) {
   account = await normalize(account);
   if (account.enterpriseId) {
-    const data = await billing(account, '/v2/billing/meter/get-enterprise-user-usage');
+    const data = await billing(account, '/v2/billing/meter/get-enterprise-user-usage', {}, signal);
     const usage = data.Response?.Data ?? data;
     const limit = amount(usage.limitNum, 'limitNum');
     const unlimited = limit < 0;
@@ -202,7 +205,7 @@ async function quota(account) {
     return { remaining, limit: unlimited ? null : limit, used, unlimited, unit: 'credits', packages: unlimited ? [] : [{ name: '企业/教育月度额度', remaining, limit, used, expiresAt: usage.cycleEndTime || null }] };
   }
   const date = d => d.toISOString().replace('T', ' ').slice(0, 19);
-  const data = await billing(account, '/v2/billing/meter/get-user-resource', { PageNumber: 1, PageSize: 100, ProductCode: 'p_tcaca', Status: [0, 3], PackageEndTimeRangeBegin: date(new Date()), PackageEndTimeRangeEnd: date(new Date(Date.now() + 3185136e6)) });
+  const data = await billing(account, '/v2/billing/meter/get-user-resource', { PageNumber: 1, PageSize: 100, ProductCode: 'p_tcaca', Status: [0, 3], PackageEndTimeRangeBegin: date(new Date()), PackageEndTimeRangeEnd: date(new Date(Date.now() + 3185136e6)) }, signal);
   const list = data.Response?.Data?.Accounts;
   if (!Array.isArray(list)) throw new ApiError('WorkBuddy 额度响应缺少 Accounts', 502);
   const packages = list.map(item => {

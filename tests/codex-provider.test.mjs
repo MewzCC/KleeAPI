@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import {mkdtemp,rm,writeFile,readFile,mkdir,readdir} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';
 import {createCodexProvider} from '../klee-api/Klee-codex-web/provider.mjs';
 import {fakeRuntime,png} from './fixtures/codex-provider.mjs';
-async function setup(t,options={}){const base=await mkdtemp(join(tmpdir(),'klee-codex-provider-'));const runtime=fakeRuntime(base,options);const provider=createCodexProvider({base,runtime,timeoutMs:1000});t.after(async()=>{await provider.close();await rm(base,{recursive:true,force:true});});return {base,runtime,provider};}
+async function setup(t,options={}){const base=await mkdtemp(join(tmpdir(),'klee-codex-provider-'));const runtime=fakeRuntime(base,options);const provider=createCodexProvider({textTransport:'app-server',base,runtime,timeoutMs:1000});t.after(async()=>{await provider.close();await rm(base,{recursive:true,force:true});});return {base,runtime,provider};}
 const chat={model:'codex/gpt-test',messages:[{role:'system',content:'Be brief'},{role:'user',content:'Hi'},{role:'assistant',content:'Hello'},{role:'user',content:'Again'}]};
 test('Codex status shows account, limits and real model IDs without credentials',async t=>{
  const {provider}=await setup(t);const status=await provider.status();assert.equal(status.connected,true);assert.deepEqual(status.account,{email:'test@example.com',plan:'plus'});assert.equal(status.rateLimits.primary.usedPercent,25);assert.equal(JSON.stringify(status).includes('do-not-display'),false);assert.ok(status.models.some(m=>m.id==='codex/image-generation'));assert.ok(status.models.some(m=>m.id==='codex/gpt-test'));
@@ -24,7 +24,7 @@ test('Codex retains login completion delivered before the login RPC returns',asy
 test('Codex timeout cancels a stalled preflight and releases the slot',async t=>{
  const {base,runtime}=await setup(t);const original=runtime.request.bind(runtime);let stalled=true;
  runtime.request=(method,...args)=>method==='account/read'&&stalled?new Promise(()=>{}):original(method,...args);
- const provider=createCodexProvider({base,runtime,timeoutMs:20});t.after(()=>provider.close());
+ const provider=createCodexProvider({textTransport:'app-server',base,runtime,timeoutMs:20});t.after(()=>provider.close());
  const result=provider.chat({body:chat});
  await assert.rejects(Promise.race([result,new Promise((_,reject)=>setTimeout(()=>reject(Error('slot stuck')),150))]),e=>e.code==='codex_timeout');
  stalled=false;assert.equal((await provider.chat({body:chat})).text,'Hello');
@@ -86,7 +86,7 @@ for(const outcome of ['error','retryable-error','completed'])test(`Codex tool ha
 });
 test('Codex removes its first-output timeout after a valid reasoning summary and permits delayed completion',async t=>{
  const {base,runtime}=await setup(t,{mode:'silent'}),original=runtime.request.bind(runtime),summaries=[];
- const provider=createCodexProvider({base,runtime,timeoutMs:25});t.after(()=>provider.close());
+ const provider=createCodexProvider({textTransport:'app-server',base,runtime,timeoutMs:25});t.after(()=>provider.close());
  runtime.request=async(method,params)=>{const result=await original(method,params);if(method==='turn/start'){
    runtime.emit('item/reasoning/summaryTextDelta',{threadId:params.threadId,delta:'Thinking summary'});
    setTimeout(()=>{runtime.emit('item/agentMessage/delta',{threadId:params.threadId,delta:'Complete'});runtime.emit('turn/completed',{threadId:params.threadId,turn:{id:result.turn.id,status:'completed'}});},65);

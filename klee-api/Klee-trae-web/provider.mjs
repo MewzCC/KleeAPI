@@ -151,14 +151,14 @@ function headers(account, kind = 'solo', stream = false) {
   return h;
 }
 
-async function post(host, path, account, body = {}, kind = 'solo') {
+async function post(host, path, account, body = {}, kind = 'solo', signal) {
   const h = headers(account, kind);
   if (kind === 'ug') {
     const device = ugDeviceContext(account);
     for (const [header, field] of [['X-Device-Id','deviceId'],['X-Device-Brand','deviceBrand'],['X-Device-Type','deviceType'],['X-Os-Version','osVersion'],['X-App-Version','appVersion']]) if (device[field]) h[header] = device[field];
     if (device.appVersion) h['User-Agent'] = `Trae/${device.appVersion}`;
   }
-  return checked(await requestJSON(host + path, {method:'POST', headers:h, body}));
+  return checked(await requestJSON(host + path, {method:'POST', headers:h, body, signal}));
 }
 
 /**
@@ -204,11 +204,11 @@ async function normalize(input) {
 /**
  * SOLO 目录还含 BYOK 模板和用户自定义中转；仅发布原生可见模型。
  */
-async function models(account) {
+async function models(account, { signal } = {}) {
   const data = await post(AGENT, '/api/ide/v1/get_detail_param', account, {
     function:'solo_work_lite', config_names:null, need_prompt:false, current_config_info:null,
     poly_prompt:true, mode_type:null, agent_type:null,
-  });
+  }, 'solo', signal);
   if (!Array.isArray(data.config_info_list)) throw new ApiError('Trae 模型目录缺失', 502);
   const seen = new Set();
   const result = data.config_info_list.filter(c => {
@@ -229,8 +229,8 @@ async function models(account) {
 /**
  * 仅聚合积分权益，保留原始小数；尚无用量记录的积分包按已用零计算。
  */
-async function quota(account) {
-  const data = await post(UG, '/trae/api/v2/pay/ide_user_ent_usage', account, {}, 'ug');
+async function quota(account, { signal } = {}) {
+  const data = await post(UG, '/trae/api/v2/pay/ide_user_ent_usage', account, {}, 'ug', signal);
   if (!Array.isArray(data.user_entitlement_pack_list)) throw new ApiError('Trae 响应缺少权益包列表', 502);
   // 免费订阅等非积分权益也在列表中，不能因它们缺少 credits_limit 而中断整次查询。
   const packages = data.user_entitlement_pack_list.filter(pack => pack?.entitlement_base_info?.quota?.credits_limit !== undefined).map(pack => {

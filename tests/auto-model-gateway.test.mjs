@@ -562,6 +562,28 @@ test('unified gateway switches both ways across Codex before output only', async
   assert.deepEqual(seen,['native','codex','codex','native','codex']);
 });
 
+test('native Codex Responses can fall back before output, never after generation or on the dedicated base', async t => {
+  let started=false, otherCalls=0;
+  const provider={...disconnectedCodex(),snapshot:async()=>({accounts:[],models:[{id:'codex/shared',availableAccounts:1}]}),
+    responses:async ({body,onFirstOutput})=>{
+      assert.equal(body.input,'Hi');
+      assert.equal(body.messages,undefined);
+      if(started)onFirstOutput();
+      throw Object.assign(Error('rejected'),{status:502});
+    }};
+  const {request}=await setup(t,()=>{
+    otherCalls++;
+    return completion('fallback answer');
+  },{poolAccounts:[source('cn')],codexProvider:provider});
+  await request(healthPath,{defaultPlatform:'codex'},'PATCH');
+  const body={model:'Klee/shared',input:'Hi'};
+  assert.match((await request('/v1/responses',body)).text,/fallback answer/);
+  assert.equal((await request('/codex/v1/responses',body)).status,502);
+  started=true;
+  assert.equal((await request('/v1/responses',body)).status,502);
+  assert.equal(otherCalls,1);
+});
+
 test('output categories never gate multimodal input or model routing', async t => {
   const { newApiMetadata, newApiArchive } = await import('../frontend/src/modules/newapi-metadata.ts');
   const models = ['deepseek-v4.1-flash', 'glm-4.6v', 'kimi-k2.5', 'hunyuan-image-alpha', 'hunyuan-image-alpha-edit', 'kling-video-v3', 'minimax-video-h3'].map(id => ({ id }));

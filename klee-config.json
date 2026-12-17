@@ -1,5 +1,7 @@
 {
   "chatConcurrency": 0,
+  "poolQueryConcurrency": 10,
+  "poolRefreshIntervalSeconds": 15,
   "chatRequestMaxMiB": 32,
   "workbuddy": {
     "port": 18791

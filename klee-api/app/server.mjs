@@ -14,6 +14,8 @@ import {ApiError,json,readBody,sessionRevoked,upstreamUnauthorized} from './http
 import {relayCompletion} from './stream.mjs';
 import {responsesRequest} from './responses.mjs';
 import {createPool} from './pool.mjs';
+import {mapAccounts} from './concurrency.mjs';
+import {isUpstreamModelId} from './gateway-models.mjs';
 import {checkinTarget,checkinFailure} from './checkin.mjs';
 import workbuddy from '../Klee-workbuddy-web/provider.mjs';
 import trae from '../Klee-trae-web/provider.mjs';
@@ -34,7 +36,8 @@ export async function createService({platform,base=root,adapter=adapters[platfor
   }
   const pending=new Map(),refreshing=new Map();let checking=false,modelCache=null,callbackAvailable=false;
   const renewedShortTokens=new Map();
-  const pool=createPool({platform,store,adapter,fresh,chatConcurrency:config.chatConcurrency});
+  const pool=createPool({platform,store,adapter,fresh,chatConcurrency:config.chatConcurrency,
+    poolQueryConcurrency:config.poolQueryConcurrency,poolRefreshIntervalSeconds:config.poolRefreshIntervalSeconds});
   const origins=new Set(Object.values(config.ports).flatMap(p=>['http://127.0.0.1:'+p,'http://localhost:'+p]));
   if(process.env.KLEE_DEV_ORIGIN==='http://127.0.0.1:15173')origins.add(process.env.KLEE_DEV_ORIGIN);
   const token=req=>/^Bearer /i.test(req.headers.authorization||'')?req.headers.authorization.slice(7):'';
@@ -144,16 +147,6 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     }
   }
 
-  /** 每个平台最多并发处理三个账号；保留结果顺序，所有任务结束前不释放批次锁。 */
-  async function mapAccounts(accounts,read){
-    const rows=new Array(accounts.length);let next=0;
-    const workers=await Promise.allSettled(Array.from({length:Math.min(3,accounts.length)},async()=>{
-      while(next<accounts.length){const index=next++;rows[index]=await read(accounts[index]);}
-    }));
-    const failed=workers.find(worker=>worker.status==='rejected');
-    if(failed)throw failed.reason;
-    return rows;
-  }
   const mapAccountReads=read=>mapAccounts(store.list(),read);
 
   const checkinReads=new Map();
@@ -376,7 +369,11 @@ export async function createService({platform,base=root,adapter=adapters[platfor
         if(req.method==='PATCH'&&!action){await store.patch(uid,await readBody(req,4096));modelCache=null;pool.invalidate(uid);return json(res,200,{ok:true});}
         if(req.method==='DELETE'&&!action){await store.remove(uid);renewedShortTokens.delete(uid);modelCache=null;pool.invalidate(uid);return json(res,200,{ok:true});}
       }
-      if(req.method==='GET'&&path==='/api/pool')return json(res,200,await pool.snapshot({force:url.searchParams.get('refresh')==='1'}));
+      if(req.method==='GET'&&path==='/api/pool'){
+        const model=url.searchParams.get('model');
+        if(model!==null&&!isUpstreamModelId(model))throw new ApiError('无效的号池模型 ID',400,'invalid_model');
+        return json(res,200,await pool.snapshot({force:url.searchParams.get('refresh')==='1',model}));
+      }
       if(req.method==='POST'&&path==='/api/pool/chat/completions'){
         poolRequest=true;
         // The gateway already checks the public request limit. Allow room for the routing envelope and model ID rewrite.
@@ -449,9 +446,12 @@ export async function createService({platform,base=root,adapter=adapters[platfor
     async listen(){
       if(callbackServer){try{await listen(callbackServer,18080);callbackAvailable=true;}catch{callbackAvailable=false;}}
       try{await listen(server,port);}catch(error){if(callbackServer?.listening)callbackServer.close();throw error;}
+      pool.start();
     },
     async close(){
+      const closing=pool.close();
       await Promise.all([server,callbackServer].filter(s=>s?.listening).map(s=>new Promise(r=>{s.closeAllConnections();s.close(r);})));
+      await closing;
     },
   };
 }

@@ -8,6 +8,8 @@ import {codexPoolAccount,codexQuotaWindows,selectCodexRateLimits} from './quota.
 import {createConcurrencyLimiter} from '../app/concurrency.mjs';
 import {defaultChatConcurrency,defaultImageConcurrency} from '../app/config.mjs';
 import {normalizeCodexChat} from './chat-request.mjs';
+import {chatRequest,responsesRequest} from './responses-request.mjs';
+import {createResponsesClient} from './responses-client.mjs';
 
 const imageModel='codex/image-generation',maxImageBytes=32*1024*1024;
 const bad=message=>new ApiError(message,400,'codex_invalid_request');
@@ -36,7 +38,8 @@ function checkedImage(value){
 }
 function within(root,file){const target=realpathSync(file),parent=realpathSync(root),path=relative(parent,target);if(!path||path.startsWith('..')||isAbsolute(path)||!statSync(target).isFile()||statSync(target).size>maxImageBytes)throw Error();return target;}
 
-export function createCodexProvider({base,executable,home,chatConcurrency=defaultChatConcurrency,imageConcurrency=defaultImageConcurrency,runtime=createCodexRuntime({base,executable,home,chatConcurrency,imageConcurrency}),timeoutMs=300000}={}) {
+export function createCodexProvider({base,executable,home,chatConcurrency=defaultChatConcurrency,imageConcurrency=defaultImageConcurrency,runtime=createCodexRuntime({base,executable,home,chatConcurrency,imageConcurrency}),timeoutMs=300000,textTransport='responses',fetchResponses}={}) {
+  const direct=createResponsesClient(runtime,fetchResponses);
   let loginState=null,authChanging=false,closed=false,startingLogin=false,warmup=null;
   const slots=createConcurrencyLimiter({limit:chatConcurrency,code:'codex_concurrency_limit'});
   const images=createConcurrencyLimiter({limit:imageConcurrency,code:'codex_image_concurrency_limit',message:`GPT 生图并发已达到配置上限 ${imageConcurrency}，请稍后重试`});
@@ -198,6 +201,17 @@ export function createCodexProvider({base,executable,home,chatConcurrency=defaul
       throw signal.aborted?abortError(signal):error;
     }finally{stop();stopTools();signal.removeEventListener('abort',abort);if(!image||!success)await runtime.request('thread/unsubscribe',{threadId},{timeout:5000}).catch(()=>{});}
   }
+  function native(options,convert) {
+    const {body,signal,onFirstOutput,metadata}=options;
+    const request=convert(body);
+    return execute(async (current,started)=>{
+      // The pool has already matched this exact account and model.
+      const model=metadata || (await listModels(current)).find(row=>row.id===body.model);
+      if(!model || model.id!==body.model)throw new ApiError('此账号没有该 Codex 模型',404,'codex_model_unavailable');
+      if(request.reasoning?.effort && model.supportedReasoningEfforts && !model.supportedReasoningEfforts.includes(request.reasoning.effort))throw bad('所选 Codex 模型不支持此 reasoning effort');
+      return waitFor(direct(request,{...options,signal:current,onFirstOutput:()=>{started();onFirstOutput?.();}}),current);
+    },signal);
+  }
   async function chat({body,signal,onDelta,onReasoning,onToolCall,onFirstOutput}={}){
     const request=normalizeCodexChat(body);
     return execute((current,started)=>runTurn({...request,signal:current,onDelta,onReasoning,onToolCall,onFirstOutput:()=>{started();onFirstOutput?.();}}),signal);
@@ -240,7 +254,11 @@ export function createCodexProvider({base,executable,home,chatConcurrency=defaul
     const available=account?.status==='ready'&&!account.quotaError&&!account.modelsError;
     return {accounts:account?[account]:[],models:account?state.models.map(model=>({...model,availableAccounts:available?1:0})):[],error:state.error?.message||null};
   }
-  return {status,login,cancelLogin,logout,chat,image,snapshot,
+  return {status,login,cancelLogin,logout,image,snapshot,
+    ...(textTransport==='app-server'?{chat}:{
+      chat:options=>native(options,chatRequest),
+      responses:options=>native(options,responsesRequest),
+    }),
     identity(){
       try{const file=join(runtime.home,'auth.json');if(statSync(file).size>1024*1024)return null;const auth=JSON.parse(readFileSync(file,'utf8')),id=auth.tokens?.account_id;if(typeof id==='string'&&id)return createHash('sha256').update(id).digest('hex');}catch{}
       return null;

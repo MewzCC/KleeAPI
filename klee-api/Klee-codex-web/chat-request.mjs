@@ -5,7 +5,7 @@ const maxImageBytes = 8 * 1024 * 1024;
 const bad = message => new ApiError(message, 400, 'codex_invalid_request');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-/** Compatibility fields: app-server cannot enforce an output token cap. */
+/** Both Codex transports accept these compatibility fields without a hard cap. */
 export function codexTokenLimits(body, names = ['max_tokens','max_completion_tokens']) {
   const ignored = [];
   for (const name of names) {
@@ -147,7 +147,7 @@ function content(value, role, {empty = false} = {}) {
   });
 }
 
-function normalizeTools(value) {
+function normalizeTools(value, native = false) {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > 128) throw bad('tools 必须是最多 128 项的 function 工具数组');
   const names = new Set();
@@ -159,7 +159,7 @@ function normalizeTools(value) {
     name(fn.name,'tool.function.name');
     if (names.has(fn.name)) throw bad('tool.function.name 不能重复');
     names.add(fn.name);
-    if (fn.strict !== undefined && fn.strict !== false) throw bad('当前 Codex 动态工具不支持 strict 约束');
+    if (fn.strict !== undefined && (typeof fn.strict !== 'boolean' || (!native && fn.strict))) throw bad('当前 Codex 动态工具不支持 strict 约束');
     const description = fn.description === undefined ? '' : text(fn.description,'tool description',{empty:true,limit:32000});
     return {type:'function',name:fn.name,description,inputSchema:checkSchema(fn.parameters,'tool parameters')};
   });
@@ -194,8 +194,8 @@ function turnOptions(body) {
 }
 
 /** Translate caller-owned Chat Completions data into isolated app-server inputs. */
-export function normalizeCodexChat(body) {
-  fields(body,['model','messages','stream','stream_options','tools','tool_choice','reasoning_effort','reasoning','response_format','user','max_tokens','max_completion_tokens'],'Codex 请求');
+export function normalizeCodexChat(body, {native = false} = {}) {
+  fields(body,['model','messages','stream','stream_options','tools','tool_choice','reasoning_effort','reasoning','response_format','user','max_tokens','max_completion_tokens',...(native ? ['parallel_tool_calls'] : [])],'Codex 请求');
   codexTokenLimits(body);
   checkJson(body);
   if (typeof body.model !== 'string' || !/^codex\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/.test(body.model) || body.model === 'codex/image-generation') throw bad('需要有效的 Codex 对话模型');
@@ -205,7 +205,8 @@ export function normalizeCodexChat(body) {
     if (typeof body.stream_options.include_usage !== 'boolean') throw bad('仅支持 stream_options.include_usage 布尔值');
   }
   if (body.user !== undefined) text(body.user,'user',{limit:256});
-  let tools = normalizeTools(body.tools);
+  if (body.parallel_tool_calls !== undefined && typeof body.parallel_tool_calls !== 'boolean') throw bad('parallel_tool_calls 必须是布尔值');
+  let tools = normalizeTools(body.tools, native);
   if (body.tool_choice !== undefined && !['none','auto'].includes(body.tool_choice)) throw bad('当前 Codex 仅支持 tool_choice=auto 或 none，无法保证 required 或指定工具');
   if (body.tool_choice === 'none') tools = [];
   const options = turnOptions(body);
@@ -259,3 +260,5 @@ export function normalizeCodexChat(body) {
   if (pending.size) throw bad('缺少工具调用结果');
   return {model:body.model.slice(6),history,input,tools,turnOptions:options};
 }
+
+export {fields, checkJson, checkSchema, image, name, text, turnOptions};

@@ -431,17 +431,17 @@ export async function createGateway({
   }
 
   /** 快照按平台独立过期；失败清空旧资格，避免继续使用过期的正余额。 */
-  async function snapshot(platform, force) {
+  async function snapshot(platform, force, model) {
     let entry = snapshots.get(platform);
-    if (entry?.pending) {
+    while (entry?.pending) {
       await entry.pending;
-      if (!force) return entry;
+      if (!force && (!entry.onlyModel || entry.onlyModel === model)) return entry;
+      entry = snapshots.get(platform);
     }
-    if (!force && entry && Date.now() - entry.at < 15000) return entry;
-    if (!entry) {
-      entry = { at: 0, accounts: [], error: null };
-      snapshots.set(platform, entry);
-    }
+    // 每个平台只保留一份快照。定向结果不能被其他模型、别名或完整目录复用。
+    if (!force && entry && (!entry.onlyModel || entry.onlyModel === model) && Date.now() - entry.at < 15000) return entry;
+    entry = { at: 0, accounts: [], error: null, onlyModel: model };
+    snapshots.set(platform, entry);
     entry.pending = (async () => {
       const controller = new AbortController();
       controllers.add(controller);
@@ -449,7 +449,7 @@ export async function createGateway({
       try {
         const response = await call(
           platform,
-          "/api/pool?refresh=" + (force ? "1" : "0"),
+          "/api/pool?refresh=" + (force ? "1" : "0") + (model ? "&model=" + encodeURIComponent(model) : ""),
           { signal: controller.signal },
         );
         if (!response.ok) {
@@ -469,6 +469,7 @@ export async function createGateway({
             502,
             "invalid_platform_response",
           );
+        if (!data.partial) entry.onlyModel = undefined;
         entry.accounts = data.accounts
           .filter(
             (a) =>
@@ -522,11 +523,11 @@ export async function createGateway({
     return entry;
   }
 
-  async function catalog(force = false) {
+  async function catalog(force = false, model) {
     const entries = await Promise.all(
       Object.keys(platforms).map(async (platform) => ({
         platform,
-        ...(await snapshot(platform, force)),
+        ...(await snapshot(platform, force, model)),
       })),
     );
     const external = custom.accounts();
@@ -703,7 +704,7 @@ export async function createGateway({
 
   // Codex uses a separate Responses protocol. Decide before translating the body.
   async function resolveRoute(id) {
-    const data = await catalog();
+    const data = await catalog(false, id.slice('Klee/'.length));
     const native = data.canonical.get(id);
     const ready = native?.candidates.some(c => hasSlot(c) && (qoderModelCooldowns.get(routeKey(c)) ?? 0) <= Date.now());
     if (ready && modelHealth.primary(id) !== 'codex') return { data };

@@ -53,7 +53,13 @@ export async function requestJSON(url, options = {}) {
   if (!response.ok) {
     // 上游原文只留在本地错误对象上用于判断原因，对外仍沿用固定的简短消息。
     const detail = await upstreamErrorDetail(response);
-    throw new ApiError('上游返回 HTTP ' + response.status, response.status, 'upstream_http_error', detail);
+    const error = new ApiError('上游返回 HTTP ' + response.status, response.status, 'upstream_http_error', detail);
+    if (response.status === 429) {
+      const retry = response.headers.get('retry-after');
+      const seconds = /^\d+$/.test(retry) ? Number(retry) : Math.ceil((Date.parse(retry) - Date.now()) / 1000);
+      if (Number.isSafeInteger(seconds) && seconds > 0) error.retryAfterSeconds = seconds;
+    }
+    throw error;
   }
   const reader=response.body.getReader(); let size=0; const chunks=[];
   try { for (;;) { const {done,value}=await reader.read(); if(done)break;size+=value.length;if(size>8*1024*1024)throw new ApiError('平台响应过大',502);chunks.push(value); } }

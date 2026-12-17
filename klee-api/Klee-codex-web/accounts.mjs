@@ -134,31 +134,53 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
     entry(uid);if(typeof enabled!=='boolean')throw new ApiError('enabled 必须为布尔值',400,'codex_invalid_request');
     persist(entries.map(row=>row.uid===uid?{...row,enabled}:row));return {ok:true};
   });}
-  async function run(kind,{body,signal,onDelta,onReasoning,onToolCall,onFirstOutput,onAccount}={}){
-    if(closed)throw new ApiError('GPT 号池已关闭',503,'codex_runtime_closed');if(signal?.aborted)throw canceled(signal);
-    const image=kind==='image',release=(image?images:slots).acquire();let selected;
-    try{
-      let states;
-      do{states=await waitFor(collect(),signal);}while(states.some(row=>row[quotaVersion]!== (versions.get(row.uid)||0)));
-      if(signal?.aborted)throw canceled(signal);
-      if(!states.some(row=>row.connected))throw new ApiError('请先添加并登录 ChatGPT 账号',401,'codex_login_required');
-      if(typeof body?.model!=='string')throw new ApiError('需要 Codex 模型 ID',400,'codex_invalid_request');
-      selected=states.filter(row=>eligible(row)&&row.models.some(model=>model.id===body.model)&&(image||chatConcurrency===0||(textBusy.get(row.uid)||0)<chatConcurrency))
-        .sort((left,right)=>(busy.get(left.uid)||0)-(busy.get(right.uid)||0)||(turns.get(left.uid)||0)-(turns.get(right.uid)||0))[0];
-      if(!selected)throw new ApiError('GPT 号池没有具备所选模型权限和可用额度的已启用账号',503,'codex_no_available_account');
-      busy.set(selected.uid,(busy.get(selected.uid)||0)+1);turns.set(selected.uid,++sequence);
-      if(!image)textBusy.set(selected.uid,(textBusy.get(selected.uid)||0)+1);
-      onAccount?.({uid:selected.uid,nickname:selected.account?.email||selected.uid});
-      return await provider(entry(selected.uid))[kind]({body,signal,onDelta,onReasoning,onToolCall,onFirstOutput});
-    }catch(error){
-      if(selected&&['codex_quota_exhausted','codex_login_required'].includes(error.code))restricted.set(selected.uid,{until:clock()+30000,message:error.message});
-      throw error;
-    }finally{
-      if(selected){const count=(busy.get(selected.uid)||1)-1;if(count)busy.set(selected.uid,count);else busy.delete(selected.uid);if(!image){const texts=(textBusy.get(selected.uid)||1)-1;if(texts)textBusy.set(selected.uid,texts);else textBusy.delete(selected.uid);}invalidate(selected.uid);}
-      release();
-    }
+  function decrement(map,uid){
+    const count=(map.get(uid)||1)-1;
+    if(count)map.set(uid,count);else map.delete(uid);
   }
-  return {status,snapshot,login,cancelLogin,logout,setEnabled,chat:options=>run('chat',options),image:options=>run('image',options),
+  const retryable=new Set(['codex_login_required','codex_permission_denied','codex_quota_exhausted',
+    'codex_upstream_error','upstream_unavailable','codex_invalid_response','codex_empty_response']);
+
+  async function run(kind,{body,signal,onDelta,onReasoning,onToolCall,onFirstOutput,onAccount,onEvent}={}){
+    if(closed)throw new ApiError('GPT 号池已关闭',503,'codex_runtime_closed');
+    if(signal?.aborted)throw canceled(signal);
+    if(typeof body?.model!=='string')throw new ApiError('需要 Codex 模型 ID',400,'codex_invalid_request');
+    const image=kind==='image',release=(image?images:slots).acquire();
+    let generated=false,previous;
+    const started=()=>{if(!generated){generated=true;onFirstOutput?.();}};
+    try{
+      for(let attempt=1;attempt<=2;attempt++){
+        let states;
+        do{states=await waitFor(collect(),signal);}while(states.some(row=>row[quotaVersion]!== (versions.get(row.uid)||0)));
+        if(signal?.aborted)throw canceled(signal);
+        if(!states.some(row=>row.connected))throw new ApiError('请先添加并登录 ChatGPT 账号',401,'codex_login_required');
+        const candidates=states.filter(row=>row.uid!==previous?.uid&&eligible(row)&&row.models.some(model=>model.id===body.model)
+          &&(image||chatConcurrency===0||(textBusy.get(row.uid)||0)<chatConcurrency));
+        candidates.sort((left,right)=>(busy.get(left.uid)||0)-(busy.get(right.uid)||0)||(turns.get(left.uid)||0)-(turns.get(right.uid)||0));
+        const selected=candidates[0];
+        if(!selected)throw previous?.error || new ApiError('GPT 号池没有具备所选模型权限和可用额度的已启用账号',503,'codex_no_available_account');
+        const {uid}=selected,client=provider(entry(uid));
+        busy.set(uid,(busy.get(uid)||0)+1);
+        turns.set(uid,++sequence);
+        if(!image)textBusy.set(uid,(textBusy.get(uid)||0)+1);
+        try{
+          onAccount?.({uid,nickname:selected.account?.email||uid,attempt});
+          const metadata=selected.models.find(model=>model.id===body.model);
+          return await client[kind]({body,signal,metadata,onDelta,onReasoning,onToolCall,onFirstOutput:started,onEvent});
+        }catch(error){
+          if(['codex_quota_exhausted','codex_login_required'].includes(error.code))restricted.set(uid,{until:clock()+30000,message:error.message});
+          // Only a native text request that has not started output may switch once.
+          if(image || !client.responses || attempt===2 || candidates.length<2 || generated || signal?.aborted || closed || !retryable.has(error.code))throw error;
+          previous={uid,error};
+        }finally{
+          decrement(busy,uid);
+          if(!image)decrement(textBusy,uid);
+          invalidate(uid);
+        }
+      }
+    }finally{release();}
+  }
+  return {status,snapshot,login,cancelLogin,logout,setEnabled,chat:options=>run('chat',options),responses:options=>run('responses',options),image:options=>run('image',options),
     async close(){closed=true;await Promise.all([imageCleanup.close(),...[...providers.values()].map(value=>value.close())]);},
   };
 }

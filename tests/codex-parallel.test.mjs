@@ -15,7 +15,7 @@ async function setup(t,options={}){
   if(method==='turn/interrupt'){running.delete(params.threadId);runtime.emit('turn/completed',{threadId:params.threadId,turn:{id:params.turnId,status:'interrupted'}});}
   return result;
  };
- const provider=createCodexProvider({base,runtime,timeoutMs:5000,...options});t.after(async()=>{await provider.close();await rm(base,{recursive:true,force:true});});
+ const provider=createCodexProvider({textTransport:'app-server',base,runtime,timeoutMs:5000,...options});t.after(async()=>{await provider.close();await rm(base,{recursive:true,force:true});});
  function finish(threadId){const turn=running.get(threadId);assert.ok(turn);if(turn.image)runtime.emit('item/completed',{threadId,item:{type:'imageGeneration',id:'img-'+threadId,status:'completed',result:png}});else runtime.emit('item/agentMessage/delta',{threadId,delta:turn.text});runtime.emit('turn/completed',{threadId,turn:{id:turn.turnId,status:'completed'}});running.delete(threadId);}
  const hold=promise=>{promise.catch(()=>{});return promise};
  return {provider,runtime,running,finish,hold,resets:()=>resets};

@@ -22,7 +22,7 @@ async function setup(t,{entries=[{uid:a,enabled:true},{uid:b,enabled:true}],lega
    if(method==='account/logout')data.connected=false;
    runtime.mode=data.mode;return original(method,params,opts);
   };
-  const provider=createCodexProvider({...options,runtime,timeoutMs:1000});profiles.set(options.uid,{data,runtime,provider});return provider;
+  const provider=createCodexProvider({textTransport:'app-server',...options,runtime,timeoutMs:1000});profiles.set(options.uid,{data,runtime,provider});return provider;
  };
  const pool=createCodexPool({base,providerFactory:factory,chatConcurrency,clock});t.after(async()=>{await pool.close();await rm(base,{recursive:true,force:true})});
  await pool.status();return {pool,profiles,base,home,homes,factory};

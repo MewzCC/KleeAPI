@@ -24,7 +24,8 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
     return {...value,models,imageGeneration:models.some(m=>m.id==='Klee/image-generation')};
   };
   async function completion(req,res,body,image=false,responses=false,routing,firstOutputMs=timeoutMs){
-    const requestBody=responses?codexResponsesRequest(body):body;
+    const native=responses && typeof provider.responses==='function';
+    const requestBody=responses&&!native?codexResponsesRequest(body):body;
     if (image && body?.model !== 'Klee/image-generation') throw new ApiError('生图需要 Klee/image-generation',400,'codex_invalid_request');
     const upstreamBody={...requestBody,model:typeof body?.model==='string'?body.model.replace(/^Klee\//,'codex/'):body?.model};
     if (!image) {
@@ -33,7 +34,7 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
         res.setHeader('X-Klee-Ignored-Parameters',ignored.join(', '));
         res.setHeader('X-Klee-Token-Limit-Supported','false');
       }
-      delete upstreamBody.max_tokens;delete upstreamBody.max_completion_tokens;
+      if(!responses){delete upstreamBody.max_tokens;delete upstreamBody.max_completion_tokens;}
     }
     const controller=new AbortController();controllers.add(controller);
     const timer=setTimeout(()=>controller.abort(new ApiError('Codex 请求超时，未自动重试',504,'codex_timeout')),Math.max(1,firstOutputMs));
@@ -43,18 +44,32 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
     const id='chatcmpl-'+randomUUID(),created=Math.floor(Date.now()/1000),started=performance.now(),recordVersion=usageLog.recordVersion();
     const record={id:randomUUID(),startedAt:Date.now(),model:String(body?.model||'').slice(0,256),upstreamModel:image?null:String(upstreamBody.model||'').slice(6),platform:'codex',region:null,account:null,stream:!image&&body.stream===true,attempts:1,status:'success',httpStatus:200,errorCode:null};
     let usage;
-    const onAccount=account=>{record.account=String(account.nickname||account.uid).replace(/[\x00-\x1f\x7f]/g,' ').slice(0,240);};
+    const onAccount=account=>{
+      record.account=String(account.nickname||account.uid).replace(/[\x00-\x1f\x7f]/g,' ').slice(0,240);
+      record.attempts=account.attempt||1;
+    };
     const frame=data=>{
       if(controller.signal.aborted)throw controller.signal.reason;
       if(!res.headersSent)res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','Connection':'keep-alive'});
       res.write('data: '+JSON.stringify({id,object:'chat.completion.chunk',created,model:body.model,...data})+'\n\n');
     };
-    const response=responses?createCodexResponse({model:body.model,...(record.stream?{emit:event=>{
+    let responseId,sequence=0;
+    const emit=event=>{
       if(controller.signal.aborted)throw controller.signal.reason;
+      if(event.response?.id)responseId=event.response.id;
+      sequence=event.sequence_number+1;
       if(!res.headersSent)res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','Connection':'keep-alive'});
       res.write('event: '+event.type+'\ndata: '+JSON.stringify(event)+'\n\n');
-    }}:{})}):null;
+    };
+    const response=responses&&!native?createCodexResponse({model:body.model,...(record.stream?{emit}:{})}):null;
     try{
+      if(native){
+        const result=await provider.responses({body:upstreamBody,signal:controller.signal,onAccount,onFirstOutput,onEvent:record.stream?emit:undefined});
+        controller.signal.throwIfAborted();
+        usage=result.usage;
+        if(record.stream){res.end();return;}
+        return json(res,200,result.response);
+      }
       let textSent=false,reasoningSent=false;
       const sentTools=new Set();
       const onToolCall=tool=>{
@@ -84,6 +99,11 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
       return json(res,200,{id,object:'chat.completion',created,model:body.model,choices:[{index:0,message:{role:'assistant',content:result.text||null,...(toolCalls.length?{tool_calls:toolCalls}:{}),...(result.reasoning?{reasoning_content:result.reasoning}:{})},finish_reason:finishReason}],...(usage?{usage}:{})});
     }catch(error){
       record.httpStatus=error instanceof ApiError?error.status:502;record.errorCode=error instanceof ApiError?error.code:'codex_error';record.status=record.httpStatus===499?'canceled':'failed';
+      if(native&&record.stream&&res.headersSent&&!res.destroyed&&!controller.signal.aborted){
+        emit({type:'response.failed',sequence_number:sequence,response:{id:responseId,object:'response',model:body.model,status:'failed',
+          error:{code:record.errorCode,message:error instanceof ApiError?error.message:'Codex 输出中断'}}});
+        res.end();return;
+      }
       if(response&&record.stream&&res.headersSent&&!res.destroyed&&!controller.signal.aborted){response.fail(error);res.end();return;}
       throw error;
     }finally{

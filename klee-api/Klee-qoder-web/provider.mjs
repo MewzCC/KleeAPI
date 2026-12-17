@@ -324,11 +324,12 @@ async function refresh(account, { deviceOnly = false } = {}) {
 }
 
 /** 模型目录只采用该账号实际启用的项目，不提供虚构静态模型。 */
-async function listing(account) {
+async function listing(account, signal) {
   const url = site(account.region).api + "/algo/api/v2/model/list?Encode=1";
   const data = business(
     await requestJSON(url, {
       headers: cosyHeaders(url, account),
+      signal,
       timeout: 15000,
     }),
   );
@@ -347,8 +348,8 @@ async function listing(account) {
   if (!result.size) throw new ApiError("Qoder 未返回该账号的可用模型", 502);
   return [...result.values()];
 }
-async function models(account) {
-  return (await listing(await normalize(account))).map((m) => ({
+async function models(account, { signal } = {}) {
+  return (await listing(await normalize(account), signal)).map((m) => ({
     id: m.key,
     ...modelHints(m),
     name: m.display_name || m.key,
@@ -375,11 +376,12 @@ function accountHeaders(account, identity = {}) {
 }
 
 /** 合并积分池；缺少余额字段时保留 null，避免把未知额度显示为零。 */
-async function quota(account) {
+async function quota(account, { signal } = {}) {
   account = await normalize(account);
   const env = business(
     await requestJSON(site(account.region).openapi + "/sash/api/v2/me/usage", {
       headers: accountHeaders(account),
+      signal,
       timeout: 20000,
     }),
   );

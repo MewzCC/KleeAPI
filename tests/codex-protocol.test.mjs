@@ -4,20 +4,24 @@ import {mkdtemp,rm,mkdir,writeFile} from 'node:fs/promises';import {join} from '
 import {createCodexRuntime} from '../klee-api/Klee-codex-web/runtime.mjs';import {createCodexProvider} from '../klee-api/Klee-codex-web/provider.mjs';
 import {codexUpstream,offlineModel} from './fixtures/codex-upstream.mjs';import {png} from './fixtures/codex-provider.mjs';
 
+// The isolated input tool moved to message_user in Codex 0.178.
+const inputTools=['functions.request_user_input','message_user.request_user_input'];
+
 test('official Codex runtime: text/image tools, image bytes, local path rejection and unavailable command handler',{skip:process.env.KLEE_CODEX_PROTOCOL_TEST!=='1',timeout:60000},async t=>{
  const base=await mkdtemp(join(tmpdir(),'klee-codex-protocol-'));const upstream=await codexUpstream(base);
- const runtime=createCodexRuntime({base,rpcFactory:upstream.rpcFactory});const provider=createCodexProvider({base,runtime,timeoutMs:15000,chatConcurrency:3,imageConcurrency:1});
+ const runtime=createCodexRuntime({base,rpcFactory:upstream.rpcFactory});const provider=createCodexProvider({textTransport:'app-server',base,runtime,timeoutMs:15000,chatConcurrency:3,imageConcurrency:1});
  t.after(async()=>{await provider.close();await upstream.close();await rm(base,{recursive:true,force:true});});
  await mkdir(runtime.home,{recursive:true});await writeFile(join(runtime.home,'models_cache.json'),JSON.stringify({models:[offlineModel]}));
  const body={model:'codex/gpt-klee-probe',messages:[{role:'system',content:'Be brief'},{role:'user',content:'hello'}]};
  assert.equal((await provider.chat({body})).text,'Hello');
- assert.deepEqual(upstream.state.tools.at(-1),['functions.request_user_input']);
+ assert.equal(upstream.state.tools.at(-1).length,1);
+ assert.ok(inputTools.includes(upstream.state.tools.at(-1)[0]));
  upstream.state.mode='image';
  let generated;try{generated=await provider.image({body:{model:'codex/image-generation',prompt:'A red dot'}});}catch(error){t.diagnostic(JSON.stringify(upstream.state));throw error;}
  assert.equal(generated.data[0].b64_json,png);
  assert.equal(upstream.state.imageRequests,1);
  assert.ok(upstream.state.tools.some(tools=>tools.includes('image_gen.imagegen')));
- assert.ok(upstream.state.tools.every(tools=>tools.every(name=>['functions.request_user_input','image_gen.imagegen'].includes(name))));
+ assert.ok(upstream.state.tools.every(tools=>tools.every(name=>[...inputTools,'image_gen.imagegen'].includes(name))));
  upstream.state.mode='outside';
  await assert.rejects(provider.image({body:{model:'codex/image-generation',prompt:'A red dot'}}),error=>error.code==='codex_image_missing');
  assert.equal(upstream.state.imageRequests,1,'A task-external reference never reaches the image backend');
@@ -55,7 +59,7 @@ test('official Codex multi-account pool isolates native homes, quotas and simult
   const profile=join(home,'accounts',ids[i]);await mkdir(profile,{recursive:true});await writeFile(join(profile,'models_cache.json'),JSON.stringify({models:[offlineModel]}));
  }
  const pool=createCodexPool({base,providerFactory:options=>{
-  const runtime=createCodexRuntime({...options,rpcFactory:upstreams[ids.indexOf(options.uid)].rpcFactory});homes.push(runtime.home);return createCodexProvider({...options,runtime,timeoutMs:15000});
+  const runtime=createCodexRuntime({...options,rpcFactory:upstreams[ids.indexOf(options.uid)].rpcFactory});homes.push(runtime.home);return createCodexProvider({textTransport:'app-server',...options,runtime,timeoutMs:15000});
  }});
  t.after(async()=>{await pool.close();for(const upstream of upstreams)await upstream.close();await rm(base,{recursive:true,force:true});});
  const status=await pool.status();assert.equal(new Set(homes).size,2);assert.deepEqual(status.accounts.map(row=>row.quotaWindows.fiveHour.remainingPercent),[80,20]);
@@ -71,7 +75,7 @@ test('official Codex multi-account pool isolates native homes, quotas and simult
 
 test('official Codex runtime hands caller tools back and forwards tool results, inline images and output schemas',{skip:process.env.KLEE_CODEX_PROTOCOL_TEST!=='1',timeout:30000},async t=>{
  const base=await mkdtemp(join(tmpdir(),'klee-native-client-tool-')),upstream=await codexUpstream(base);
- const runtime=createCodexRuntime({base,rpcFactory:upstream.rpcFactory}),provider=createCodexProvider({base,runtime,timeoutMs:15000});
+ const runtime=createCodexRuntime({base,rpcFactory:upstream.rpcFactory}),provider=createCodexProvider({textTransport:'app-server',base,runtime,timeoutMs:15000});
  t.after(async()=>{await provider.close();await upstream.close();await rm(base,{recursive:true,force:true});});
  await mkdir(runtime.home,{recursive:true});await writeFile(join(runtime.home,'models_cache.json'),JSON.stringify({models:[offlineModel]}));
  const tool={type:'function',function:{name:'lookup',description:'Look up an offline fixture value',parameters:{type:'object',properties:{key:{type:'string'}},required:['key'],additionalProperties:false}}};
@@ -109,13 +113,13 @@ test('official Codex runtime hands caller tools back and forwards tool results, 
  assert.equal(/[\\/]\.agents[\\/]skills/.test(hostInstructions),false,'Personal skill inventory must not enter the model context');
  t.diagnostic('Native usage: '+JSON.stringify({handoff:handedOff.usage??null,resumed:resumed.usage??null,image:answer.usage??null}));
  t.diagnostic('Native handoff outputs: '+JSON.stringify(upstream.state.outputs));
- assert.ok(upstream.state.tools.every(tools=>tools.every(name=>['functions.request_user_input','functions.lookup'].includes(name))));
+ assert.ok(upstream.state.tools.every(tools=>tools.every(name=>[...inputTools,'functions.lookup'].includes(name))));
  assert.equal(upstream.state.imageRequests,0);assert.deepEqual(upstream.state.externalConnections,[]);
 });
 
 test('official Codex runtime collects delayed parallel caller tools before the model usage boundary',{skip:process.env.KLEE_CODEX_PROTOCOL_TEST!=='1',timeout:30000},async t=>{
  const base=await mkdtemp(join(tmpdir(),'klee-native-tool-batch-')),upstream=await codexUpstream(base);
- const runtime=createCodexRuntime({base,rpcFactory:upstream.rpcFactory}),provider=createCodexProvider({base,runtime,timeoutMs:15000});
+ const runtime=createCodexRuntime({base,rpcFactory:upstream.rpcFactory}),provider=createCodexProvider({textTransport:'app-server',base,runtime,timeoutMs:15000});
  t.after(async()=>{await provider.close();await upstream.close();await rm(base,{recursive:true,force:true});});
  await mkdir(runtime.home,{recursive:true});await writeFile(join(runtime.home,'models_cache.json'),JSON.stringify({models:[offlineModel]}));
  const events=[];
@@ -137,6 +141,6 @@ test('official Codex runtime collects delayed parallel caller tools before the m
  assert.deepEqual(outputs.map(item=>({callId:item.call_id,output:item.output})),[
   {callId:result.toolCalls[0].id,output:'{"value":1}'},{callId:result.toolCalls[1].id,output:'{"value":2}'},
  ]);
- assert.ok(upstream.state.tools.every(tools=>tools.every(name=>['functions.request_user_input','functions.lookup'].includes(name))));
+ assert.ok(upstream.state.tools.every(tools=>tools.every(name=>[...inputTools,'functions.lookup'].includes(name))));
  assert.deepEqual(upstream.state.externalConnections,[]);
 });

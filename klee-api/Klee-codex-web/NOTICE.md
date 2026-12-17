@@ -1,6 +1,6 @@
 # ChatGPT / Codex 本地桥接
 
-本目录为 KleeAPI 的原生 Node.js 实现，使用官方 Codex app-server 的 stdio JSON-RPC 协议。
+本目录为 KleeAPI 的原生 Node.js 实现。文本生成通过 HTTPS 直连 ChatGPT 的 Codex Responses 接口。账号授权、模型目录、额度和生图使用官方 Codex app-server 的 stdio JSON-RPC 协议。
 
 - 官方协议：https://learn.chatgpt.com/docs/app-server
 - 官方运行时：https://github.com/openai/codex
