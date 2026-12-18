@@ -7,6 +7,7 @@ import {isGatewayModelId} from './gateway-models.mjs';
 
 import {codexResponsesRequest,createCodexResponse} from './codex-responses.mjs';
 import {codexTokenLimits} from '../Klee-codex-web/chat-request.mjs';
+import {watchCompletion} from './completion-watch.mjs';
 
 const publicCodexId = id => id.replace(/^codex\//, 'Klee/');
 function publicModels(state){
@@ -17,7 +18,7 @@ function publicModels(state){
 }
 
 /** Codex 使用账号限额窗口，与原有积分号池独立调度。 */
-export function createCodexRoutes({base,executable,chatConcurrency,imageConcurrency,provider=createCodexPool({base,executable,chatConcurrency,imageConcurrency}),usageLog,controllers,lookup=(_req,_res,task)=>task,timeoutMs,maxRequestBytes=32*1024*1024,modelHealth}={}) {
+export function createCodexRoutes({base,executable,chatConcurrency,imageConcurrency,provider=createCodexPool({base,executable,chatConcurrency,imageConcurrency}),usageLog,controllers,lookup=(_req,_res,task)=>task,timeoutMs,idleTimeoutMs,heartbeatIntervalMs,maxRequestBytes=32*1024*1024,modelHealth}={}) {
   const published=async state=>{
     const value=publicModels(state);
     const models=value.models.filter(model=>isGatewayModelId(model.id)&&(!modelHealth||modelHealth.enabled(model.id)));
@@ -37,10 +38,10 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
       if(!responses){delete upstreamBody.max_tokens;delete upstreamBody.max_completion_tokens;}
     }
     const controller=new AbortController();controllers.add(controller);
-    const timer=setTimeout(()=>controller.abort(new ApiError('Codex 请求超时，未自动重试',504,'codex_timeout')),Math.max(1,firstOutputMs));
-    const onFirstOutput=()=>{if(routing)routing.generated=true;clearTimeout(timer);};
-    const abort=()=>controller.abort(new ApiError('客户端已断开',499,'request_canceled'));
-    const close=()=>{if(!res.writableEnded)abort();};req.once('aborted',abort);res.once('close',close);
+    const watch=watchCompletion(req,res,controller,{firstMs:firstOutputMs,idleMs:idleTimeoutMs,
+      stream:!image&&body.stream===true,heartbeat:heartbeatIntervalMs,
+      firstError:()=>new ApiError('Codex 请求超时，未自动重试',504,'codex_timeout')});
+    const onFirstOutput=()=>{if(routing)routing.generated=true;watch.progress();};
     const id='chatcmpl-'+randomUUID(),created=Math.floor(Date.now()/1000),started=performance.now(),recordVersion=usageLog.recordVersion();
     const record={id:randomUUID(),startedAt:Date.now(),model:String(body?.model||'').slice(0,256),upstreamModel:image?null:String(upstreamBody.model||'').slice(6),platform:'codex',region:null,account:null,stream:!image&&body.stream===true,attempts:1,status:'success',httpStatus:200,errorCode:null};
     let usage;
@@ -55,7 +56,7 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
     };
     let responseId,sequence=0;
     const emit=event=>{
-      if(controller.signal.aborted)throw controller.signal.reason;
+      if(controller.signal.aborted&&event.type!=='response.failed')throw controller.signal.reason;
       if(event.response?.id)responseId=event.response.id;
       sequence=event.sequence_number+1;
       if(!res.headersSent)res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','Connection':'keep-alive'});
@@ -64,7 +65,7 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
     const response=responses&&!native?createCodexResponse({model:body.model,...(record.stream?{emit}:{})}):null;
     try{
       if(native){
-        const result=await provider.responses({body:upstreamBody,signal:controller.signal,onAccount,onFirstOutput,onEvent:record.stream?emit:undefined});
+        const result=await provider.responses({body:upstreamBody,signal:controller.signal,onAccount,onFirstOutput,onProgress:watch.progress,onEvent:record.stream?emit:undefined});
         controller.signal.throwIfAborted();
         usage=result.usage;
         if(record.stream){res.end();return;}
@@ -79,7 +80,7 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
         if(response)response.tool(tool);
         else if(record.stream)frame({choices:[{index:0,delta:{tool_calls:[{index,...tool}]},finish_reason:null}]});
       };
-      const result=image?await provider.image({body:upstreamBody,signal:controller.signal,onAccount}):await provider.chat({body:upstreamBody,signal:controller.signal,onAccount,onFirstOutput,onToolCall,
+      const result=image?await provider.image({body:upstreamBody,signal:controller.signal,onAccount}):await provider.chat({body:upstreamBody,signal:controller.signal,onAccount,onFirstOutput,onProgress:watch.progress,onToolCall,
         onDelta:text=>{if(text){onFirstOutput();textSent=true;if(response)response.text(text);else if(record.stream)frame({choices:[{index:0,delta:{content:text},finish_reason:null}]});}},
         onReasoning:text=>{if(text){onFirstOutput();reasoningSent=true;if(response)response.reasoning(text);else if(record.stream)frame({choices:[{index:0,delta:{reasoning_content:text},finish_reason:null}]});}},
       });
@@ -98,16 +99,18 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
       }
       return json(res,200,{id,object:'chat.completion',created,model:body.model,choices:[{index:0,message:{role:'assistant',content:result.text||null,...(toolCalls.length?{tool_calls:toolCalls}:{}),...(result.reasoning?{reasoning_content:result.reasoning}:{})},finish_reason:finishReason}],...(usage?{usage}:{})});
     }catch(error){
+      if(controller.signal.reason instanceof ApiError)error=controller.signal.reason;
       record.httpStatus=error instanceof ApiError?error.status:502;record.errorCode=error instanceof ApiError?error.code:'codex_error';record.status=record.httpStatus===499?'canceled':'failed';
-      if(native&&record.stream&&res.headersSent&&!res.destroyed&&!controller.signal.aborted){
+      const canReport=record.stream&&res.headersSent&&!res.destroyed&&!res.writableEnded&&record.httpStatus!==499;
+      if(native&&canReport){
         emit({type:'response.failed',sequence_number:sequence,response:{id:responseId,object:'response',model:body.model,status:'failed',
           error:{code:record.errorCode,message:error instanceof ApiError?error.message:'Codex 输出中断'}}});
         res.end();return;
       }
-      if(response&&record.stream&&res.headersSent&&!res.destroyed&&!controller.signal.aborted){response.fail(error);res.end();return;}
+      if(response&&canReport){response.fail(error);res.end();return;}
       throw error;
     }finally{
-      clearTimeout(timer);req.off('aborted',abort);res.off('close',close);controllers.delete(controller);
+      watch.finish(record);controllers.delete(controller);
       usageLog.add({...record,durationMs:Math.round(performance.now()-started),...usageFields(usage)},null,null,recordVersion);
     }
   }

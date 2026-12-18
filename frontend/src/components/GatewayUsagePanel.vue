@@ -191,7 +191,14 @@ const autoGroups = computed(() => rankUsageModels(filtered.value.filter(row => i
 const groupUsage = computed(() => summarizeAutoModelUsage(filtered.value, selectedGroup.value))
 const latency = (value: number | null) => value === null ? '—' : value >= 1000
   ? (value / 1000).toFixed(2) + ' s' : value + ' ms'
+const disconnectLabels = {
+  request_aborted: '下游请求中止',
+  response_closed: '下游在响应完成前断开',
+  gateway_abort: '网关取消请求',
+  upstream_cancel: '上游调用取消',
+}
 const routeErrorLabels: Record<string, string> = {
+  upstream_idle_timeout: '模型连续 300 秒无新输出', empty_model_answer: '模型未返回正文、拒答或有效工具调用',
   auto_attempt_timeout: '等待首个有效输出超时', upstream_timeout: '请求超时', invalid_platform_response: '未返回有效内容',
   upstream_stream_error: '流式响应中断', upstream_unavailable: '无法连接平台', request_canceled: '请求已取消',
   no_available_account: '没有可用账号', account_busy: '账号忙碌', upstream_rate_limited: '平台限流',
@@ -448,6 +455,10 @@ async function showDetail(row: GatewayCall) {
       <el-descriptions-item label="实际模型">{{ selected.upstreamModel ?? '—' }}</el-descriptions-item>
       <el-descriptions-item label="平台和账号">{{ platformName(selected) }}<template v-if="selected.platform"> · {{ regionName(selected.region) }} · {{ selected.account || '—' }}</template></el-descriptions-item>
       <el-descriptions-item label="调用结果">{{ callStatuses[selected.status] }} · HTTP {{ selected.httpStatus }}<template v-if="selected.errorCode"> · {{ selected.errorCode }}</template></el-descriptions-item>
+      <el-descriptions-item v-if="selected.disconnectSource" label="断开情况">
+        {{ disconnectLabels[selected.disconnectSource] }} ·
+        {{ selected.outputStarted ? '距最后有效输出 ' + latency(selected.lastOutputAgoMs ?? null) : '尚未收到有效输出' }}
+      </el-descriptions-item>
       <el-descriptions-item label="响应模式">{{ selected.stream ? '流式' : '非流式' }} · {{ selected.attempts }} 次路由尝试</el-descriptions-item>
       <el-descriptions-item label="总耗时">{{ latency(selected.durationMs) }}</el-descriptions-item>
       <el-descriptions-item label="输入 / 输出 Token">{{ formatUsage(selected.inputTokens) }} / {{ formatUsage(selected.outputTokens) }}</el-descriptions-item>

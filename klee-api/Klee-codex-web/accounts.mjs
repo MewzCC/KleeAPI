@@ -141,7 +141,7 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
   const retryable=new Set(['codex_login_required','codex_permission_denied','codex_quota_exhausted',
     'codex_upstream_error','upstream_unavailable','codex_invalid_response','codex_empty_response']);
 
-  async function run(kind,{body,signal,onDelta,onReasoning,onToolCall,onFirstOutput,onAccount,onEvent}={}){
+  async function run(kind,{body,signal,onDelta,onReasoning,onToolCall,onFirstOutput,onProgress,onAccount,onEvent}={}){
     if(closed)throw new ApiError('GPT 号池已关闭',503,'codex_runtime_closed');
     if(signal?.aborted)throw canceled(signal);
     if(typeof body?.model!=='string')throw new ApiError('需要 Codex 模型 ID',400,'codex_invalid_request');
@@ -166,7 +166,7 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
         try{
           onAccount?.({uid,nickname:selected.account?.email||uid,attempt});
           const metadata=selected.models.find(model=>model.id===body.model);
-          return await client[kind]({body,signal,metadata,onDelta,onReasoning,onToolCall,onFirstOutput:started,onEvent});
+          return await client[kind]({body,signal,metadata,onDelta,onReasoning,onToolCall,onFirstOutput:started,onProgress,onEvent});
         }catch(error){
           if(['codex_quota_exhausted','codex_login_required'].includes(error.code))restricted.set(uid,{until:clock()+30000,message:error.message});
           // Only a native text request that has not started output may switch once.

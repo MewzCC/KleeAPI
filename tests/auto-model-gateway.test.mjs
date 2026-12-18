@@ -401,7 +401,7 @@ test('Qoder 10605 switches platforms and cools the regional model across account
   assert.equal(qoderCalls, 2);
 });
 
-test('valid Solo output can finish after both gateway and platform timeouts', async t => {
+test('Solo progress keeps both timers alive for automatic SSE and ordinary JSON replies', async t => {
   const base = await mkdtemp(join(tmpdir(), 'klee-stream-'));
   const modelCalls = [];
   const platformService = await createService({ platform: 'trae', base, callback: false, protectKey: false, poolTimeoutMs: 500, adapter: {
@@ -444,14 +444,23 @@ test('valid Solo output can finish after both gateway and platform timeouts', as
   assert.ok(result.text.includes('complete answer'), result.text);
   assert.ok(result.text.includes('[DONE]'));
   assert.ok(!result.text.includes('"error"'));
-  assert.deepEqual(modelCalls, ['a']);
+  for(const responses of [false,true]){
+    const json = responses
+      ? await request('/v1/responses',{model:'Klee/a',input:'Hi'})
+      : await request('/v1/chat/completions',{...message,model:'Klee/a'});
+    assert.equal(json.status,200,json.text);
+    assert.equal(json.data.model,'Klee/a');
+    assert.match(json.text,/complete answer/);
+    assert.match(json.text,/started/);
+  }
+  assert.deepEqual(modelCalls, ['a','a','a']);
 });
 
 test('disconnect after first output still cancels the active model', async t => {
   let resolveCanceled;
   const canceled = new Promise(resolve => { resolveCanceled = resolve; });
   const { service, request, dispatched } = await setup(t, () => new Response(new ReadableStream({
-    start(controller) { controller.enqueue(new TextEncoder().encode(event({ content: 'started' }))); },
+    start(controller) { controller.enqueue(new TextEncoder().encode(event({ reasoning_content: 'started' }))); },
     cancel() { resolveCanceled(); },
   }), { headers: { 'Content-Type': 'text/event-stream' } }));
   await request('/api/gateway/auto-models', group());
@@ -470,11 +479,87 @@ test('disconnect after first output still cancels the active model', async t => 
   });
   await canceled;
   assert.deepEqual(dispatched, ['a']);
-  assert.equal((await request('/api/gateway/usage')).data.records[0].status, 'canceled');
+  const [record]=(await request('/api/gateway/usage')).data.records;
+  assert.equal(record.status, 'canceled');
+  assert.equal(record.httpStatus,499);
+  assert.equal(record.disconnectSource,'response_closed');
+  assert.equal(record.outputStarted,true);
+  assert.ok(record.lastOutputAgoMs>=0);
 });
 
 const source = (region, uid = region) => ({ uid, region, enabled: true, status: 'ready', remaining: 100, models: [{ id: 'shared' }] });
 const sharedRequest = { ...message, model: 'Klee/shared' };
+
+test('ordinary chat refreshes idle timeout for thinking, tool arguments and text, even past the original request budget', async t=>{
+  const deltas=[{reasoning_content:'think'},{reasoning_content:'more'},
+    {tool_calls:[{index:0,id:'c',function:{name:'lookup',arguments:'{'}}]},
+    {tool_calls:[{index:0,function:{arguments:'}'}}]},
+    {content:'answer'},{content:' finished'}];
+  const {request,dispatched}=await setup(t,()=>new Response(new ReadableStream({
+    start(controller){
+      const send=delta=>controller.enqueue(new TextEncoder().encode(event(delta)));
+      send(deltas[0]);
+      let i=1;
+      this.tick=setInterval(()=>{
+        if(i<deltas.length)return send(deltas[i++]);
+        clearInterval(this.tick);
+        controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+        controller.close();
+      },90);
+    },
+    cancel(){clearInterval(this.tick);},
+  }),{headers:{'Content-Type':'text/event-stream'}}),
+  {requestTimeoutMs:320,idleTimeoutMs:210,heartbeatIntervalMs:35});
+  const result=await request('/v1/chat/completions',{...message,model:'Klee/a',stream:true});
+  assert.match(result.text,/: keep-alive/);
+  assert.match(result.text,/finished/);
+  assert.match(result.text,/\[DONE\]/);
+  assert.doesNotMatch(result.text,/"error"/);
+  assert.deepEqual(dispatched,['a']);
+});
+
+for(const responses of [true,false])test('heartbeat and usage cannot mask a stalled '+(responses?'Responses':'Chat')+' stream',async t=>{
+  let canceled=false;
+  const {request,dispatched}=await setup(t,()=>new Response(new ReadableStream({
+    start(controller){
+      const send=data=>controller.enqueue(new TextEncoder().encode(data));
+      send(event({reasoning_content:'active'}));
+      this.interval=setInterval(()=>send(': upstream ping\n\n'+event({role:'assistant'})+'data: {"choices":[],"usage":{"total_tokens":1}}\n\n'),25);
+    },
+    cancel(){canceled=true;clearInterval(this.interval);},
+  }),{headers:{'Content-Type':'text/event-stream'}}),{idleTimeoutMs:150,heartbeatIntervalMs:30});
+  await request('/api/gateway/auto-models',group());
+  const reply=responses?await request('/v1/responses',{model:'auto/test',input:'Hi',stream:true})
+    :await request('/v1/chat/completions',{...message,stream:true});
+  assert.match(reply.text,/upstream_idle_timeout/);
+  assert.match(reply.text,/: keep-alive/);
+  assert.doesNotMatch(reply.text,/\[DONE\]|response.completed/);
+  if(responses)assert.match(reply.text,/event: response.failed/);
+  assert.deepEqual(dispatched,['a']);
+  assert.ok(canceled);
+  const [row]=(await request('/api/gateway/usage')).data.records;
+  assert.equal(row.httpStatus,504);
+  assert.equal(row.errorCode,'upstream_idle_timeout');
+});
+
+test('reasoning alone fails without replay, a tool-only result succeeds',async t=>{
+  let tools=false;
+  const {request,dispatched}=await setup(t,()=>stream(event({reasoning_content:'thinking'})+
+    (tools?event({tool_calls:[{index:0,id:'c',function:{name:'lookup',arguments:'{}'}}]}):'')+'data: [DONE]\n\n'));
+  await request('/api/gateway/auto-models',group());
+  const result=await request('/v1/responses',{model:'auto/test',input:'Hi',stream:true});
+  assert.match(result.text,/empty_model_answer/);
+  assert.match(result.text,/response.failed/);
+  assert.doesNotMatch(result.text,/response.completed/);
+  assert.deepEqual(dispatched,['a']);
+  const empty=await request('/v1/chat/completions',{...message,model:'Klee/a'});
+  assert.equal(empty.status,502);
+  assert.equal(empty.data.error.code,'empty_model_answer');
+  tools=true;
+  const reply=await request('/v1/chat/completions',{...message,model:'Klee/a'});
+  assert.equal(reply.status,200,reply.text);
+  assert.equal(reply.data.choices[0].message.tool_calls[0].function.name,'lookup');
+});
 const healthPath = '/api/gateway/model-health';
 
 test('WorkBuddy defaults to CN, honors version preferences and does not let international 502 veto a healthy model', async t => {

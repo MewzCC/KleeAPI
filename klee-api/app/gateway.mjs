@@ -11,7 +11,8 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { loadConfig, root } from "./config.mjs";
 import { atomicWrite } from "./store.mjs";
 import { ApiError, json, readBody, upstreamFetch } from "./http.mjs";
-import { hasModelOutput, mergeCompletionUsage, parseEvents, qoderResourceLimitError } from "./stream.mjs";
+import { emptyAnswer, hasAnswer, hasModelOutput, mergeCompletionUsage, parseEvents, qoderResourceLimitError, relayCompletion, streamError } from "./stream.mjs";
+import { watchCompletion } from "./completion-watch.mjs";
 import { createUsageLog, usageFields } from "./gateway-usage.mjs";
 import { captureConversation } from "./conversation.mjs";
 import { checkinTarget } from "./checkin.mjs";
@@ -136,7 +137,7 @@ async function write(res, value, signal) {
 }
 
 /** 只改写 OpenAI 帧的 model；保留 choices、工具调用、usage 和结束标志。 */
-async function relay(response, res, request, signal, observe, strict = false, onFirstOutput, platform, output) {
+async function relay(response, res, request, signal, observe, strict = false, onProgress, platform, output) {
   if (
     !(response.headers.get("content-type") || "").includes("text/event-stream")
   ) {
@@ -148,10 +149,12 @@ async function relay(response, res, request, signal, observe, strict = false, on
         502,
         "invalid_platform_response",
       );
-    onFirstOutput?.();
+    if (data.choices.some(c => hasModelOutput(c?.message))) onProgress();
     observe(data);
     data.model = request.model;
-    if(output){await output.observe(data);return output.finish();}
+    if(output)await output.observe(data);
+    if (!data.choices.some(c => hasAnswer(c?.message))) throw emptyAnswer();
+    if(output)return output.finish();
     if (request.stream !== true) return json(res, 200, data);
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
@@ -177,19 +180,17 @@ async function relay(response, res, request, signal, observe, strict = false, on
     return;
   }
   if (request.stream !== true) {
-    await response.body?.cancel();
-    throw new ApiError(
-      "Platform returned an unexpected stream",
-      502,
-      "invalid_platform_response",
-    );
+    // Observe actual upstream progress even when the client requested one JSON document.
+    return relayCompletion(response,res,{model:request.model,platform,signal,observe,onProgress,
+      responseFormat:output?'responses':'chat'});
   }
-  let done = false, generated = false, pendingSize = 0;
+  let done = false, generated = false, answered = false, pendingSize = 0;
   const pending = [];
   for await (const event of parseEvents(response.body, { signal })) {
     if (signal?.aborted) throw abortError(signal);
     if (event.data === "[DONE]") {
       if (strict && !generated) throw new ApiError('Platform stream contained no completion', 502, 'invalid_platform_response');
+      if (!answered) throw emptyAnswer();
       done = true;
       if (!output && !res.headersSent)
         res.writeHead(200, {
@@ -217,23 +218,21 @@ async function relay(response, res, request, signal, observe, strict = false, on
       event.event === "error" ||
       data.error
     )
-      throw new ApiError(
-        "上游模型返回了流式响应错误",
-        502,
-        "upstream_stream_error",
-      );
+      throw streamError(data);
     if (strict && (!Array.isArray(data.choices) || data.choices.some(c => !c || typeof c !== 'object' || !c.delta && c.finish_reason == null)))
       throw new ApiError('Platform stream contained an invalid completion', 502, 'invalid_platform_response');
     observe(data);
     data.model = request.model;
     const frame = output ? data : 'data: ' + JSON.stringify(data) + '\n\n';
+    const progress = Array.isArray(data.choices) && data.choices.some(c => hasModelOutput(c?.delta));
+    if (progress) onProgress();
+    if (!answered && progress) answered = data.choices.some(c => hasAnswer(c?.delta));
     if (strict && !generated) {
-      generated = data.choices.some(c => hasModelOutput(c.delta));
+      generated = progress;
       pendingSize += output ? JSON.stringify(data).length : frame.length;
       if (pendingSize > 65536) throw new ApiError('Platform stream did not begin a completion', 502, 'invalid_platform_response');
       pending.push(frame);
       if (!generated) continue;
-      onFirstOutput?.();
     }
     if (!output && !res.headersSent)
       res.writeHead(200, {
@@ -262,6 +261,8 @@ export async function createGateway({
   bridge,
   apiKey,
   requestTimeoutMs = 300000,
+  idleTimeoutMs,
+  heartbeatIntervalMs,
   codexProvider,
   customTransport,
 } = {}) {
@@ -336,7 +337,7 @@ export async function createGateway({
   let sequence = 0;
   let checking = false;
   const controllers = new Set();
-  const codex = createCodexRoutes({base,executable:config.codex.executable,chatConcurrency:config.chatConcurrency,imageConcurrency:config.codex.imageConcurrency,provider:codexProvider,usageLog,controllers,lookup,timeoutMs:requestTimeoutMs,maxRequestBytes:config.chatRequestMaxBytes,modelHealth});
+  const codex = createCodexRoutes({base,executable:config.codex.executable,chatConcurrency:config.chatConcurrency,imageConcurrency:config.codex.imageConcurrency,provider:codexProvider,usageLog,controllers,lookup,timeoutMs:requestTimeoutMs,idleTimeoutMs,heartbeatIntervalMs,maxRequestBytes:config.chatRequestMaxBytes,modelHealth});
   const requests = createConcurrencyLimiter({limit:config.chatConcurrency});
   const imageRequests = createConcurrencyLimiter({limit:config.codex.imageConcurrency,code:'image_concurrency_limit',message:`生图并发已达到配置上限 ${config.codex.imageConcurrency}，请稍后重试`});
 
@@ -374,7 +375,7 @@ export async function createGateway({
       );
     return upstreamFetch("http://127.0.0.1:" + config.ports[platform] + path, {
       ...init,
-      timeout: 120000,
+      timeout: path === '/api/pool/chat/completions' ? null : 120000,
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer " + key,
@@ -822,13 +823,8 @@ export async function createGateway({
     const controller = new AbortController();
     const output=responses?createResponsesOutput(res,{model:request.model,stream:request.stream===true,signal:controller.signal}):null;
     controllers.add(controller);
-    const timer = setTimeout(() => controller.abort(totalTimeoutError()), timeoutMs);
-    const abort = () => controller.abort();
-    const close = () => {
-      if (!res.writableEnded) abort();
-    };
-    req.on("aborted", abort);
-    res.on("close", close);
+    const watch = watchCompletion(req,res,controller,{firstMs:timeoutMs,firstError:totalTimeoutError,
+      stream:record.stream,idleMs:idleTimeoutMs,heartbeat:heartbeatIntervalMs});
     try {
       const tried = new Set(), triedRoutes = new Set();
       const modelTries = new Map();
@@ -881,7 +877,7 @@ export async function createGateway({
                 method: 'POST',
                 body: JSON.stringify({
                   uid: candidate.account.uid,
-                  ...(autoGroup && request.stream === true ? { timeoutUntilFirstOutput: true } : {}),
+                  ...(request.stream !== true ? { streamProgress: true } : {}),
                   request: upstreamRequest,
                 }),
                 signal,
@@ -889,6 +885,8 @@ export async function createGateway({
           if (!response.ok) {
             const data = await responseJSON(response, signal).catch(() => null);
             const platformCode = data?.error?.code;
+            if (platformCode === 'empty_model_answer') throw emptyAnswer();
+            if (platformCode === 'upstream_idle_timeout') throw streamError(data);
             const channelRejected = candidate.account.platform === 'workbuddy' &&
               (platformCode === '11128' || platformCode === 11128);
             const code = [
@@ -916,10 +914,11 @@ export async function createGateway({
             usage = mergeCompletionUsage(usage, data);
             if (capture) conversation?.observe(data);
           }, !!autoGroup || shared || candidate.account.platform === 'custom', () => {
+            watch.progress();
+            if (receivedOutput) return;
             receivedOutput = routing.generated = true;
             clearTimeout(attemptTimer);
             if (autoGroup) {
-              clearTimeout(timer);
               attemptRecord.firstOutputMs = Math.round(performance.now() - attemptStarted);
             }
           }, candidate.account.platform, output);
@@ -985,9 +984,7 @@ export async function createGateway({
       if(output&&res.headersSent&&!res.destroyed){await output.fail(failure);return;}
       throw failure;
     } finally {
-      clearTimeout(timer);
-      req.off("aborted", abort);
-      res.off("close", close);
+      watch.finish(record);
       controllers.delete(controller);
       controller.abort();
       usageLog.add({ ...record, durationMs: Math.round(performance.now() - started), ...usageFields(usage) }, conversation?.snapshot(record.status === 'success'), permit, recordVersion);

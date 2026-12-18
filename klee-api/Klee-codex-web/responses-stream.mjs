@@ -83,7 +83,7 @@ const eventTypes = new Set(['created','in_progress','output_item.added','output_
   'reasoning_summary_text.delta','reasoning_summary_text.done','function_call_arguments.delta','function_call_arguments.done',
   'refusal.delta','refusal.done','completed','incomplete'].map(name => 'response.'+name));
 
-export async function readResponses(response,request,{signal,onEvent,onFirstOutput,onDelta,onReasoning,onToolCall}) {
+export async function readResponses(response,request,{signal,onEvent,onFirstOutput,onProgress,onDelta,onReasoning,onToolCall}) {
   const pending = [], items = new Map(), calls = new Set();
   let started = false, visible = '', summary = '', sequence = 0;
   const send = async event => {
@@ -97,7 +97,7 @@ export async function readResponses(response,request,{signal,onEvent,onFirstOutp
     await onEvent(event);
   };
   function start() {
-    if (started) return;
+    if (started) return onProgress?.();
     started = true;
     onFirstOutput?.();
   }
@@ -173,7 +173,7 @@ export async function readResponses(response,request,{signal,onEvent,onFirstOutp
       const text = output.flatMap(item => item.content || []).map(part => part.text || part.refusal).join('') || visible;
       const reasoning = output.flatMap(item => item.summary || []).map(part => part.text).join('') || summary;
       const functions = output.filter(item => item.type === 'function_call');
-      if (!text && !functions.length && status === 'completed') throw new ApiError('Codex 未返回文本或工具调用',502,'codex_empty_response');
+      if (!text.trim() && !functions.length && status === 'completed') throw new ApiError('Codex 未返回文本或工具调用',502,'codex_empty_response');
       start();
       for (const item of functions) tool(item);
       await send(event);

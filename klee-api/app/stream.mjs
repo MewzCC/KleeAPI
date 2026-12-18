@@ -55,23 +55,37 @@ export function mergeCompletionUsage(previous, data) {
   };
 }
 
-export const hasModelOutput = message => !!message && typeof message === 'object' && (
+export const hasAnswer = message => !!message && typeof message === 'object' && (
   typeof message.content === 'string' && message.content.trim().length > 0
   || Array.isArray(message.content) && message.content.some(part => part && (typeof part.text === 'string' && part.text.trim() || part.type === 'image_url' && part.image_url?.url))
-  || typeof message.reasoning_content === 'string' && message.reasoning_content.length > 0
-  || typeof message.refusal === 'string' && message.refusal.length > 0
+  || typeof message.refusal === 'string' && message.refusal.trim().length > 0
+  || Array.isArray(message.tool_calls) && message.tool_calls.some(tool => typeof tool?.function?.name === 'string' && tool.function.name.trim())
+  || typeof message.function_call?.name === 'string' && message.function_call.name.trim().length > 0
+);
+
+export const hasModelOutput = message => hasAnswer(message) || !!message && (
+  typeof message.reasoning_content === 'string' && message.reasoning_content.trim().length > 0
   || Array.isArray(message.tool_calls) && message.tool_calls.some(tool => tool && typeof tool === 'object' && (tool.id || tool.function?.name || tool.function?.arguments))
   || message.function_call && typeof message.function_call === 'object' && (message.function_call.name || message.function_call.arguments)
 );
 
+export const emptyAnswer = () => new ApiError('模型未返回正文、拒答或有效工具调用',502,'empty_model_answer');
+export function streamError(data){
+  if(data?.error?.code==='empty_model_answer')return emptyAnswer();
+  if(data?.error?.code==='upstream_idle_timeout')return new ApiError('模型长时间没有新的有效输出',504,'upstream_idle_timeout');
+  return new ApiError('上游模型返回了流式响应错误',502,'upstream_stream_error');
+}
+
 /** 将平台 SSE 统一成 OpenAI 格式，同时支持流式与完整响应，不重试请求。 */
-export async function relayCompletion(response,res,{stream=false,model,format='openai',platform,signal,finalizeUsage,onFirstOutput,responseFormat='chat'}={}){
+export async function relayCompletion(response,res,{stream=false,model,format='openai',platform,signal,finalizeUsage,onProgress,observe,responseFormat='chat'}={}){
   const send=value=>write(res,value,signal);
   const output=responseFormat==='responses'?createResponsesOutput(res,{model,stream,signal}):null;
   if(!response.ok){const detail=await upstreamErrorDetail(response);throw new ApiError('上游返回 HTTP '+response.status,response.status,'upstream_http_error',detail);}
   if(!(response.headers.get('content-type')||'').includes('text/event-stream')){
     const data=await readJSON(response,signal);
     if(data.error||!Array.isArray(data.choices))throw new ApiError('平台拒绝对话请求',502,'upstream_chat_error');
+    if(data.choices.some(c=>hasModelOutput(c?.message)))onProgress?.();
+    if(!data.choices.some(c=>hasAnswer(c?.message)))throw emptyAnswer();
     const usage=finalizeUsage?await finalizeUsage(mergeCompletionUsage(null,data)):mergeCompletionUsage(null,data);
     if(usage)data.usage=usage;
     if(output){try{await output.observe(data);return await output.finish();}catch(error){return output.fail(error);}}
@@ -82,6 +96,7 @@ export async function relayCompletion(response,res,{stream=false,model,format='o
     res.end('data: [DONE]\n\n');return;
   }
   const id='chatcmpl-'+randomUUID(),created=Math.floor(Date.now()/1000);let content='',reasoning='',refusal='',finish='stop',usage=null,started=false,total=0,terminal=false;const tools=[];
+  const legacy={name:'',arguments:''};
   const chunk=(delta,reason=null)=>({id,object:'chat.completion.chunk',created,model,choices:[{index:0,delta,finish_reason:reason}]});
   const emit=async delta=>{if(!stream)return;if(output)return output.observe(chunk(delta));if(!started){res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache','X-Accel-Buffering':'no'});started=true;await send('data: '+JSON.stringify(chunk({role:'assistant'}))+'\n\n');}await send('data: '+JSON.stringify(chunk(delta))+'\n\n');};
   try{
@@ -89,7 +104,7 @@ export async function relayCompletion(response,res,{stream=false,model,format='o
       if(event.data==='[DONE]'){terminal=true;break;}
       let data;try{data=JSON.parse(event.data);}catch{throw new ApiError('上游流格式无效',502);}
       if(platform==='qoder'&&data.error?.code==='qoder_resource_limit')throw qoderResourceLimitError();
-      if(event.event==='error'||data.error)throw new ApiError('平台对话失败'+(data.code?'（'+data.code+'）':''),502,'upstream_stream_error');
+      if(event.event==='error'||data.error)throw streamError(data);
       let delta={};
       if(format==='solo'){
         // 计费可位于结束帧或独立元数据帧；不能只读取 token_usage。
@@ -98,20 +113,32 @@ export async function relayCompletion(response,res,{stream=false,model,format='o
         if(event.event==='token_usage')usage=mergeCompletionUsage(usage,{usage:data.usage??data});
         if(event.event==='done'){finish=data.finish_reason||'stop';terminal=true;}
       }else{const choice=data.choices?.[0];if(choice){delta=choice.delta||choice.message||{};if(choice.finish_reason){finish=choice.finish_reason;terminal=true;}}usage=mergeCompletionUsage(usage,data);}
-      if(onFirstOutput&&hasModelOutput(delta)){onFirstOutput();onFirstOutput=undefined;}
+      if(hasModelOutput(delta))onProgress?.();
+      observe?.(data);
+      if(typeof delta.function_call?.name==='string')legacy.name+=delta.function_call.name;
+      if(typeof delta.function_call?.arguments==='string')legacy.arguments+=delta.function_call.arguments;
       if(delta.content)content+=delta.content;if(delta.reasoning_content)reasoning+=delta.reasoning_content;if(delta.refusal)refusal+=delta.refusal;
       for(const tool of delta.tool_calls||[]){const index=tool.index??0;const old=tools[index]||{id:tool.id||'call-'+index,type:'function',function:{name:'',arguments:''}};if(tool.id)old.id=tool.id;if(tool.function?.name)old.function.name+=tool.function.name;if(tool.function?.arguments)old.function.arguments+=tool.function.arguments;tools[index]=old;}
       total+=JSON.stringify(delta).length;if(total>16*1024*1024)throw new ApiError('对话响应过大',502);
       if(Object.keys(delta).length)await emit(delta);
     }
     if(!terminal)throw new ApiError('上游对话流提前结束',502,'incomplete_stream');
+    const message={role:'assistant',content,...(reasoning?{reasoning_content:reasoning}:{}),...(refusal?{refusal}:{}),
+      ...(tools.length?{tool_calls:tools.filter(Boolean)}:{}),...(legacy.name?{function_call:legacy}:{})};
+    if(!hasAnswer(message))throw emptyAnswer();
     if(finalizeUsage)usage=await finalizeUsage(usage);
+    const completion={id,object:'chat.completion',created,model,choices:[{index:0,message,finish_reason:finish}],...(usage?{usage}:{})};
     if(output){
       if(stream)await output.observe({...chunk({},finish),...(usage?{usage}:{})});
-      else await output.observe({choices:[{index:0,message:{role:'assistant',content,...(reasoning?{reasoning_content:reasoning}:{}),...(refusal?{refusal}:{}),...(tools.length?{tool_calls:tools.filter(Boolean)}:{})},finish_reason:finish}],...(usage?{usage}:{})});
+      else await output.observe(completion);
       return await output.finish();
     }
     if(stream){if(!started)await emit({});await send('data: '+JSON.stringify(chunk({},finish))+'\n\n');if(usage)await send('data: '+JSON.stringify({id,object:'chat.completion.chunk',created,model,choices:[],usage})+'\n\n');res.end('data: [DONE]\n\n');}
-    else json(res,200,{id,object:'chat.completion',created,model,choices:[{index:0,message:{role:'assistant',content,...(reasoning?{reasoning_content:reasoning}:{}),...(tools.length?{tool_calls:tools.filter(Boolean)}:{})},finish_reason:finish}],...(usage?{usage}:{})});
-  }catch(error){if(output&&res.headersSent&&!res.destroyed)return output.fail(error);if(res.headersSent){if(!res.destroyed)res.end('data: '+JSON.stringify({error:{message:error.message,code:error.code||'upstream_stream_error'}})+'\n\n');}else throw error;}
+    else json(res,200,completion);
+  }catch(error){
+    if(signal?.aborted&&signal.reason instanceof ApiError)error=signal.reason;
+    if(output&&res.headersSent&&!res.destroyed)return output.fail(error);
+    if(!res.headersSent)throw error;
+    if(!res.destroyed)res.end('data: '+JSON.stringify({error:{message:error.message,code:error.code||'upstream_stream_error'}})+'\n\n');
+  }
 }

@@ -14,6 +14,9 @@ export interface GatewayCall {
   status: 'success' | 'failed' | 'canceled'
   httpStatus: number
   errorCode: string | null
+  disconnectSource?: 'request_aborted' | 'response_closed' | 'gateway_abort' | 'upstream_cancel'
+  outputStarted?: boolean
+  lastOutputAgoMs?: number | null
   durationMs: number
   stream: boolean
   attempts: number

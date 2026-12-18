@@ -33,7 +33,14 @@ async function send() {
   controller = new AbortController(); const signal = controller.signal
   loading.value = true
   let timedOut = false
-  const timer = setTimeout(() => { timedOut = true; controller?.abort() }, 300000)
+  // The server owns the model idle deadline. JSON clients see no intermediate
+  // progress, so a browser wall-clock limit would cancel healthy generations.
+  let timer: ReturnType<typeof setTimeout> | undefined
+  function refreshTimeout() {
+    clearTimeout(timer)
+    timer = setTimeout(() => { timedOut = true; controller?.abort() }, 315000)
+  }
+  if (stream.value) refreshTimeout()
   const messages = [...history, { role: 'user', content: text }]
   bubbles.value.push({ role: '你', content: text }, { role: '模型', content: '等待模型回复…' })
   const index = bubbles.value.length - 1
@@ -42,7 +49,7 @@ async function send() {
     if (typeof delta.content === 'string') content += delta.content
     if (typeof delta.reasoning_content === 'string') reasoning += delta.reasoning_content
     if (delta.tool_calls?.length) tools = true
-    if (props.platform === 'gateway' && (props.scope === 'codex' || requestModel.startsWith('Klee/') || requestModel.startsWith('auto/')) && (content.trim() || reasoning || tools)) clearTimeout(timer)
+    if (stream.value && (delta.content?.trim() || delta.reasoning_content?.trim() || delta.tool_calls?.length)) refreshTimeout()
     const bubble = bubbles.value[index]
     if (bubble) bubble.content = safe((reasoning ? '思考过程：\n' + reasoning + '\n\n' : '') + content || (tools ? '模型返回工具调用；测试窗不执行工具。' : '等待模型回复…'))
   }
@@ -53,7 +60,7 @@ async function send() {
     if (stream.value) await readStream(response, signal, delta => { void update(delta) })
     else { const data = await response.json(); if (data.error) throw new Error(data.error.message || '模型返回错误。'); if (!data.choices?.[0]?.message) throw new Error('响应不是有效的 Chat Completions 格式。'); await update(data.choices[0].message) }
     signal.throwIfAborted()
-    if (!content.trim() && !reasoning.trim() && !tools) throw new Error('模型返回空内容。')
+    if (!content.trim() && !tools) throw new Error('模型未返回正文或工具调用。')
     if (content && !tools) history = [...messages, { role: 'assistant', content }]
     input.value = ''; message.value = tools ? '请求已完成；模型要求调用工具，测试窗不执行工具。' : '请求已完成。'
     report(requestModel, revision, true)

@@ -30,7 +30,7 @@ function token(id,version=1){
   const claims={'https://api.openai.com/auth':{chatgpt_account_id:id}};
   return 'fake.'+Buffer.from(JSON.stringify(claims)).toString('base64url')+'.v'+version;
 }
-async function setup(t,upstream,{one=false}={}){
+async function setup(t,upstream,{one=false,idleTimeoutMs,heartbeatIntervalMs}={}){
   const base=await mkdtemp(join(tmpdir(),'klee-responses-')),home=join(base,'Gateway-Chat/data/Gateway/codex');
   await mkdir(home,{recursive:true});
   await writeFile(join(home,'accounts.json'),JSON.stringify({version:1,accounts:ids.slice(0,one?1:2).map(uid=>({uid,enabled:true}))}));
@@ -53,7 +53,7 @@ async function setup(t,upstream,{one=false}={}){
     }});
   }});
   const key='klee-offline-gateway-secret';
-  const gateway=await createGateway({base,apiKey:key,codexProvider:pool,bridge:async()=>Response.json({accounts:[]})});
+  const gateway=await createGateway({base,apiKey:key,codexProvider:pool,idleTimeoutMs,heartbeatIntervalMs,bridge:async()=>Response.json({accounts:[]})});
   await new Promise(resolve=>gateway.server.listen(0,'127.0.0.1',resolve));
   t.after(async()=>{await gateway.close();await rm(base,{recursive:true,force:true});});
   async function send(path,body){
@@ -213,6 +213,40 @@ test('request cancellation aborts only the active native HTTP stream without rep
   await assert.rejects(job,{code:'request_canceled'});
   assert.equal(calls.length,1);
   assert.ok(calls[0].init.signal.aborted);
+  assert.equal((await pool.status()).inFlight,0);
+});
+
+test('native Responses refreshes idle time for reasoning and reports a stalled stream once',async t=>{
+  const {send,calls,pool}=await setup(t,({init},n)=>new Response(new ReadableStream({
+    start(controller){
+      const emit=frame=>controller.enqueue(Buffer.from('data: '+JSON.stringify(frame)+'\n\n'));
+      const reason={type:'response.reasoning_summary_text.delta',delta:'think'};
+      emit(created('resp'));
+      emit(reason);
+      let count=0;
+      const timer=setInterval(()=>{
+        if(++count<5)return emit(reason);
+        clearInterval(timer);
+        if(n===1){
+          emit(delta);
+          emit(completed('resp'));
+          controller.close();
+        }
+      },60);
+      init.signal.addEventListener('abort',()=>{
+        clearInterval(timer);
+        controller.error(init.signal.reason);
+      },{once:true});
+    },
+  }),{headers:{'Content-Type':'text/event-stream'}}),{idleTimeoutMs:200,heartbeatIntervalMs:40});
+  const input={model,input:'hi'};
+  const json=await send('/codex/v1/responses',input);
+  assert.equal(json.data.status,'completed');
+  const result=await send('/v1/responses',{...input,stream:true});
+  assert.equal(result.events.at(-1).type,'response.failed');
+  assert.equal(result.events.at(-1).response.error.code,'upstream_idle_timeout');
+  assert.match(result.text,/: keep-alive/);
+  assert.equal(calls.length,2);
   assert.equal((await pool.status()).inFlight,0);
 });
 

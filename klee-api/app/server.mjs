@@ -12,6 +12,7 @@ import {loadConfig,root,credentialRefreshWindowMs} from './config.mjs';
 import {AccountStore,atomicWrite} from './store.mjs';
 import {ApiError,json,readBody,sessionRevoked,upstreamUnauthorized} from './http.mjs';
 import {relayCompletion} from './stream.mjs';
+import {watchCompletion} from './completion-watch.mjs';
 import {responsesRequest} from './responses.mjs';
 import {createPool} from './pool.mjs';
 import {mapAccounts} from './concurrency.mjs';
@@ -26,7 +27,7 @@ const folder={workbuddy:'WorkBuddy',trae:'Trae',qoder:'Qoder'};
 const deviceFields=['deviceId','reqSource','deviceBrand','deviceType','osVersion','appVersion'];
 
 /** 每个平台一份状态与监听器；账号只手动切换，对话不排队、不自动重试或换号。 */
-export async function createService({platform,base=root,adapter=adapters[platform],protectKey,callback=true,poolTimeoutMs=300000}={}){
+export async function createService({platform,base=root,adapter=adapters[platform],protectKey,callback=true,poolTimeoutMs=300000,idleTimeoutMs}={}){
   if(!adapter||!Object.hasOwn(folder,platform))throw Error('Unknown platform');
   const config=loadConfig(base),port=config.ports[platform],dir=join(base,folder[platform]+'-Chat','data',folder[platform]);
   const store=await new AccountStore({platform,dir,normalize:adapter.normalize,protectKey}).init();
@@ -379,16 +380,20 @@ export async function createService({platform,base=root,adapter=adapters[platfor
         // The gateway already checks the public request limit. Allow room for the routing envelope and model ID rewrite.
         const input=await readBody(req,config.chatRequestMaxBytes+64*1024),body=input?.request;
         if(typeof input?.uid!=='string'||!input.uid||!Array.isArray(body?.messages)||!body.messages.length||!body.messages.every(m=>m&&typeof m==='object'&&!Array.isArray(m)&&typeof m.role==='string')||typeof body.model!=='string'||!body.model.trim())throw new ApiError('需要 uid、model 和有效的非空 messages 数组');
-        const controller=new AbortController();req.on('aborted',()=>controller.abort());res.on('close',()=>{if(!res.writableEnded)controller.abort();});
-        const timer=setTimeout(()=>controller.abort(new DOMException('Response lifetime exceeded','TimeoutError')),poolTimeoutMs);let result;
+        const controller=new AbortController();
+        const stream=body.stream===true||input.streamProgress===true;
+        const watch=watchCompletion(req,res,controller,{firstMs:poolTimeoutMs,idleMs:idleTimeoutMs,stream,
+          firstError:()=>new ApiError('等待模型首次输出超时',504,'upstream_timeout')});
+        let result;
         try {
           result = await pool.chat(input.uid, body, { signal: controller.signal });
           return await relayCompletion(result.response, res, {
-            stream: body.stream === true, model: body.model, format: adapter.streamFormat, platform,
+            stream, model: body.model, format: adapter.streamFormat, platform,
             signal: controller.signal, finalizeUsage: result.finalizeUsage,
-            onFirstOutput: input.timeoutUntilFirstOutput === true && body.stream === true ? () => clearTimeout(timer) : undefined,
+            onProgress: watch.progress,
           });
-        } finally { clearTimeout(timer); result?.release(); }
+        } catch(error){throw controller.signal.reason || error;}
+        finally { watch.finish(); result?.release(); }
       }
       if(req.method==='GET'&&path==='/v1/models'){
         const catalog=await models(url.searchParams.get('refresh')==='1');
@@ -428,13 +433,16 @@ export async function createService({platform,base=root,adapter=adapters[platfor
       if(req.method==='POST'&&['/v1/chat/completions','/v1/responses'].includes(path)){
         const responses=path==='/v1/responses',input=await readBody(req,config.chatRequestMaxBytes),body=responses?responsesRequest(input):input;
         if(!Array.isArray(body?.messages)||!body.messages.length||!body.messages.every(m=>m&&typeof m==='object'&&!Array.isArray(m)&&typeof m.role==='string')||typeof body.model!=='string'||!body.model.trim())throw new ApiError('需要 model 和有效的非空 messages 数组');
-        const controller=new AbortController(),abort=()=>controller.abort(),close=()=>{if(!res.writableEnded)controller.abort();};req.on('aborted',abort);res.on('close',close);
+        const controller=new AbortController();
+        const watch=watchCompletion(req,res,controller,{firstMs:poolTimeoutMs,idleMs:idleTimeoutMs,stream:body.stream===true,
+          firstError:()=>new ApiError('等待模型首次输出超时',504,'upstream_timeout')});
         try{
           const account=await fresh(store.selected()),response=await adapter.chat(account,body,{signal:controller.signal});
           // 401 在开始转发前抛出，可安全换成「需重新登录」提示。
-          try{return await relayCompletion(response,res,{stream:body.stream===true,model:body.model,format:adapter.streamFormat,platform,signal:controller.signal,responseFormat:responses?'responses':'chat'});}
+          try{return await relayCompletion(response,res,{stream:body.stream===true,model:body.model,format:adapter.streamFormat,platform,signal:controller.signal,onProgress:watch.progress,responseFormat:responses?'responses':'chat'});}
           catch(error){throw await rejectUnauthorized(error,account);}
-        }finally{req.off('aborted',abort);res.off('close',close);}
+        }catch(error){throw controller.signal.reason || error;}
+        finally{watch.finish();}
       }
       if(req.method==='GET'&&path==='/status')return json(res,200,{platform,accounts:store.list()});
       throw new ApiError('接口不存在',404,'not_found');

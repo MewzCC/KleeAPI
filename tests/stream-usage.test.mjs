@@ -2,9 +2,41 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { relayCompletion, mergeCompletionUsage } from '../klee-api/app/stream.mjs';
 import { usageFields } from '../klee-api/app/gateway-usage.mjs';
+import { watchCompletion } from '../klee-api/app/completion-watch.mjs';
+import { EventEmitter } from 'node:events';
+
+test('default idle deadline slides through 30 minutes of active output and expires only after 300 silent seconds',t=>{
+  t.mock.timers.enable({apis:['setTimeout','setInterval','Date']});
+  const req=new EventEmitter(),res=new EventEmitter(),controller=new AbortController();
+  const comments=[];
+  res.headersSent=true;
+  res.write=frame=>comments.push(frame);
+  const watch=watchCompletion(req,res,controller,{firstMs:30000,firstError:()=>Error('first output'),stream:true,now:Date.now});
+  for(let i=0;i<30;i++){
+    watch.progress();
+    t.mock.timers.tick(60000);
+    assert.equal(controller.signal.aborted,false);
+  }
+  watch.progress();
+  t.mock.timers.tick(299999);
+  assert.equal(controller.signal.aborted,false);
+  assert.ok(comments.length>0 && comments.every(value=>value===': keep-alive\n\n'));
+  t.mock.timers.tick(1);
+  assert.equal(controller.signal.reason.code,'upstream_idle_timeout');
+  watch.finish();
+  assert.equal(req.listenerCount('aborted'),0);
+  assert.equal(res.listenerCount('close'),0);
+});
+
+test('a usage-only response is not a final answer',async()=>{
+  const response=new Response('event: token_usage\ndata: {"total_tokens":3}\n\nevent: done\ndata: {}\n\n',
+    {headers:{'Content-Type':'text/event-stream'}});
+  await assert.rejects(relayCompletion(response,{}, {format:'solo'}),{code:'empty_model_answer'});
+});
 
 async function soloUsage(events, stream) {
   let output = '';
+  events = [['output',{response:'ok'}], ...events];
   const response = new Response(events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
   const res = { headersSent: false, destroyed: false, writeHead() { this.headersSent = true; }, write(value) { output += value; return true; }, end(value = '') { output += value; } };
   await relayCompletion(response, res, { model: 'demo', format: 'solo', stream });
