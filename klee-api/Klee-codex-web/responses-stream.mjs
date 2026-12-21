@@ -1,4 +1,4 @@
-import {checkTool} from '../app/completion-guard.mjs';
+import {checkTool,invalidTool,mergeArguments} from '../app/completion-guard.mjs';
 import {ApiError} from '../app/http.mjs';
 
 const invalid = () => new ApiError('Codex Responses 响应无效或意外中断',502,'codex_invalid_response');
@@ -86,9 +86,30 @@ const eventTypes = new Set(['created','in_progress','output_item.added','output_
 
 export async function readResponses(response,request,{signal,onEvent,onFirstOutput,onProgress,onDelta,onReasoning,onToolCall}) {
   const pending = [], items = new Map(), calls = new Set();
+  const staged = new Map();
+  let toolBytes = 0, nextSequence = 0;
+  function stageTool(raw, event) {
+    const index = raw.output_index ?? 0;
+    if (!Number.isInteger(index) || index < 0 || index > 4096) throw invalidTool('identity_conflict');
+    const entry = staged.get(index) ?? {args:''};
+    const id = raw.item_id ?? event.item?.id;
+    if ((entry.id && id && entry.id !== id) || (entry.item && event.item && entry.item.call_id !== event.item.call_id))
+      throw invalidTool('identity_conflict');
+    entry.id ??= id;
+    if (event.item) entry.item = event.item;
+    const value = event.item?.arguments ?? raw.arguments ?? raw.delta ?? '';
+    if (typeof value !== 'string' || (toolBytes += value.length) > 4*1024*1024) throw invalidTool('limit');
+    entry.args = raw.type.endsWith('.delta') ? mergeArguments(entry.args,value) : value || entry.args;
+    staged.set(index,entry);
+    if (staged.size > 128) throw invalidTool('limit');
+    if (entry.item) items.set(index,{...entry.item,arguments:entry.args});
+    onProgress?.();
+  }
   let started = false, visible = '', summary = '', sequence = 0;
   const send = async event => {
     if (!onEvent) return;
+    event.sequence_number = Math.max(nextSequence,event.sequence_number ?? 0);
+    nextSequence = event.sequence_number+1;
     if (!started) {
       if (pending.length >= 256) throw limit();
       pending.push(event);
@@ -103,7 +124,6 @@ export async function readResponses(response,request,{signal,onEvent,onFirstOutp
     onFirstOutput?.();
   }
   function tool(item) {
-    checkTool(item.name,item.arguments);
     if (calls.has(item.call_id)) return;
     if (calls.size >= 128 || Buffer.byteLength(item.arguments) > 1024*1024) throw limit();
     calls.add(item.call_id);
@@ -126,11 +146,14 @@ export async function readResponses(response,request,{signal,onEvent,onFirstOutp
         event.item = outputItem(raw.item,request);
         if (type === 'response.output_item.done') items.set(raw.output_index,event.item);
         if (event.item.type === 'function_call') {
-          start();
-          if (type === 'response.output_item.done') tool(event.item);
+          stageTool(raw,event);
+          continue;
         } else if (event.item.content?.some(part => part.text || part.refusal) || event.item.summary?.some(part => part.text)) start();
       }
-      if (type === 'response.function_call_arguments.done') checkTool(raw.name || 'function', raw.arguments);
+      if (type.startsWith('response.function_call_arguments.')) {
+        stageTool(raw,event);
+        continue;
+      }
       if (type.endsWith('.delta') && raw.delta) {
         if (typeof raw.delta !== 'string') throw invalid();
         start();
@@ -163,6 +186,7 @@ export async function readResponses(response,request,{signal,onEvent,onFirstOutp
         const data = raw.response;
         const output = data.output?.length ? data.output.map(item => outputItem(item,request))
           : [...items.entries()].sort(([a],[b])=>a-b).map(([,item])=>item);
+        if (!terminal && output.some(item=>item.type==='function_call')) continue;
         event.response = {id:data.id,object:'response',created_at:data.created_at,model:'Klee/'+request.model,
           status:terminal ? type.slice(9) : 'in_progress',output,error:null,store:false,usage:usageOf(data.usage) ?? null,
           incomplete_details:data.incomplete_details ? pick(data.incomplete_details,['reason']) : null};
@@ -176,9 +200,26 @@ export async function readResponses(response,request,{signal,onEvent,onFirstOutp
       const text = output.flatMap(item => item.content || []).map(part => part.text || part.refusal).join('') || visible;
       const reasoning = output.flatMap(item => item.summary || []).map(part => part.text).join('') || summary;
       const functions = output.filter(item => item.type === 'function_call');
+      if (status === 'incomplete' && (staged.size || functions.length)) throw invalidTool('upstream_truncated');
+      for (const [index,entry] of staged) {
+        const item = output[index];
+        if (item?.type !== 'function_call' || (entry.id && item.id && entry.id !== item.id) ||
+            (entry.item && entry.item.call_id !== item.call_id)) throw invalidTool('identity_conflict');
+      }
+      if (new Set(functions.map(item=>item.call_id)).size !== functions.length) throw invalidTool('identity_conflict');
+      for (const item of functions) checkTool(item.name,item.arguments);
       if (!text.trim() && !functions.length && status === 'completed') throw new ApiError('Codex 未返回文本或工具调用',502,'codex_empty_response');
       start();
-      for (const item of functions) tool(item);
+      // Publish a canonical sequence only after every call passed validation.
+      for (const item of functions) {
+        tool(item);
+        if (!onEvent) continue;
+        const ref = {output_index:output.indexOf(item),item_id:item.id};
+        await send({type:'response.output_item.added',output_index:ref.output_index,item:{...item,status:'in_progress',arguments:''}});
+        await send({type:'response.function_call_arguments.delta',...ref,delta:item.arguments});
+        await send({type:'response.function_call_arguments.done',...ref,name:item.name,arguments:item.arguments});
+        await send({type:'response.output_item.done',output_index:ref.output_index,item});
+      }
       await send(event);
       return {response:event.response,text,reasoning,
         toolCalls:functions.map(item => ({id:item.call_id,type:'function',function:{name:item.name,arguments:item.arguments}})),
@@ -186,6 +227,7 @@ export async function readResponses(response,request,{signal,onEvent,onFirstOutp
         usage:usage && {prompt_tokens:usage.input_tokens,completion_tokens:usage.output_tokens,total_tokens:usage.total_tokens,
           prompt_tokens_details:usage.input_tokens_details,completion_tokens_details:usage.output_tokens_details}};
     }
+    if (staged.size) throw invalidTool('stream_interrupted');
     throw invalid();
   } catch (error) {
     signal.throwIfAborted();

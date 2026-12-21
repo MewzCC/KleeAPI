@@ -194,3 +194,16 @@ test('Codex pool uses the current Codex bucket plan and retains official include
  assert.equal(account.plan,'pro');assert.equal(account.quotaWindows.fiveHour.remainingPercent,98);assert.equal(account.ordinaryUsageAllowed,false);assert.equal(account.status,'no_credits');assert.ok(account.quotaError);
  assert.ok(snapshot.models.filter(model=>model.id.startsWith('Klee/')).every(model=>model.availableAccounts===0));
 });
+
+test('a tool already written to the client blocks a later invalid-tool retry',async()=>{
+ let attempts=0;
+ const {req,res,routes,records}=routeFixture(async ({onToolCall})=>{
+  attempts++;
+  onToolCall({id:'call_once',type:'function',function:{name:'lookup',arguments:'{}'}});
+  throw new ApiError('tool failed',502,'incomplete_tool_call');
+ });
+ await assert.rejects(routes.completion(req,res,{...message,stream:true}),{code:'incomplete_tool_call'});
+ assert.equal(attempts,1);
+ assert.equal(res.text.match(/call_once/g)?.length,1);
+ assert.equal(records[0].stages[0].toolSent,true);
+});

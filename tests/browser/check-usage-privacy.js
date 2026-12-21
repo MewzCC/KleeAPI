@@ -10,8 +10,8 @@ async (page) => {
     region: 'cn', account: '模拟账号', status: 'success', httpStatus: 200, errorCode: null,
     durationMs: 10, stream: false, attempts: 1, inputTokens: 1, outputTokens: 1, totalTokens: 2,
     credits: null, hasConversation: true,
-    routeMs: 2, emptyRetries: 1,
-    stages: [{ platform: 'trae', selectMs: 1, durationMs: 4, frames: 1, errorCode: 'empty_model_answer' },
+    routeMs: 2, emptyRetries: 1, requestId: 'trace-' + id, toolRetries: 1,
+    stages: [{ platform: 'trae', selectMs: 1, durationMs: 4, frames: 1, toolIssue: 'invalid_arguments', errorCode: 'empty_model_answer' },
       { platform: 'trae', headersMs: 1, firstOutputMs: 2, durationMs: 6, frames: 3, toolStarted: true, toolsValidated: true }],
   }));
   const conversation = { request: [{ role: 'user', content: '测试问题' }], response: [], complete: true, truncated: false };
@@ -49,6 +49,9 @@ async (page) => {
   const detail = page.getByRole('dialog', { name: '调用详情' });
   await detail.getByRole('tab', { name: '调用信息' }).click();
   await detail.getByText('空回复重试 1 次', { exact: false }).waitFor();
+  await detail.getByText('trace-first', { exact: true }).waitFor();
+  await detail.getByText('invalid_arguments', { exact: false }).waitFor();
+  await detail.getByText('工具调用重试 1 次', { exact: false }).waitFor();
   await detail.getByText('工具参数完整', { exact: false }).waitFor();
   await detail.getByRole('tab', { name: '对话内容' }).click();
   await detail.getByText('测试问题', { exact: true }).waitFor();

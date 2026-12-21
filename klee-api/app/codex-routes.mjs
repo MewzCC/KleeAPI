@@ -45,7 +45,7 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
       firstError:()=>new ApiError('Codex 请求超时，未自动重试',504,'codex_timeout')});
     const onFirstOutput=()=>{if(routing)routing.generated=true;watch.progress();};
     const id='chatcmpl-'+randomUUID(),created=Math.floor(Date.now()/1000),started=performance.now(),recordVersion=usageLog.recordVersion();
-    const record={id:randomUUID(),startedAt:Date.now(),model:String(body?.model||'').slice(0,256),upstreamModel:image?null:String(upstreamBody.model||'').slice(6),platform:'codex',region:null,account:null,stream:!image&&body.stream===true,attempts:1,status:'success',httpStatus:200,errorCode:null};
+    const record={id:randomUUID(),requestId:routing?.requestId ?? res.getHeader?.('X-Request-ID'),startedAt:Date.now(),model:String(body?.model||'').slice(0,256),upstreamModel:image?null:String(upstreamBody.model||'').slice(6),platform:'codex',region:null,account:null,stream:!image&&body.stream===true,attempts:1,status:'success',httpStatus:200,errorCode:null};
     const session=routing?.session ?? affinity(req,body);
     const budget=routing ?? {emptyRetries:0};
     let usage, selected, emitted=false, stage, at, pinned;
@@ -70,13 +70,18 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
           return result;
         }catch(error){
           stage.errorCode=error instanceof ApiError ? error.code : 'codex_error';
-          if(error.code!=='codex_empty_response'||emitted||stage.toolStarted||controller.signal.aborted||res.destroyed||
+          if(error.toolIssue)stage.toolIssue=error.toolIssue;
+          const badTool=error.code==='incomplete_tool_call';
+          if(badTool)stage.toolStarted=true;
+          if((!badTool && error.code!=='codex_empty_response')||emitted||stage.toolSent||controller.signal.aborted||res.destroyed||
               budget.emptyRetries>=maxEmptyRetries){
             if(emitted || stage.toolStarted || error.code==='codex_empty_response' || error.code==='incomplete_tool_call')budget.committed=true;
             throw error;
           }
           if(stage.reasoning)pinned=selected;
-          record.emptyRetries=++budget.emptyRetries;
+          budget.emptyRetries++;
+          if(badTool)record.toolRetries=(record.toolRetries??0)+1;
+          else record.emptyRetries=(record.emptyRetries??0)+1;
           record.attempts++;
         }finally{stage.durationMs=Math.round(performance.now()-at);}
       }
@@ -107,7 +112,7 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
     const emit=event=>{
       emitted=true;
       if(stage)stage.frames++;
-      if(event.item?.type==='function_call'||event.type.startsWith('response.function_call_arguments.'))record.stages.at(-1).toolStarted=true;
+      if(event.item?.type==='function_call'||event.type.startsWith('response.function_call_arguments.'))stage.toolStarted=stage.toolSent=true;
       if(controller.signal.aborted&&event.type!=='response.failed')throw controller.signal.reason;
       if(event.response?.id)responseId=event.response.id;
       sequence=event.sequence_number+1;
@@ -130,6 +135,7 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
         stage.toolStarted=true;
         checkTool(tool.function?.name,tool.function?.arguments);
         if(sentTools.has(tool.id))return;
+        if(record.stream)stage.toolSent=true;
         const index=sentTools.size;sentTools.add(tool.id);
         if(response)response.tool(tool);
         else if(record.stream)frame({choices:[{index:0,delta:{tool_calls:[{index,...tool}]},finish_reason:null}]});

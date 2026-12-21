@@ -530,16 +530,19 @@ test('session affinity follows a successful account and a heartbeat does not pre
   assert.doesNotMatch(JSON.stringify(records),/session-private/);
 });
 
-test('partial tool arguments never produce a success marker or replay, and diagnostics omit payloads',async t=>{
+test('partial tool arguments stay private during bounded retries and never produce a success marker',async t=>{
   const tool={index:0,id:'call1',function:{name:'shell',arguments:'{"cmd":"private-argument"'}};
   const {request,dispatched}=await setup(t,()=>stream(event({tool_calls:[tool]})+'data: [DONE]\n\n'),
     {poolAccounts:[source('cn','one'),source('cn','two')]});
   const result=await request('/v1/chat/completions',{...sharedRequest,stream:true,messages:[{role:'user',content:'private-prompt'}]});
-  assert.match(result.text,/private-argument/);
+  assert.doesNotMatch(result.text,/private-argument|shell|call1/);
   assert.match(result.text,/incomplete_tool_call/);
   assert.doesNotMatch(result.text,/\[DONE\]/);
-  assert.equal(dispatched.length,1);
+  assert.equal(dispatched.length,4);
   const [row]=(await request('/api/gateway/usage')).data.records;
+  assert.equal(row.toolRetries,3);
+  assert.equal(row.requestId,result.headers['x-request-id']);
+  assert.equal(row.stages[0].toolIssue,'invalid_arguments');
   assert.equal(row.stages[0].toolStarted,true);
   assert.equal(row.httpStatus,502);
   assert.doesNotMatch(JSON.stringify(row),/private-|shell|call1|klee-auto-test/);
@@ -560,15 +563,53 @@ test('reasoning-only recovery keeps the same account and one Responses lifecycle
   assert.doesNotMatch(reply.text,/response.failed/);
 });
 
-test('a valid tool delta followed by EOF never replays on another account',async t=>{
-  const {request,dispatched}=await setup(t,()=>stream(event({tool_calls:[
-    {index:0,id:'cmd',type:'function',function:{name:'run',arguments:'{}'}},
-  ]})),{poolAccounts:[source('cn','one'),source('cn','two')]});
+test('EOF before completion discards the buffered tool and fails over with a stable request ID',async t=>{
+  const ids=[],accounts=[];
+  const {request}=await setup(t,(_,init)=>{
+    ids.push(init.headers['X-Request-ID']);
+    accounts.push(JSON.parse(init.body).uid);
+    return ids.length===1 ? stream(event({tool_calls:[
+      {index:0,id:'cmd',type:'function',function:{name:'run',arguments:'{}'}},
+    ]})) : completion('recovered');
+  },{poolAccounts:[source('cn','one'),source('cn','two')]});
   const result=await request('/v1/chat/completions',{...sharedRequest,stream:true});
-  assert.match(result.text,/tool_calls/);
-  assert.match(result.text,/upstream_stream_error/);
-  assert.doesNotMatch(result.text,/\[DONE\]/);
+  assert.doesNotMatch(result.text,/tool_calls|cmd/);
+  assert.match(result.text,/recovered/);
+  assert.notEqual(accounts[0],accounts[1]);
+  assert.match(result.headers['x-request-id'],/^[a-f0-9-]{36}$/);
+  assert.deepEqual(ids,[result.headers['x-request-id'],result.headers['x-request-id']]);
+  const [row]=(await request('/api/gateway/usage')).data.records;
+  assert.equal(row.requestId,ids[0]);
+  assert.equal(row.stages[0].toolIssue,'stream_interrupted');
+});
+
+const toolFrame=(id,args,index)=>event({tool_calls:[{id,index,type:'function',function:{name:'lookup',arguments:args}}]});
+const finishTools=reason=>'data: '+JSON.stringify({choices:[{index:0,delta:{},finish_reason:reason}]})+'\n\ndata: [DONE]\n\n';
+
+for(const responses of [true,false])for(const streaming of [true,false]){
+  test('two interleaved IDs, deltas and snapshots produce one validated batch '+responses+' '+streaming,async t=>{
+    const {request,dispatched}=await setup(t,()=>stream(toolFrame('a','{"x":')+toolFrame('b','{"v":')+
+      toolFrame('a','{"x":1}')+toolFrame('b','2}')+finishTools('tool_calls')));
+    const reply=await request(responses?'/v1/responses':'/v1/chat/completions',
+      {model:'Klee/a',stream:streaming,...(responses?{input:'ok'}:{messages:message.messages})});
+    assert.equal(reply.status,200,reply.text);
+    assert.equal(dispatched.length,1);
+    const frames=streaming?reply.text.split('\n').filter(line=>line.startsWith('data: {')).map(line=>JSON.parse(line.slice(6))):[];
+    const calls=responses?(streaming?frames.at(-1).response:reply.data).output.filter(i=>i.type==='function_call'):
+      (streaming?frames.flatMap(frame=>frame.choices[0]?.delta.tool_calls??[]):reply.data.choices[0].message.tool_calls);
+    assert.deepEqual(calls.map(c=>[c.call_id??c.id,(c.function??c).name,(c.function??c).arguments]),
+      [['a','lookup','{"x":1}'],['b','lookup','{"v":2}']]);
+  });
+}
+
+test('live text prevents replay even if a later tool is truncated',async t=>{
+  const {request,dispatched}=await setup(t,()=>stream(event({content:'visible'})+toolFrame('private','{}')+finishTools('length')));
+  const result=await request('/v1/chat/completions',{...message,model:'Klee/a',stream:true});
+  assert.match(result.text,/visible/);
+  assert.doesNotMatch(result.text,/private|lookup|\[DONE\]/);
   assert.equal(dispatched.length,1);
+  const [row]=(await request('/api/gateway/usage')).data.records;
+  assert.equal(row.stages[0].toolIssue,'upstream_truncated');
 });
 
 test('ordinary chat refreshes idle timeout for thinking, tool arguments and text, even past the original request budget', async t=>{
@@ -819,7 +860,42 @@ test('New API distinguishes manufacturers across aliases and namespaces without 
   assert.deepEqual(metadata.models.data.map(m => [m.model_name, m.vendor_name, m.tags.split(',')[0]]),
     cases.map(([key, , vendor]) => ['Klee/' + key, vendor, vendor]));
   const alias = metadata.models.data.find(m => m.model_name === 'Klee/qmodel_latest');
+  assert.equal(alias.icon, 'Qwen.Color');
+  assert.equal(metadata.vendors.data.find(v => v.name === '阿里云').icon, 'AlibabaCloud.Color');
+  assert.ok(metadata.models.data.every(m => m.icon));
+  assert.ok(metadata.vendors.data.every(v => v.icon));
   assert.equal(alias.tags, '阿里云,普通模型,未发布');
   assert.equal(alias.status, 0);
   assert.equal(metadata.models.data.find(m => m.model_name === 'Klee/image-generation').tags, 'OpenAI,图片模型');
+});
+
+test('New API assigns service icons only to recognized single-source platform entries', async () => {
+  const { newApiMetadata } = await import('../frontend/src/modules/newapi-metadata.ts');
+  const { capabilities } = await import('../klee-api/app/model-capabilities.mjs');
+  const rows = [['auto', 'workbuddy'], ['summary', 'trae'], ['fast', 'qoder'], ['default', 'workbuddy', 'trae']]
+    .map(([key, ...platforms]) => ({ id: 'Klee/' + key, platforms, ...capabilities({ id: key }) }));
+  const metadata = newApiMetadata(rows);
+  assert.deepEqual(metadata.models.data.map(m => [m.vendor_name, m.icon]), [
+    ['腾讯', 'Tencent.Color'], ['字节跳动', 'Trae.Color'], ['阿里云', 'Qoder.Color'], ['未识别厂商', 'NewAPI.Color'],
+  ]);
+});
+
+test('conflicting tool IDs on an explicit index do not leak either call',async t=>{
+  const {request}=await setup(t,(_,init,dispatches)=>dispatches.length===1?
+    stream(toolFrame('first','{}',0)+toolFrame('second','{}',0)+finishTools('tool_calls')):completion('safe retry'));
+  const result=await request('/v1/chat/completions',{...message,model:'Klee/a',stream:true});
+  assert.match(result.text,/safe retry/);
+  assert.doesNotMatch(result.text,/first|second|lookup/);
+  const [record]=(await request('/api/gateway/usage')).data.records;
+  assert.equal(record.stages[0].toolIssue,'identity_conflict');
+  assert.equal(record.toolRetries,1);
+});
+
+test('revised complete snapshots replace an earlier object, nested JSON remains incremental',async t=>{
+  const {request}=await setup(t,()=>stream(toolFrame('a','{"x":1}')+toolFrame('a','{"x":1,"y":2}')+
+    toolFrame('b','{"inner":')+toolFrame('b','{"value":1}')+toolFrame('b','}')+finishTools('tool_calls')));
+  const reply=await request('/v1/chat/completions',{...message,model:'Klee/a'});
+  assert.equal(reply.status,200,reply.text);
+  assert.deepEqual(reply.data.choices[0].message.tool_calls.map(c=>JSON.parse(c.function.arguments)),
+    [{x:1,y:2},{inner:{value:1}}]);
 });

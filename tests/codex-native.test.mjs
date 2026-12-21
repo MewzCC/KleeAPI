@@ -309,3 +309,17 @@ test('official isolated runtime supplies a fake account to native HTTP without a
   const reply=await provider.responses({body:{model:'codex/gpt-klee-probe',input:'Hello'}});
   assert.equal(reply.text,'一二');
 });
+
+test('native Responses withholds invalid tool events, then publishes one validated snapshot',async t=>{
+  const item={type:'function_call',id:'fc_1',call_id:'call_1',name:'lookup',arguments:''};
+  const {send,calls}=await setup(t,(_,n)=>stream(created('r'+n),
+    {type:'response.output_item.added',output_index:0,item},
+    {type:'response.function_call_arguments.delta',output_index:0,item_id:item.id,delta:n===1?'private':'{"x":'},
+    {type:'response.function_call_arguments.delta',output_index:0,item_id:item.id,delta:n===1?'bad':'{"x":1}'},
+    completed('r'+n,[])),{one:true});
+  const res=await send('/v1/responses',{model,input:'Hi',tools:[{type:'function',name:'lookup',parameters:{type:'object',properties:{}}}],stream:true});
+  assert.equal(calls.length,2,res.text);
+  assert.equal(res.events[0].response.id,'r2');
+  assert.deepEqual(res.events.filter(e=>e.type==='response.function_call_arguments.delta').map(e=>e.delta),['{"x":1}']);
+  assert.equal(res.events.at(-1).type,'response.completed');
+});

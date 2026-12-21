@@ -12,7 +12,7 @@ import { loadConfig, root } from "./config.mjs";
 import { atomicWrite } from "./store.mjs";
 import { ApiError, json, readBody, upstreamFetch } from "./http.mjs";
 import { emptyAnswer, hasAnswer, hasModelOutput, mergeCompletionUsage, parseEvents, qoderResourceLimitError, relayCompletion, streamError } from "./stream.mjs";
-import { completionGuard, createAffinity, maxEmptyRetries } from './completion-guard.mjs';
+import { completionGuard, createAffinity, maxEmptyRetries, invalidTool } from './completion-guard.mjs';
 import { startHeartbeat, watchCompletion } from "./completion-watch.mjs";
 import { createUsageLog, usageFields } from "./gateway-usage.mjs";
 import { captureConversation } from "./conversation.mjs";
@@ -152,11 +152,12 @@ async function relay(response, res, request, signal, observe, strict = false, on
         "invalid_platform_response",
       );
     guard.observe(data);
-    guard.validate();
+    guard.validate(data);
     if (data.choices.some(c => hasModelOutput(c?.message))) onProgress();
     observe(data);
     data.model = request.model;
     if (!data.choices.some(c => hasAnswer(c?.message))) throw emptyAnswer();
+    if (guard.pending) diagnostics.toolSent = true;
     if(output)await output.observe(data);
     if(output)return output.finish();
     if (request.stream !== true) return json(res, 200, data);
@@ -185,23 +186,45 @@ async function relay(response, res, request, signal, observe, strict = false, on
   }
   if (request.stream !== true) {
     // Observe actual upstream progress even when the client requested one JSON document.
-    return relayCompletion(response,res,{model:request.model,platform,signal,observe:data=>{guard.observe(data);observe(data);},onProgress,
+    return relayCompletion(response,res,{model:request.model,platform,signal,observe,diagnostics,onProgress,
       responseFormat:output?'responses':'chat'});
   }
   let done = false, generated = false, answered = false, pendingSize = 0;
-  const pending = [];
+  const pending = [], finishes = new Map();
+  let metadata, finalUsage;
+  const forward = async data => {
+    if (output) await output.observe(data);
+    else await write(res, 'data: '+JSON.stringify(data)+'\n\n', signal);
+  };
   for await (const event of parseEvents(response.body, { signal })) {
     if (signal?.aborted) throw abortError(signal);
+    if (event.event === 'klee.tool_progress') {
+      diagnostics.toolStarted = true;
+      onProgress(true);
+      continue;
+    }
     if (event.data === "[DONE]") {
       diagnostics.done = true;
       guard.validate();
-      if (!answered) throw emptyAnswer();
+      if (!answered && !guard.pending) throw emptyAnswer();
       done = true;
       if (!output && !res.headersSent)
         res.writeHead(200, {
           "Content-Type": "text/event-stream; charset=utf-8",
           "Cache-Control": "no-cache",
         });
+      if (guard.pending) {
+        for (const buffered of pending) {
+          if (output) await output.observe(buffered); else await write(res,buffered,signal);
+        }
+        const choices = guard.indexes().map(index => ({index,delta:guard.result(index),finish_reason:null}));
+        const frame = {...metadata,choices};
+        observe(frame);
+        diagnostics.toolSent = true;
+        await forward(frame);
+        if (finishes.size) await forward({...metadata,choices:[...finishes.values()]});
+        if (finalUsage) await forward(finalUsage);
+      }
       if(output)await output.finish();else await write(res, "data: [DONE]\n\n", signal);
       break;
     }
@@ -227,6 +250,31 @@ async function relay(response, res, request, signal, observe, strict = false, on
     if (strict && (!Array.isArray(data.choices) || data.choices.some(c => !c || typeof c !== 'object' || !c.delta && c.finish_reason == null)))
       throw new ApiError('Platform stream contained an invalid completion', 502, 'invalid_platform_response');
     guard.observe(data);
+    if (guard.pending && Array.isArray(data.choices)) {
+      metadata ??= { id:data.id, object:data.object, created:data.created, model:request.model };
+      for (const [i, choice] of data.choices.entries()) {
+        if (choice.message && !choice.delta) choice.delta = choice.message;
+        delete choice.message;
+        const delta = choice.delta;
+        if (delta?.tool_calls || delta?.function_call) {
+          onProgress(true);
+          delete delta.tool_calls;
+          delete delta.function_call;
+        }
+        if (choice.finish_reason) {
+          const index = choice.index ?? i;
+          finishes.set(index,{index,delta:{},finish_reason:choice.finish_reason});
+          choice.finish_reason = null;
+        }
+      }
+      if (data.choices.every(c => !Object.keys(c.delta ?? {}).length)) {
+        if (data.usage) {
+          finalUsage = {...metadata,choices:[],usage:data.usage};
+          observe(finalUsage);
+        }
+        continue;
+      }
+    }
     observe(data);
     data.model = request.model;
     const terminalOnly = !answered && data.choices?.some(c=>c.finish_reason) && !data.choices.some(c=>hasAnswer(c.delta));
@@ -234,6 +282,7 @@ async function relay(response, res, request, signal, observe, strict = false, on
     const frame = output ? data : 'data: ' + JSON.stringify(data) + '\n\n';
     const progress = Array.isArray(data.choices) && data.choices.some(c => hasModelOutput(c?.delta));
     if (progress) onProgress();
+    if (data.choices?.some(c=>hasAnswer(c.delta))) diagnostics.contentSent = true;
     if (!answered && progress) answered = data.choices.some(c => hasAnswer(c?.delta));
     if (!generated) {
       generated = progress;
@@ -252,7 +301,10 @@ async function relay(response, res, request, signal, observe, strict = false, on
       for (const buffered of pending.splice(0)) {if(output)await output.observe(buffered);else await write(res, buffered, signal);}
     } else if(output)await output.observe(data);else await write(res, frame, signal);
   }
-  if (!done) guard.validate();
+  if (!done) {
+    diagnostics.toolIssue = 'stream_interrupted';
+    if (diagnostics.toolStarted) throw invalidTool('stream_interrupted');
+  }
   if (!done)
     throw new ApiError(
       "Platform stream ended before completion",
@@ -389,6 +441,7 @@ export async function createGateway({
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer " + key,
+        ...(init.headers?.['X-Request-ID'] ? {'X-Request-ID':init.headers['X-Request-ID']} : {}),
       },
     });
   }
@@ -812,6 +865,7 @@ export async function createGateway({
     let conversation = permit === null ? null : captureConversation(request.messages);
     const record = {
       id: randomUUID(),
+      requestId: routing.requestId,
       startedAt: Date.now(),
       model: logLabel(request.model),
       upstreamModel: null,
@@ -897,8 +951,10 @@ export async function createGateway({
             ? await custom.chat(candidate.account, upstreamRequest, signal)
             : await call(candidate.account.platform, '/api/pool/chat/completions', {
                 method: 'POST',
+                headers: { 'X-Request-ID': routing.requestId },
                 body: JSON.stringify({
                   uid: candidate.account.uid,
+                  toolProgress: true,
                   ...(request.stream !== true ? { streamProgress: true } : {}),
                   request: upstreamRequest,
                 }),
@@ -908,7 +964,7 @@ export async function createGateway({
           if (!response.ok) {
             const data = await responseJSON(response, signal).catch(() => null);
             const platformCode = data?.error?.code;
-            if (platformCode === 'incomplete_tool_call') throw streamError(data);
+            if (['incomplete_tool_call','incomplete_stream'].includes(platformCode)) throw streamError(data);
             if (platformCode === 'empty_model_answer') throw emptyAnswer();
             if (platformCode === 'upstream_idle_timeout') throw streamError(data);
             const channelRejected = candidate.account.platform === 'workbuddy' &&
@@ -937,11 +993,11 @@ export async function createGateway({
           await relay(response, res, request, signal, (data, capture = true) => {
             usage = mergeCompletionUsage(usage, data);
             if (capture) conversation?.observe(data);
-          }, !!autoGroup || shared || candidate.account.platform === 'custom', () => {
+          }, !!autoGroup || shared || candidate.account.platform === 'custom', (buffered = false) => {
             stage.firstOutputMs ??= Math.round(performance.now()-attemptStarted);
             watch.progress();
             clearTimeout(attemptTimer);
-            if (receivedOutput) return;
+            if (buffered || receivedOutput) return;
             receivedOutput = routing.generated = true;
             if (autoGroup) {
               attemptRecord.firstOutputMs = Math.round(performance.now() - attemptStarted);
@@ -954,23 +1010,33 @@ export async function createGateway({
           }
           return;
         } catch (error) {
-          const failure = signal.aborted ? abortError(signal) : error;
+          const interrupted = error?.message === 'terminated' || ['ECONNRESET','EPIPE','UND_ERR_SOCKET'].includes(error?.cause?.code ?? error?.code);
+          const failure = signal.aborted ? abortError(signal)
+            : interrupted && stage.toolStarted && !stage.toolsValidated ? invalidTool('stream_interrupted') : error;
+          if (interrupted && !signal.aborted) stage.toolIssue = 'stream_interrupted';
           stage.errorCode = failure instanceof ApiError ? logLabel(failure.code) : 'gateway_error';
           if (attemptRecord) Object.assign(attemptRecord, {
             status: failure.status === 499 ? 'canceled' : 'failed',
             httpStatus: failure instanceof ApiError ? failure.status : 502,
             errorCode: stage.errorCode,
           });
-          if (stage.toolStarted || stage.content || failure.code === 'incomplete_tool_call') routing.committed = true;
-          if (failure.code === 'empty_model_answer') {
+          const toolFailure = failure.code === 'incomplete_tool_call' ||
+            (stage.toolStarted && !stage.toolsValidated && failure.code === 'incomplete_stream');
+          if (failure.code === 'incomplete_tool_call') stage.toolStarted = true;
+          if (failure.toolIssue) stage.toolIssue = failure.toolIssue;
+          if (failure.code === 'incomplete_stream') stage.toolIssue = 'stream_interrupted';
+          if (stage.toolSent || stage.contentSent || (!toolFailure && (stage.toolStarted || stage.content))) routing.committed = true;
+          if (failure.code === 'empty_model_answer' || toolFailure) {
             if (routing.committed || controller.signal.aborted || res.destroyed || res.writableEnded ||
-                ['length','content_filter'].includes(stage.finishReason) ||
+                (toolFailure ? stage.finishReason === 'content_filter' : ['length','content_filter'].includes(stage.finishReason)) ||
                 routing.emptyRetries >= maxEmptyRetries || performance.now() >= deadline ||
                 (autoGroup && attempt + 1 >= maxAttempts)) {
               routing.committed = true;
               throw failure;
             }
-            record.emptyRetries = ++routing.emptyRetries;
+            routing.emptyRetries++;
+            if (toolFailure) record.toolRetries = (record.toolRetries ?? 0) + 1;
+            else record.emptyRetries = (record.emptyRetries ?? 0) + 1;
             // Reasoning can be extended only on the original source. Never replay a tool or an answer.
             if (receivedOutput || !candidate.hasStandby || (!autoGroup && !shared) || attempt + 1 >= maxAttempts) {
               repeat = candidateId(candidate);
@@ -1088,7 +1154,11 @@ export async function createGateway({
       });
       if (!authorized(token(req)))
         throw new ApiError("Invalid API key", 401, "invalid_api_key");
-      if(req.method==='POST'&&['/v1/chat/completions','/v1/responses','/codex/v1/chat/completions','/codex/v1/responses'].includes(path))releaseRequest=requests.acquire();
+      if(req.method==='POST'&&['/v1/chat/completions','/v1/responses','/codex/v1/chat/completions','/codex/v1/responses'].includes(path)){
+        res.setHeader('X-Request-ID',randomUUID());
+        res.setHeader('Access-Control-Expose-Headers','X-Request-ID');
+        releaseRequest=requests.acquire();
+      }
       if(req.method==='POST'&&['/v1/images/generations','/codex/v1/images/generations'].includes(path))releaseRequest=imageRequests.acquire();
       if (path === '/api/gateway/channels') {
         if (req.method === 'GET') return json(res, 200, custom.list());
@@ -1218,12 +1288,13 @@ export async function createGateway({
         );
       }
       if (req.method === "POST" && ['/v1/chat/completions','/v1/responses'].includes(path)) {
+        const requestId = res.getHeader('X-Request-ID');
         const responses=path==='/v1/responses',input=await readBody(req, config.chatRequestMaxBytes);
         const requestDeadline = performance.now() + requestTimeoutMs;
         // Leave the probe time to read the fallback response before its 30s first-output deadline.
         const deadline = req.headers['x-klee-probe'] === probeToken
           ? Math.min(requestDeadline, performance.now() + 28000) : requestDeadline;
-        const routing = { generated: false, deadline, requestDeadline, started:performance.now(), session:affinity(req,input ?? {}), emptyRetries:0 };
+        const routing = { requestId, generated: false, deadline, requestDeadline, started:performance.now(), session:affinity(req,input ?? {}), emptyRetries:0 };
         if (input?.stream === true) {
           if (responses) responseModel = typeof input.model === 'string' ? input.model : '';
           stopHeartbeat = startHeartbeat(res,heartbeatIntervalMs);
@@ -1257,7 +1328,7 @@ export async function createGateway({
             const reasoning=input?.reasoning,reasoningObject=reasoning&&typeof reasoning==='object'&&!Array.isArray(reasoning);
             const fields=reasoningObject?Object.keys(reasoning).slice(0,16).map(key=>({name:/^[A-Za-z_][A-Za-z0-9_]{0,47}$/.test(key)?key:'[非标准字段名]',type:valueType(reasoning[key])})):[];
             // Validation failures never dispatch a model or capture request contents.
-            usageLog.add({id:randomUUID(),startedAt:Date.now(),model:logLabel(target),upstreamModel:null,platform:null,region:null,account:null,stream:input?.stream===true,attempts:0,status:'failed',httpStatus:error.status,errorCode:logLabel(error.code),errorMessage:logLabel(error.message).slice(0,240),stage:'request_validation',reasoningDetails:{type:valueType(reasoning),fields},durationMs:0,...usageFields(null)},null,null,usageLog.recordVersion());
+            usageLog.add({id:randomUUID(),requestId,startedAt:Date.now(),model:logLabel(target),upstreamModel:null,platform:null,region:null,account:null,stream:input?.stream===true,attempts:0,status:'failed',httpStatus:error.status,errorCode:logLabel(error.code),errorMessage:logLabel(error.message).slice(0,240),stage:'request_validation',reasoningDetails:{type:valueType(reasoning),fields},durationMs:0,...usageFields(null)},null,null,usageLog.recordVersion());
           }
           throw error;
         }

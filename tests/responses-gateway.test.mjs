@@ -279,28 +279,28 @@ test('Responses failure after first output emits typed failure and never retries
   assert.equal(record.routeAttempts[0].status, 'failed');
 });
 
-test('an unfinished anonymous tool fragment stops automatic Responses fallback before public events begin', async t => {
+test('an unfinished anonymous tool fragment permits automatic Responses fallback before public events begin', async t => {
   const { send, calls } = await setupGateway(t, () => calls.length === 1
     ? upstreamStream(delta({ tool_calls: [{ index: 0, function: { arguments: '{"x":' } }] }))
     : completion('after failed tool fragment'));
   await createGroup(send);
   const reply = await send('/v1/responses', { model: 'auto/responses', input: 'Hi', stream: true });
-  assert.equal(reply.status, 502, reply.text);
-  assert.match(reply.headers['content-type'], /application\/json/);
-  assert.ok(reply.data.error.code);
-  assert.doesNotMatch(reply.text, /event:|response\.completed|\[DONE\]/);
-  assert.deepEqual(calls.map(call => call.platform), ['workbuddy']);
+  assert.equal(reply.status, 200, reply.text);
+  assert.match(reply.text, /after failed tool fragment/);
+  assert.doesNotMatch(reply.text, /function_call|response\.failed/);
+  assert.equal(calls.length,2);
   const record = (await send('/api/gateway/usage')).data.records[0];
-  assert.equal(record.status, 'failed');
-  assert.equal(record.attempts, 1);
-  assert.equal(record.routeAttempts.length, 1);
+  assert.equal(record.status, 'success');
+  assert.equal(record.attempts, 2);
+  assert.equal(record.routeAttempts.length, 2);
+  assert.equal(record.stages[0].toolIssue,'stream_interrupted');
   assert.equal(record.routeAttempts[0].status, 'failed');
   assert.equal(record.routeAttempts[0].platform, 'workbuddy');
   const next = await send('/v1/responses', { model: models.workbuddy, input: 'after release' });
   assert.equal(next.status, 200, next.text);
   assert.equal(next.data.output[0].content[0].text, 'after failed tool fragment');
   assert.deepEqual(next.data.output.map(item => item.type), ['message']);
-  assert.deepEqual(calls.map(call => call.platform), ['workbuddy', 'workbuddy']);
+  assert.deepEqual(calls.map(call => call.platform), ['workbuddy', 'trae', 'workbuddy']);
 });
 
 for (const format of ['JSON', 'SSE']) test(`direct Responses converts malformed ${format} tools after valid text into a typed stream failure`, async t => {

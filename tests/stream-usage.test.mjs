@@ -62,3 +62,26 @@ test('missing or invalid credits stay unknown and are never inferred from tokens
   const merged = mergeCompletionUsage({ credits_consumed: 1.5 }, { usage: { credits: NaN } });
   assert.equal(usageFields(merged).credits, 1.5);
 });
+
+test('Solo keeps reasoning live while buffering indexless tool snapshots and independent IDs',async()=>{
+  let controller, output='';
+  const response=new Response(new ReadableStream({start(c){controller=c;}}),{headers:{'Content-Type':'text/event-stream'}});
+  const res={writeHead(){this.headersSent=true;},write(v){output+=v;return true;},end(v){output+=v;}};
+  const running=relayCompletion(response,res,{model:'demo',stream:true,format:'solo',reportToolProgress:true});
+  const push=(type,data)=>controller.enqueue(new TextEncoder().encode('event: '+type+'\ndata: '+JSON.stringify(data)+'\n\n'));
+  const tool=(id,args)=>push('output',{tool_calls:[{id,function_call:{name:'lookup',arguments:args}}]});
+  tool('a','{"n":');
+  push('output',{reasoning_content:'thinking',response:'visible'});
+  tool('b','{}');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(output,/thinking/);
+  assert.match(output,/visible/);
+  assert.match(output,/klee.tool_progress/);
+  assert.doesNotMatch(output,/lookup|tool_calls/);
+  tool('a','{"n":1}');
+  push('done',{finish_reason:'stop'});
+  controller.close();
+  await running;
+  const calls=output.split('\n').filter(l=>l.includes('"tool_calls":')).flatMap(l=>JSON.parse(l.slice(6)).choices[0].delta.tool_calls);
+  assert.deepEqual(calls.map(c=>[c.id,c.index,c.function.name,c.function.arguments]),[['a',0,'lookup','{"n":1}'],['b',1,'lookup','{}']]);
+});

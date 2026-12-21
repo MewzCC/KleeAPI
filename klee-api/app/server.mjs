@@ -388,7 +388,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
         try {
           result = await pool.chat(input.uid, body, { signal: controller.signal });
           return await relayCompletion(result.response, res, {
-            stream, model: body.model, format: adapter.streamFormat, platform,
+            stream, model: body.model, format: adapter.streamFormat, platform, reportToolProgress: input.toolProgress === true,
             signal: controller.signal, finalizeUsage: result.finalizeUsage,
             onProgress: watch.progress,
           });
@@ -446,7 +446,7 @@ export async function createService({platform,base=root,adapter=adapters[platfor
       }
       if(req.method==='GET'&&path==='/status')return json(res,200,{platform,accounts:store.list()});
       throw new ApiError('接口不存在',404,'not_found');
-    }catch(error){if(!res.headersSent&&!res.destroyed)json(res,Number.isInteger(error.status)?error.status:500,{error:{message:error instanceof ApiError?error.message:'本地服务处理失败，请检查配置或重新导入账号',code:error.code||'internal_error',...(poolRequest&&error.retryable===true?{retryable:true}:{})}});else if(!res.destroyed)res.end();}
+    }catch(error){if(!res.headersSent&&!res.destroyed)json(res,Number.isInteger(error.status)?error.status:500,{error:{message:error instanceof ApiError?error.message:'本地服务处理失败，请检查配置或重新导入账号',code:error.code||'internal_error',...(poolRequest&&error.toolIssue?{toolIssue:error.toolIssue}:{}),...(poolRequest&&error.retryable===true?{retryable:true}:{})}});else if(!res.destroyed)res.end();}
   });
   server.requestTimeout=120000;server.headersTimeout=15000;
   const callbackServer=platform==='trae'&&callback?createServer((req,res)=>{if(req.url?.startsWith('/authorize?'))authorize(req,res).catch(()=>res.end('登录失败，请重新登录'));else{res.writeHead(404);res.end();}}):null;

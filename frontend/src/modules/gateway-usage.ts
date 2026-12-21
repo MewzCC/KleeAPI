@@ -5,6 +5,8 @@ import { names } from './session.ts'
 
 export interface GatewayCall {
   id: string
+  requestId?: string
+  toolRetries?: number
   startedAt: number
   model: string
   upstreamModel: string | null
@@ -28,6 +30,8 @@ export interface GatewayCall {
     frames: number
     toolStarted?: boolean
     toolsValidated?: boolean
+    toolIssue?: string
+    toolSent?: boolean
     errorCode?: string
   }[]
   durationMs: number
