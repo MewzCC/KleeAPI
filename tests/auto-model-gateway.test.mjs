@@ -490,6 +490,87 @@ test('disconnect after first output still cancels the active model', async t => 
 const source = (region, uid = region) => ({ uid, region, enabled: true, status: 'ready', remaining: 100, models: [{ id: 'shared' }] });
 const sharedRequest = { ...message, model: 'Klee/shared' };
 
+test('empty retries recover on a single account and stop after three retries', async t => {
+  let empty = true;
+  const {request,dispatched}=await setup(t,(_,__,calls)=>empty || calls.length===5
+    ? stream(event({role:'assistant'})+'data: [DONE]\n\n') : completion('recovered'));
+  const input={...message,model:'Klee/a',stream:true};
+  assert.equal((await request('/v1/chat/completions',input)).data.error.code,'empty_model_answer');
+  assert.equal(dispatched.length,4);
+  empty=false;
+  const result=await request('/v1/chat/completions',input);
+  assert.match(result.text,/recovered/);
+  assert.equal(dispatched.length,6);
+  const [record]=(await request('/api/gateway/usage')).data.records;
+  assert.equal(record.emptyRetries,1);
+  assert.equal(record.stages[0].errorCode,'empty_model_answer');
+  assert.ok(record.stages[1].firstOutputMs>=0);
+});
+
+test('session affinity follows a successful account and a heartbeat does not prevent silent account fallback', async t=>{
+  const accounts=[source('cn','one'),source('cn','two')];
+  const chosen=[];
+  const {request}=await setup(t,(_,init)=>{
+    chosen.push(JSON.parse(init.body).uid);
+    if(chosen.length===3)return new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason),{once:true}));
+    return completion('answer');
+  },{poolAccounts:accounts,requestTimeoutMs:550,heartbeatIntervalMs:20});
+  const send=()=>request('/v1/chat/completions',{...sharedRequest,stream:true,session_id:'session-private'});
+  await send();
+  await send();
+  const reply=await send();
+  assert.match(reply.text,/^: keep-alive/);
+  assert.match(reply.text,/answer/);
+  await send();
+  assert.deepEqual(chosen,['one','one','one','two','two']);
+  const records=(await request('/api/gateway/usage')).data.records;
+  const stages=records.find(r=>r.attempts===2).stages;
+  assert.equal(stages[0].errorCode,'upstream_timeout');
+  assert.ok(stages[1].headersMs>=0);
+  assert.doesNotMatch(JSON.stringify(records),/session-private/);
+});
+
+test('partial tool arguments never produce a success marker or replay, and diagnostics omit payloads',async t=>{
+  const tool={index:0,id:'call1',function:{name:'shell',arguments:'{"cmd":"private-argument"'}};
+  const {request,dispatched}=await setup(t,()=>stream(event({tool_calls:[tool]})+'data: [DONE]\n\n'),
+    {poolAccounts:[source('cn','one'),source('cn','two')]});
+  const result=await request('/v1/chat/completions',{...sharedRequest,stream:true,messages:[{role:'user',content:'private-prompt'}]});
+  assert.match(result.text,/private-argument/);
+  assert.match(result.text,/incomplete_tool_call/);
+  assert.doesNotMatch(result.text,/\[DONE\]/);
+  assert.equal(dispatched.length,1);
+  const [row]=(await request('/api/gateway/usage')).data.records;
+  assert.equal(row.stages[0].toolStarted,true);
+  assert.equal(row.httpStatus,502);
+  assert.doesNotMatch(JSON.stringify(row),/private-|shell|call1|klee-auto-test/);
+});
+
+test('reasoning-only recovery keeps the same account and one Responses lifecycle', async t=>{
+  const accounts=[];
+  const {request}=await setup(t,(_,init)=>{
+    accounts.push(JSON.parse(init.body).uid);
+    return stream(event(accounts.length===1?{reasoning_content:'thinking'}:{content:'recovered'})
+      +'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  },{poolAccounts:[source('cn','one'),source('cn','two')]});
+  const reply=await request('/v1/responses',{model:'Klee/shared',input:'test',stream:true});
+  assert.deepEqual(accounts,['one','one']);
+  assert.equal(reply.text.match(/event: response.created/g)?.length,1);
+  assert.equal(reply.text.match(/event: response.completed/g)?.length,1);
+  assert.match(reply.text,/recovered/);
+  assert.doesNotMatch(reply.text,/response.failed/);
+});
+
+test('a valid tool delta followed by EOF never replays on another account',async t=>{
+  const {request,dispatched}=await setup(t,()=>stream(event({tool_calls:[
+    {index:0,id:'cmd',type:'function',function:{name:'run',arguments:'{}'}},
+  ]})),{poolAccounts:[source('cn','one'),source('cn','two')]});
+  const result=await request('/v1/chat/completions',{...sharedRequest,stream:true});
+  assert.match(result.text,/tool_calls/);
+  assert.match(result.text,/upstream_stream_error/);
+  assert.doesNotMatch(result.text,/\[DONE\]/);
+  assert.equal(dispatched.length,1);
+});
+
 test('ordinary chat refreshes idle timeout for thinking, tool arguments and text, even past the original request budget', async t=>{
   const deltas=[{reasoning_content:'think'},{reasoning_content:'more'},
     {tool_calls:[{index:0,id:'c',function:{name:'lookup',arguments:'{'}}]},
@@ -542,7 +623,7 @@ for(const responses of [true,false])test('heartbeat and usage cannot mask a stal
   assert.equal(row.errorCode,'upstream_idle_timeout');
 });
 
-test('reasoning alone fails without replay, a tool-only result succeeds',async t=>{
+test('reasoning alone retries three times on the same source, a tool-only result succeeds',async t=>{
   let tools=false;
   const {request,dispatched}=await setup(t,()=>stream(event({reasoning_content:'thinking'})+
     (tools?event({tool_calls:[{index:0,id:'c',function:{name:'lookup',arguments:'{}'}}]}):'')+'data: [DONE]\n\n'));
@@ -551,7 +632,7 @@ test('reasoning alone fails without replay, a tool-only result succeeds',async t
   assert.match(result.text,/empty_model_answer/);
   assert.match(result.text,/response.failed/);
   assert.doesNotMatch(result.text,/response.completed/);
-  assert.deepEqual(dispatched,['a']);
+  assert.deepEqual(dispatched,['a','a','a','a']);
   const empty=await request('/v1/chat/completions',{...message,model:'Klee/a'});
   assert.equal(empty.status,502);
   assert.equal(empty.data.error.code,'empty_model_answer');

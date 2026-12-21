@@ -30,7 +30,7 @@ function token(id,version=1){
   const claims={'https://api.openai.com/auth':{chatgpt_account_id:id}};
   return 'fake.'+Buffer.from(JSON.stringify(claims)).toString('base64url')+'.v'+version;
 }
-async function setup(t,upstream,{one=false,idleTimeoutMs,heartbeatIntervalMs}={}){
+async function setup(t,upstream,{one=false,idleTimeoutMs,heartbeatIntervalMs,requestTimeoutMs}={}){
   const base=await mkdtemp(join(tmpdir(),'klee-responses-')),home=join(base,'Gateway-Chat/data/Gateway/codex');
   await mkdir(home,{recursive:true});
   await writeFile(join(home,'accounts.json'),JSON.stringify({version:1,accounts:ids.slice(0,one?1:2).map(uid=>({uid,enabled:true}))}));
@@ -53,7 +53,7 @@ async function setup(t,upstream,{one=false,idleTimeoutMs,heartbeatIntervalMs}={}
     }});
   }});
   const key='klee-offline-gateway-secret';
-  const gateway=await createGateway({base,apiKey:key,codexProvider:pool,idleTimeoutMs,heartbeatIntervalMs,bridge:async()=>Response.json({accounts:[]})});
+  const gateway=await createGateway({base,apiKey:key,codexProvider:pool,idleTimeoutMs,heartbeatIntervalMs,requestTimeoutMs,bridge:async()=>Response.json({accounts:[]})});
   await new Promise(resolve=>gateway.server.listen(0,'127.0.0.1',resolve));
   t.after(async()=>{await gateway.close();await rm(base,{recursive:true,force:true});});
   async function send(path,body){
@@ -73,6 +73,26 @@ async function setup(t,upstream,{one=false,idleTimeoutMs,heartbeatIntervalMs}={}
   }
   return {calls,runtimes,send,pool,refreshes};
 }
+
+test('native Responses discards empty attempts before emitting a single lifecycle',async t=>{
+  const {send,calls}=await setup(t,(_,n)=>n<4?stream(created('discard'),completed('discard',[])):stream(created('kept'),delta,completed('kept')),{one:true});
+  const reply=await send('/v1/responses',{model,input:'Hi',stream:true});
+  assert.equal(calls.length,4);
+  assert.doesNotMatch(reply.text,/discard/);
+  assert.equal(reply.events.at(-1).type,'response.completed');
+  const [record]=(await send('/api/gateway/usage')).data.records;
+  assert.equal(record.emptyRetries,3);
+});
+
+test('native Responses changes silent account after a pre-output heartbeat',async t=>{
+  const {send,calls}=await setup(t,({init},n)=>n===1
+    ?new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason),{once:true}))
+    :stream(created('kept'),delta,completed('kept')),{requestTimeoutMs:850,heartbeatIntervalMs:20});
+  const reply=await send('/v1/responses',{model,input:'Hi',stream:true});
+  assert.match(reply.text,/^: keep-alive/);
+  assert.equal(reply.events.at(-1).type,'response.completed');
+  assert.deepEqual(calls.map(c=>c.id),ids);
+});
 
 test('native Responses preserves typed context, encrypted reasoning, IDs and usage on both gateway paths',async t=>{
   const reasoning={id:'rs_a',type:'reasoning',summary:[],encrypted_content:'opaque'};

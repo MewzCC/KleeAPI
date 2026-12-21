@@ -17,6 +17,19 @@ export interface GatewayCall {
   disconnectSource?: 'request_aborted' | 'response_closed' | 'gateway_abort' | 'upstream_cancel'
   outputStarted?: boolean
   lastOutputAgoMs?: number | null
+  routeMs?: number
+  emptyRetries?: number
+  stages?: {
+    platform: string
+    selectMs?: number
+    headersMs?: number
+    firstOutputMs?: number
+    durationMs: number
+    frames: number
+    toolStarted?: boolean
+    toolsValidated?: boolean
+    errorCode?: string
+  }[]
   durationMs: number
   stream: boolean
   attempts: number

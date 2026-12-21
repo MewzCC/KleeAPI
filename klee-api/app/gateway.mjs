@@ -12,7 +12,8 @@ import { loadConfig, root } from "./config.mjs";
 import { atomicWrite } from "./store.mjs";
 import { ApiError, json, readBody, upstreamFetch } from "./http.mjs";
 import { emptyAnswer, hasAnswer, hasModelOutput, mergeCompletionUsage, parseEvents, qoderResourceLimitError, relayCompletion, streamError } from "./stream.mjs";
-import { watchCompletion } from "./completion-watch.mjs";
+import { completionGuard, createAffinity, maxEmptyRetries } from './completion-guard.mjs';
+import { startHeartbeat, watchCompletion } from "./completion-watch.mjs";
 import { createUsageLog, usageFields } from "./gateway-usage.mjs";
 import { captureConversation } from "./conversation.mjs";
 import { checkinTarget } from "./checkin.mjs";
@@ -137,26 +138,29 @@ async function write(res, value, signal) {
 }
 
 /** 只改写 OpenAI 帧的 model；保留 choices、工具调用、usage 和结束标志。 */
-async function relay(response, res, request, signal, observe, strict = false, onProgress, platform, output) {
+async function relay(response, res, request, signal, observe, strict = false, onProgress, platform, output, diagnostics) {
+  const guard = completionGuard(diagnostics);
   if (
     !(response.headers.get("content-type") || "").includes("text/event-stream")
   ) {
     const data = await responseJSON(response, signal);
     if (strict && data && typeof data === 'object') observe(data, false);
-    if (!data || data.error || !Array.isArray(data.choices) || strict && (!data.choices.length || data.choices.some(c => !hasModelOutput(c?.message))))
+    if (!data || data.error || !Array.isArray(data.choices))
       throw new ApiError(
         "Platform returned an invalid completion",
         502,
         "invalid_platform_response",
       );
+    guard.observe(data);
+    guard.validate();
     if (data.choices.some(c => hasModelOutput(c?.message))) onProgress();
     observe(data);
     data.model = request.model;
-    if(output)await output.observe(data);
     if (!data.choices.some(c => hasAnswer(c?.message))) throw emptyAnswer();
+    if(output)await output.observe(data);
     if(output)return output.finish();
     if (request.stream !== true) return json(res, 200, data);
-    res.writeHead(200, {
+    if (!res.headersSent) res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache",
       "X-Accel-Buffering": "no",
@@ -181,7 +185,7 @@ async function relay(response, res, request, signal, observe, strict = false, on
   }
   if (request.stream !== true) {
     // Observe actual upstream progress even when the client requested one JSON document.
-    return relayCompletion(response,res,{model:request.model,platform,signal,observe,onProgress,
+    return relayCompletion(response,res,{model:request.model,platform,signal,observe:data=>{guard.observe(data);observe(data);},onProgress,
       responseFormat:output?'responses':'chat'});
   }
   let done = false, generated = false, answered = false, pendingSize = 0;
@@ -189,7 +193,8 @@ async function relay(response, res, request, signal, observe, strict = false, on
   for await (const event of parseEvents(response.body, { signal })) {
     if (signal?.aborted) throw abortError(signal);
     if (event.data === "[DONE]") {
-      if (strict && !generated) throw new ApiError('Platform stream contained no completion', 502, 'invalid_platform_response');
+      diagnostics.done = true;
+      guard.validate();
       if (!answered) throw emptyAnswer();
       done = true;
       if (!output && !res.headersSent)
@@ -221,13 +226,16 @@ async function relay(response, res, request, signal, observe, strict = false, on
       throw streamError(data);
     if (strict && (!Array.isArray(data.choices) || data.choices.some(c => !c || typeof c !== 'object' || !c.delta && c.finish_reason == null)))
       throw new ApiError('Platform stream contained an invalid completion', 502, 'invalid_platform_response');
+    guard.observe(data);
     observe(data);
     data.model = request.model;
+    const terminalOnly = !answered && data.choices?.some(c=>c.finish_reason) && !data.choices.some(c=>hasAnswer(c.delta));
+    if (terminalOnly && !diagnostics.toolStarted && !data.choices.some(c=>hasModelOutput(c.delta))) continue;
     const frame = output ? data : 'data: ' + JSON.stringify(data) + '\n\n';
     const progress = Array.isArray(data.choices) && data.choices.some(c => hasModelOutput(c?.delta));
     if (progress) onProgress();
     if (!answered && progress) answered = data.choices.some(c => hasAnswer(c?.delta));
-    if (strict && !generated) {
+    if (!generated) {
       generated = progress;
       pendingSize += output ? JSON.stringify(data).length : frame.length;
       if (pendingSize > 65536) throw new ApiError('Platform stream did not begin a completion', 502, 'invalid_platform_response');
@@ -244,6 +252,7 @@ async function relay(response, res, request, signal, observe, strict = false, on
       for (const buffered of pending.splice(0)) {if(output)await output.observe(buffered);else await write(res, buffered, signal);}
     } else if(output)await output.observe(data);else await write(res, frame, signal);
   }
+  if (!done) guard.validate();
   if (!done)
     throw new ApiError(
       "Platform stream ended before completion",
@@ -292,6 +301,7 @@ export async function createGateway({
   const autoModels = createAutoModelStore(memoryKey ? undefined : join(base, 'Gateway-Chat', 'data', 'Gateway', 'klee-auto-models.json'));
   const modelHealth = createModelHealth({file:memoryKey?undefined:join(base,'Gateway-Chat','data','Gateway','klee-model-health.json')});
   const custom = await createChannels(memoryKey ? null : join(base, 'Gateway-Chat', 'data', 'Custom'), responseJSON, customTransport);
+  const affinity = createAffinity();
   const autoHealth = new Map();
   const qoderModelCooldowns = new Map();
   const routeKey = c => JSON.stringify([c.account.platform, c.account.region, c.canonicalId]);
@@ -704,11 +714,11 @@ export async function createGateway({
   }
 
   // Codex uses a separate Responses protocol. Decide before translating the body.
-  async function resolveRoute(id) {
+  async function resolveRoute(id,sticky) {
     const data = await catalog(false, id.slice('Klee/'.length));
     const native = data.canonical.get(id);
     const ready = native?.candidates.some(c => hasSlot(c) && (qoderModelCooldowns.get(routeKey(c)) ?? 0) <= Date.now());
-    if (ready && modelHealth.primary(id) !== 'codex') return { data };
+    if (ready && modelHealth.primary(id) !== 'codex' && !sticky?.startsWith('codex:')) return { data };
     const state = await codex.snapshot();
     const model = state.models.find(m => m.id === id);
     const useCodex = model && (!native || (model.availableAccounts ?? codexCandidates(state, model).length) > 0);
@@ -745,13 +755,13 @@ export async function createGateway({
   }
 
   /** 元数据查询可以合并；模型请求不入队，槽位在选择账号时同步保留。 */
-  async function reserve(modelId, tried, signal, lastError, autoGroup, modelTries, initial, triedRoutes) {
+  async function reserve(modelId, tried, signal, lastError, autoGroup, modelTries, initial, triedRoutes, sticky, repeat) {
     if(signal.aborted)throw abortError(signal);
     const data=initial ?? await abortable(catalog(),signal);
     const model=autoGroup?{candidates:autoCandidates(autoGroup,data.logical)}:data.logical.get(modelId);
     if(!model)throw new ApiError('Model is unknown or ambiguous; use its canonical ID',404,'model_not_found');
     if(!model.candidates.length)throw new ApiError('No eligible account is available for this model',503,'no_available_account');
-    const remaining=model.candidates.filter(c=>!tried.has(autoGroup?candidateId(c):accountId(c.account)));
+    const remaining=model.candidates.filter(c=>repeat ? candidateId(c)===repeat : !tried.has(autoGroup?candidateId(c):accountId(c.account)));
     if(!remaining.length)throw (autoGroup?new ApiError('自动模型组的所有可用候选均调用失败',503,'auto_models_exhausted'):lastError)||new ApiError('No eligible account is available',503,'no_available_account');
     const now=Date.now();
     if(!autoGroup){
@@ -766,6 +776,7 @@ export async function createGateway({
       Number(triedRoutes.has(routeKey(c))),
       Number(!autoGroup && (delayed.get(candidateId(c)) ?? 0) > now),
       -preferred(c),
+      Number(sticky !== candidateId(c)),
       Number(c.account.platform === 'workbuddy' && c.account.region !== (modelHealth.region(c.canonicalId) ?? 'cn')),
       c.account.priority ?? 0,
       turns.get(accountId(c.account)) || 0,
@@ -775,7 +786,8 @@ export async function createGateway({
       for(let i=0;i<left.length;i++)if(left[i]!==right[i])return left[i]-right[i];
       return 0;
     };
-    const candidate=ready.sort((a,b)=>(autoGroup?(modelTries.get(a.canonicalId)||0)-(modelTries.get(b.canonicalId)||0)||a.priority-b.priority:0)||
+    const candidate=ready.sort((a,b)=>(autoGroup && sticky && !tried.size ?
+      Number(sticky!==candidateId(a))-Number(sticky!==candidateId(b)) : 0) || (autoGroup?(modelTries.get(a.canonicalId)||0)-(modelTries.get(b.canonicalId)||0)||a.priority-b.priority:0)||
         compare(a,b))[0];
     if(!candidate)throw new ApiError('账号并发名额已满或暂时不可用，请稍后重试',429,'account_busy');
     const id=accountId(candidate.account);
@@ -783,7 +795,7 @@ export async function createGateway({
     if(!autoGroup)return {...candidate, remainingAccounts:ready.length, hasStandby:remaining.length > 1};
     const pendingModels=new Set(remaining.filter(c=>!modelTries.has(c.canonicalId)&&(qoderModelCooldowns.get(routeKey(c))??0)<=now).map(c=>c.canonicalId));
     pendingModels.add(candidate.canonicalId);
-    return {...candidate,remainingModelCount:pendingModels.size};
+    return {...candidate,remainingModelCount:pendingModels.size,hasStandby:ready.length > 1};
   }
 
   /** 只在首个有效输出之前切换来源。每次尝试独立占用并释放账号槽位。 */
@@ -813,6 +825,10 @@ export async function createGateway({
       errorCode: null,
       ...(autoGroup ? { routeAttempts: [] } : {}),
     };
+    const session = routing.session;
+    record.stages = [];
+    record.routeMs = Math.round(performance.now() - routing.started);
+    let repeat;
     const maxAttempts = autoGroup?.maxAttempts ?? Math.min(20, Math.max(3, routeCount));
     const started = performance.now();
     const timeoutMs = autoGroup ? Math.min(requestTimeoutMs, autoGroup.totalTimeoutMs)
@@ -824,12 +840,13 @@ export async function createGateway({
     const output=responses?createResponsesOutput(res,{model:request.model,stream:request.stream===true,signal:controller.signal}):null;
     controllers.add(controller);
     const watch = watchCompletion(req,res,controller,{firstMs:timeoutMs,firstError:totalTimeoutError,
-      stream:record.stream,idleMs:idleTimeoutMs,heartbeat:heartbeatIntervalMs});
+      idleMs:idleTimeoutMs});
     try {
       const tried = new Set(), triedRoutes = new Set();
       const modelTries = new Map();
       let lastError;
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      for (let attempt = 0; attempt < maxAttempts || repeat; attempt++) {
+        const selecting = performance.now();
         const candidate = await reserve(
             request.model,
             tried,
@@ -839,8 +856,13 @@ export async function createGateway({
             modelTries,
             initial,
             triedRoutes,
+            session.preferred,
+            repeat,
           ),
           id = accountId(candidate.account);
+        repeat = undefined;
+        const stage = { platform: candidate.account.platform, selectMs: Math.round(performance.now()-selecting), frames: 0 };
+        record.stages.push(stage);
         tried.add(autoGroup ? candidateId(candidate) : id);
         triedRoutes.add(routeKey(candidate));
         if (autoGroup) modelTries.set(candidate.canonicalId, (modelTries.get(candidate.canonicalId) || 0) + 1);
@@ -857,7 +879,7 @@ export async function createGateway({
         ), Math.max(1, Math.floor(attemptBudget))) : null;
         const attemptStarted = performance.now();
         const attemptRecord = autoGroup ? { model: logLabel(candidate.canonicalId), platform: candidate.account.platform, region: logLabel(candidate.account.region), account: logLabel(candidate.account.nickname || candidate.account.uid), status: 'success', httpStatus: 200, errorCode: null } : null;
-        if (autoGroup || shared) {
+        if (autoGroup || shared || attempt) {
           usage = null;
           conversation = permit === null ? null : captureConversation(request.messages);
           if (attemptRecord) record.routeAttempts.push(attemptRecord);
@@ -882,9 +904,11 @@ export async function createGateway({
                 }),
                 signal,
               });
+          stage.headersMs = Math.round(performance.now()-attemptStarted);
           if (!response.ok) {
             const data = await responseJSON(response, signal).catch(() => null);
             const platformCode = data?.error?.code;
+            if (platformCode === 'incomplete_tool_call') throw streamError(data);
             if (platformCode === 'empty_model_answer') throw emptyAnswer();
             if (platformCode === 'upstream_idle_timeout') throw streamError(data);
             const channelRejected = candidate.account.platform === 'workbuddy' &&
@@ -914,14 +938,16 @@ export async function createGateway({
             usage = mergeCompletionUsage(usage, data);
             if (capture) conversation?.observe(data);
           }, !!autoGroup || shared || candidate.account.platform === 'custom', () => {
+            stage.firstOutputMs ??= Math.round(performance.now()-attemptStarted);
             watch.progress();
+            clearTimeout(attemptTimer);
             if (receivedOutput) return;
             receivedOutput = routing.generated = true;
-            clearTimeout(attemptTimer);
             if (autoGroup) {
               attemptRecord.firstOutputMs = Math.round(performance.now() - attemptStarted);
             }
-          }, candidate.account.platform, output);
+          }, candidate.account.platform, output, stage);
+          session.remember?.(candidateId(candidate));
           delayed.delete(candidateId(candidate));
           if (autoGroup) {
             autoHealth.set(candidateId(candidate), { model: candidate.canonicalId, lastSuccessAt: Date.now(), cooldownUntil: 0, errorCode: null });
@@ -929,6 +955,29 @@ export async function createGateway({
           return;
         } catch (error) {
           const failure = signal.aborted ? abortError(signal) : error;
+          stage.errorCode = failure instanceof ApiError ? logLabel(failure.code) : 'gateway_error';
+          if (attemptRecord) Object.assign(attemptRecord, {
+            status: failure.status === 499 ? 'canceled' : 'failed',
+            httpStatus: failure instanceof ApiError ? failure.status : 502,
+            errorCode: stage.errorCode,
+          });
+          if (stage.toolStarted || stage.content || failure.code === 'incomplete_tool_call') routing.committed = true;
+          if (failure.code === 'empty_model_answer') {
+            if (routing.committed || controller.signal.aborted || res.destroyed || res.writableEnded ||
+                ['length','content_filter'].includes(stage.finishReason) ||
+                routing.emptyRetries >= maxEmptyRetries || performance.now() >= deadline ||
+                (autoGroup && attempt + 1 >= maxAttempts)) {
+              routing.committed = true;
+              throw failure;
+            }
+            record.emptyRetries = ++routing.emptyRetries;
+            // Reasoning can be extended only on the original source. Never replay a tool or an answer.
+            if (receivedOutput || !candidate.hasStandby || (!autoGroup && !shared) || attempt + 1 >= maxAttempts) {
+              repeat = candidateId(candidate);
+              continue;
+            }
+          }
+          if (routing.committed) throw failure;
           const qoderLimited = failure.code === 'qoder_resource_limit';
           if (qoderLimited) {
             const model = routeKey(candidate);
@@ -938,23 +987,21 @@ export async function createGateway({
             failure.retryAfterSeconds = qoderResourceCooldownMs / 1000;
           }
           if (!autoGroup) {
-            if (!shared || !candidate.hasStandby || controller.signal.aborted || receivedOutput || res.headersSent ||
+            if (!shared || !candidate.hasStandby || controller.signal.aborted || receivedOutput ||
                 res.destroyed || !canRetryBeforeOutput(failure)) throw failure;
             deprioritize(candidate);
             lastError = failure;
             continue;
           }
           lastError = failure;
-          attemptRecord.status = controller.signal.aborted && abortError(controller.signal).status === 499 ? 'canceled' : 'failed';
-          attemptRecord.httpStatus = failure instanceof ApiError ? failure.status : 502;
-          attemptRecord.errorCode = failure instanceof ApiError ? logLabel(failure.code) : 'gateway_error';
           const retryable = canRetryBeforeOutput(failure, autoGroup);
           if (!controller.signal.aborted) {
             if (autoHealth.size >= 5000) autoHealth.delete(autoHealth.keys().next().value);
             autoHealth.set(candidateId(candidate), { ...autoHealth.get(candidateId(candidate)), model: candidate.canonicalId, lastFailureAt: Date.now(), errorCode: attemptRecord.errorCode, cooldownUntil: retryable && !qoderLimited ? Date.now() + autoGroup.cooldownMs : 0 });
           }
-          if (controller.signal.aborted || receivedOutput || res.headersSent || res.destroyed || !retryable) throw failure;
+          if (controller.signal.aborted || receivedOutput || res.destroyed || !retryable) throw failure;
         } finally {
+          stage.durationMs = Math.round(performance.now()-attemptStarted);
           if (attemptTimer) clearTimeout(attemptTimer);
           attemptController?.abort();
           if (attemptRecord) Object.assign(attemptRecord, { durationMs: Math.round(performance.now() - attemptStarted), ...usageFields(usage) });
@@ -981,7 +1028,7 @@ export async function createGateway({
       record.errorCode = failure instanceof ApiError ? logLabel(failure.code) : "gateway_error";
       if(failure instanceof ApiError&&failure.code==='invalid_upstream_response')record.errorMessage=logLabel(failure.message).slice(0,240);
       record.status = record.httpStatus === 499 ? "canceled" : "failed";
-      if(output&&res.headersSent&&!res.destroyed){await output.fail(failure);return;}
+      if(output&&res.headersSent&&!res.destroyed&&(receivedOutput||!codexBackup)){await output.fail(failure);return;}
       throw failure;
     } finally {
       watch.finish(record);
@@ -994,7 +1041,7 @@ export async function createGateway({
   const server = createServer(async (req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
-    let releaseRequest;
+    let releaseRequest, stopHeartbeat, responseModel;
     try {
       const url = new URL(req.url, "http://127.0.0.1:" + port),
         path = url.pathname;
@@ -1176,22 +1223,29 @@ export async function createGateway({
         // Leave the probe time to read the fallback response before its 30s first-output deadline.
         const deadline = req.headers['x-klee-probe'] === probeToken
           ? Math.min(requestDeadline, performance.now() + 28000) : requestDeadline;
-        const routing = { generated: false, deadline, requestDeadline };
+        const routing = { generated: false, deadline, requestDeadline, started:performance.now(), session:affinity(req,input ?? {}), emptyRetries:0 };
+        if (input?.stream === true) {
+          if (responses) responseModel = typeof input.model === 'string' ? input.model : '';
+          stopHeartbeat = startHeartbeat(res,heartbeatIntervalMs);
+        }
         if (input?.model === 'Klee/image-generation')
           throw new ApiError('请使用 /v1/images/generations',400,'unsupported_model_endpoint');
         const route = isGatewayModelId(input?.model)
-          ? await lookup(req, res, resolveRoute(input.model)) : null;
-        const canSwitch = error => !routing.generated && !res.headersSent && !res.destroyed &&
+          ? await lookup(req, res, resolveRoute(input.model,routing.session.preferred)) : null;
+        const canSwitch = error => !routing.generated && !routing.committed && !res.writableEnded && !res.destroyed &&
           !req.aborted && performance.now() < routing.deadline && canRetryBeforeOutput(error);
         if (route?.useCodex) {
           routing.triedCodex = true;
+          routing.allowFallback = route.ready;
           const budget = route.ready ? Math.min(30000, (routing.deadline - performance.now()) / 2) : requestTimeoutMs;
           try {
             return await codex.completion(req,res,input,false,responses,routing,budget);
           } catch (error) {
             if (!route.ready || !canSwitch(error)) throw error;
-            res.removeHeader('X-Klee-Ignored-Parameters');
-            res.removeHeader('X-Klee-Token-Limit-Supported');
+            if(!res.headersSent){
+              res.removeHeader('X-Klee-Ignored-Parameters');
+              res.removeHeader('X-Klee-Token-Limit-Supported');
+            }
           }
         }
         let body;
@@ -1253,7 +1307,9 @@ export async function createGateway({
         json(res, error instanceof ApiError ? error.status : 502, {
           error: { message, code, retryable: false, ...(Array.isArray(error.attempts) ? { attempts: error.attempts } : {}) },
         });
-      } else if (!res.destroyed)
+      } else if (responseModel !== undefined && !res.destroyed && !res.writableEnded) {
+        await createResponsesOutput(res,{model:responseModel,stream:true}).fail(error);
+      } else if (!res.destroyed && !res.writableEnded)
         res.end(
           "data: " +
             JSON.stringify({
@@ -1265,7 +1321,7 @@ export async function createGateway({
             }) +
             "\n\n",
         );
-    } finally { releaseRequest?.(); }
+    } finally { stopHeartbeat?.(); releaseRequest?.(); }
   });
   server.requestTimeout = 120000;
   server.headersTimeout = 15000;

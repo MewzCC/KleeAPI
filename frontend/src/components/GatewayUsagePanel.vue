@@ -461,6 +461,18 @@ async function showDetail(row: GatewayCall) {
       </el-descriptions-item>
       <el-descriptions-item label="响应模式">{{ selected.stream ? '流式' : '非流式' }} · {{ selected.attempts }} 次路由尝试</el-descriptions-item>
       <el-descriptions-item label="总耗时">{{ latency(selected.durationMs) }}</el-descriptions-item>
+      <el-descriptions-item v-if="selected.stages?.length" label="分阶段耗时">
+        <div>路由准备 {{ latency(selected.routeMs ?? null) }} · 空回复重试 {{ selected.emptyRetries ?? 0 }} 次</div>
+        <div v-for="(stage, index) in selected.stages" :key="index">
+          #{{ index + 1 }} {{ stage.platform }}
+          <template v-if="stage.selectMs != null"> · 选账号 {{ latency(stage.selectMs) }}</template>
+          <template v-if="stage.headersMs != null"> · 响应头 {{ latency(stage.headersMs) }}</template>
+          · 首次输出 {{ latency(stage.firstOutputMs ?? null) }} · 本次耗时 {{ latency(stage.durationMs) }}
+          · {{ stage.frames }} 帧
+          <template v-if="stage.toolStarted"> · {{ stage.toolsValidated ? '工具参数完整' : '检测到工具调用' }}</template>
+          <template v-if="stage.errorCode"> · {{ stage.errorCode }}</template>
+        </div>
+      </el-descriptions-item>
       <el-descriptions-item label="输入 / 输出 Token">{{ formatUsage(selected.inputTokens) }} / {{ formatUsage(selected.outputTokens) }}</el-descriptions-item>
       <el-descriptions-item label="总 Token">{{ formatUsage(selected.totalTokens) }}</el-descriptions-item>
       <el-descriptions-item label="消耗积分">{{ creditText(selected) }}<template v-if="selected.credits !== null || hasCreditEstimate(selected)"> · {{ creditGroup(selected) }}</template></el-descriptions-item>

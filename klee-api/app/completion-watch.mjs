@@ -3,6 +3,15 @@ import {ApiError} from './http.mjs';
 export const completionIdleMs = 300000;
 export const heartbeatMs = 15000;
 
+export function startHeartbeat(res, heartbeat = heartbeatMs) {
+  const pulse = setInterval(() => {
+    if(res.destroyed || res.writableEnded || res.writableNeedDrain)return;
+    if(!res.headersSent)res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','X-Accel-Buffering':'no'});
+    res.write(': keep-alive\n\n');
+  },heartbeat);
+  return () => clearInterval(pulse);
+}
+
 // Only model output advances this clock. SSE comments keep the connection alive
 // without acknowledging an upstream attempt or postponing its deadline.
 export function watchCompletion(req,res,controller,{
@@ -10,7 +19,8 @@ export function watchCompletion(req,res,controller,{
   now = () => performance.now(),
 }){
   const {signal} = controller;
-  let lastOutput, pulse, disconnected, closed = false;
+  const startedAt = now();
+  let firstOutput, lastOutput, pulse, disconnected, closed = false;
   let timer = setTimeout(() => controller.abort(firstError()), Math.max(1,firstMs));
   // A busy stream only updates a timestamp, without allocating a timer per token.
   function checkIdle(){
@@ -34,6 +44,7 @@ export function watchCompletion(req,res,controller,{
   function progress(){
     if(closed || signal.aborted)return;
     if(lastOutput === undefined){
+      firstOutput = now();
       clearTimeout(timer);
       timer = setTimeout(checkIdle,idleMs);
       if(stream) pulse = setInterval(() => {
@@ -49,10 +60,13 @@ export function watchCompletion(req,res,controller,{
     clearInterval(pulse);
     req.off('aborted',abort);
     res.off('close',close);
+    if(record){
+      record.firstOutputMs = firstOutput === undefined ? null : Math.round(firstOutput-startedAt);
+      record.lastOutputAgoMs = lastOutput === undefined ? null : Math.round(now()-lastOutput);
+    }
     if(record?.httpStatus === 499){
       record.disconnectSource = disconnected || (signal.aborted ? 'gateway_abort' : 'upstream_cancel');
       record.outputStarted = lastOutput !== undefined;
-      record.lastOutputAgoMs = record.outputStarted ? Math.round(now()-lastOutput) : null;
     }
   }
   return {progress,finish};

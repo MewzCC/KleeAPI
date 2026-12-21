@@ -1,3 +1,4 @@
+import {checkTool} from '../app/completion-guard.mjs';
 import {ApiError} from '../app/http.mjs';
 
 const invalid = () => new ApiError('Codex Responses 响应无效或意外中断',502,'codex_invalid_response');
@@ -102,6 +103,7 @@ export async function readResponses(response,request,{signal,onEvent,onFirstOutp
     onFirstOutput?.();
   }
   function tool(item) {
+    checkTool(item.name,item.arguments);
     if (calls.has(item.call_id)) return;
     if (calls.size >= 128 || Buffer.byteLength(item.arguments) > 1024*1024) throw limit();
     calls.add(item.call_id);
@@ -128,6 +130,7 @@ export async function readResponses(response,request,{signal,onEvent,onFirstOutp
           if (type === 'response.output_item.done') tool(event.item);
         } else if (event.item.content?.some(part => part.text || part.refusal) || event.item.summary?.some(part => part.text)) start();
       }
+      if (type === 'response.function_call_arguments.done') checkTool(raw.name || 'function', raw.arguments);
       if (type.endsWith('.delta') && raw.delta) {
         if (typeof raw.delta !== 'string') throw invalid();
         start();

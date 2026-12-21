@@ -10,6 +10,9 @@ async (page) => {
     region: 'cn', account: '模拟账号', status: 'success', httpStatus: 200, errorCode: null,
     durationMs: 10, stream: false, attempts: 1, inputTokens: 1, outputTokens: 1, totalTokens: 2,
     credits: null, hasConversation: true,
+    routeMs: 2, emptyRetries: 1,
+    stages: [{ platform: 'trae', selectMs: 1, durationMs: 4, frames: 1, errorCode: 'empty_model_answer' },
+      { platform: 'trae', headersMs: 1, firstOutputMs: 2, durationMs: 6, frames: 3, toolStarted: true, toolsValidated: true }],
   }));
   const conversation = { request: [{ role: 'user', content: '测试问题' }], response: [], complete: true, truncated: false };
   await page.route('**/api/gateway/usage**', route => {
@@ -44,6 +47,10 @@ async (page) => {
   const firstRow = page.getByRole('row').filter({ hasText: 'first-private' });
   await firstRow.getByRole('button', { name: '详情', exact: true }).click();
   const detail = page.getByRole('dialog', { name: '调用详情' });
+  await detail.getByRole('tab', { name: '调用信息' }).click();
+  await detail.getByText('空回复重试 1 次', { exact: false }).waitFor();
+  await detail.getByText('工具参数完整', { exact: false }).waitFor();
+  await detail.getByRole('tab', { name: '对话内容' }).click();
   await detail.getByText('测试问题', { exact: true }).waitFor();
   await detail.getByRole('button', { name: '删除此条记录' }).click();
   await page.getByRole('button', { name: '确认删除', exact: true }).click();

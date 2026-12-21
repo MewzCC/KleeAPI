@@ -139,9 +139,9 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
     if(count)map.set(uid,count);else map.delete(uid);
   }
   const retryable=new Set(['codex_login_required','codex_permission_denied','codex_quota_exhausted',
-    'codex_upstream_error','upstream_unavailable','codex_invalid_response','codex_empty_response']);
+    'codex_upstream_error','upstream_unavailable','codex_invalid_response','codex_first_timeout']);
 
-  async function run(kind,{body,signal,onDelta,onReasoning,onToolCall,onFirstOutput,onProgress,onAccount,onEvent}={}){
+  async function run(kind,{body,signal,onDelta,onReasoning,onToolCall,onFirstOutput,onProgress,onAccount,onEvent,preferredUid,pinnedUid,firstOutputMs=300000}={}){
     if(closed)throw new ApiError('GPT 号池已关闭',503,'codex_runtime_closed');
     if(signal?.aborted)throw canceled(signal);
     if(typeof body?.model!=='string')throw new ApiError('需要 Codex 模型 ID',400,'codex_invalid_request');
@@ -154,9 +154,9 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
         do{states=await waitFor(collect(),signal);}while(states.some(row=>row[quotaVersion]!== (versions.get(row.uid)||0)));
         if(signal?.aborted)throw canceled(signal);
         if(!states.some(row=>row.connected))throw new ApiError('请先添加并登录 ChatGPT 账号',401,'codex_login_required');
-        const candidates=states.filter(row=>row.uid!==previous?.uid&&eligible(row)&&row.models.some(model=>model.id===body.model)
+        const candidates=states.filter(row=>(!pinnedUid||row.uid===pinnedUid)&&row.uid!==previous?.uid&&eligible(row)&&row.models.some(model=>model.id===body.model)
           &&(image||chatConcurrency===0||(textBusy.get(row.uid)||0)<chatConcurrency));
-        candidates.sort((left,right)=>(busy.get(left.uid)||0)-(busy.get(right.uid)||0)||(turns.get(left.uid)||0)-(turns.get(right.uid)||0));
+        candidates.sort((left,right)=>Number(right.uid===preferredUid)-Number(left.uid===preferredUid)||(busy.get(left.uid)||0)-(busy.get(right.uid)||0)||(turns.get(left.uid)||0)-(turns.get(right.uid)||0));
         const selected=candidates[0];
         if(!selected)throw previous?.error || new ApiError('GPT 号池没有具备所选模型权限和可用额度的已启用账号',503,'codex_no_available_account');
         const {uid}=selected,client=provider(entry(uid));
@@ -164,9 +164,20 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
         turns.set(uid,++sequence);
         if(!image)textBusy.set(uid,(textBusy.get(uid)||0)+1);
         try{
-          onAccount?.({uid,nickname:selected.account?.email||uid,attempt});
+          onAccount?.({uid,nickname:selected.account?.email||uid,attempt,previousCode:previous?.error?.code});
           const metadata=selected.models.find(model=>model.id===body.model);
-          return await client[kind]({body,signal,metadata,onDelta,onReasoning,onToolCall,onFirstOutput:started,onProgress,onEvent});
+          const timed=!image && client.responses && attempt===1 && candidates.length>1;
+          const timeout=timed ? new AbortController() : null;
+          const current=timed ? AbortSignal.any([signal,timeout.signal].filter(Boolean)) : signal;
+          const timer=timed ? setTimeout(()=>timeout.abort(new ApiError('GPT 账号等待首次输出超时',504,'codex_first_timeout')),Math.min(30000,firstOutputMs/2)) : null;
+          const progress=()=>{clearTimeout(timer);started();};
+          try{
+            const result=await client[kind]({body,signal:current,metadata,onDelta,onReasoning,onToolCall,onFirstOutput:progress,onProgress,onEvent});
+            current?.throwIfAborted();
+            return result;
+          }catch(error){
+            throw current?.aborted ? canceled(current) : error;
+          }finally{clearTimeout(timer);}
         }catch(error){
           if(['codex_quota_exhausted','codex_login_required'].includes(error.code))restricted.set(uid,{until:clock()+30000,message:error.message});
           // Only a native text request that has not started output may switch once.

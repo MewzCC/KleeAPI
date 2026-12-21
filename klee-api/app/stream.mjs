@@ -1,3 +1,4 @@
+import {completionGuard} from './completion-guard.mjs';
 import {randomUUID} from 'node:crypto';
 import {ApiError,json,upstreamErrorDetail} from './http.mjs';
 import {createResponsesOutput} from './responses.mjs';
@@ -71,6 +72,7 @@ export const hasModelOutput = message => hasAnswer(message) || !!message && (
 
 export const emptyAnswer = () => new ApiError('模型未返回正文、拒答或有效工具调用',502,'empty_model_answer');
 export function streamError(data){
+  if(data?.error?.code==='incomplete_tool_call')return new ApiError('上游工具调用不完整',502,'incomplete_tool_call');
   if(data?.error?.code==='empty_model_answer')return emptyAnswer();
   if(data?.error?.code==='upstream_idle_timeout')return new ApiError('模型长时间没有新的有效输出',504,'upstream_idle_timeout');
   return new ApiError('上游模型返回了流式响应错误',502,'upstream_stream_error');
@@ -78,17 +80,19 @@ export function streamError(data){
 
 /** 将平台 SSE 统一成 OpenAI 格式，同时支持流式与完整响应，不重试请求。 */
 export async function relayCompletion(response,res,{stream=false,model,format='openai',platform,signal,finalizeUsage,onProgress,observe,responseFormat='chat'}={}){
+  const guard=completionGuard({frames:0});
   const send=value=>write(res,value,signal);
   const output=responseFormat==='responses'?createResponsesOutput(res,{model,stream,signal}):null;
   if(!response.ok){const detail=await upstreamErrorDetail(response);throw new ApiError('上游返回 HTTP '+response.status,response.status,'upstream_http_error',detail);}
   if(!(response.headers.get('content-type')||'').includes('text/event-stream')){
     const data=await readJSON(response,signal);
     if(data.error||!Array.isArray(data.choices))throw new ApiError('平台拒绝对话请求',502,'upstream_chat_error');
+    if(!output){guard.observe(data);guard.validate();}
     if(data.choices.some(c=>hasModelOutput(c?.message)))onProgress?.();
     if(!data.choices.some(c=>hasAnswer(c?.message)))throw emptyAnswer();
     const usage=finalizeUsage?await finalizeUsage(mergeCompletionUsage(null,data)):mergeCompletionUsage(null,data);
     if(usage)data.usage=usage;
-    if(output){try{await output.observe(data);return await output.finish();}catch(error){return output.fail(error);}}
+    if(output){try{await output.observe(data);guard.observe(data);guard.validate();return await output.finish();}catch(error){return output.fail(error);}}
     if(!stream)return json(res,200,data);
     res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache'});
     await send('data: '+JSON.stringify({id:data.id,object:'chat.completion.chunk',created:data.created,model:data.model||model,choices:data.choices.map(c=>({index:c.index,delta:c.message,finish_reason:c.finish_reason}))})+'\n\n');
@@ -113,6 +117,7 @@ export async function relayCompletion(response,res,{stream=false,model,format='o
         if(event.event==='token_usage')usage=mergeCompletionUsage(usage,{usage:data.usage??data});
         if(event.event==='done'){finish=data.finish_reason||'stop';terminal=true;}
       }else{const choice=data.choices?.[0];if(choice){delta=choice.delta||choice.message||{};if(choice.finish_reason){finish=choice.finish_reason;terminal=true;}}usage=mergeCompletionUsage(usage,data);}
+      guard.observe({choices:[{delta}]});
       if(hasModelOutput(delta))onProgress?.();
       observe?.(data);
       if(typeof delta.function_call?.name==='string')legacy.name+=delta.function_call.name;
@@ -122,6 +127,7 @@ export async function relayCompletion(response,res,{stream=false,model,format='o
       total+=JSON.stringify(delta).length;if(total>16*1024*1024)throw new ApiError('对话响应过大',502);
       if(Object.keys(delta).length)await emit(delta);
     }
+    guard.observe({choices:[{finish_reason:finish}]});
     if(!terminal)throw new ApiError('上游对话流提前结束',502,'incomplete_stream');
     const message={role:'assistant',content,...(reasoning?{reasoning_content:reasoning}:{}),...(refusal?{refusal}:{}),
       ...(tools.length?{tool_calls:tools.filter(Boolean)}:{}),...(legacy.name?{function_call:legacy}:{})};
