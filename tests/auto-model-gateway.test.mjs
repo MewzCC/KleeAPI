@@ -697,12 +697,48 @@ test('output categories never gate multimodal input or model routing', async t =
   const metadata = newApiMetadata(rows.map(m => ({ ...m, errorMessage: 'private-error' })));
   assert.doesNotMatch(JSON.stringify(metadata), /private-/);
   const find = id => metadata.models.data.find(m => m.model_name === id);
-  assert.equal(find(id).tags, '视频模型');
-  assert.equal(find('Klee/deepseek-v4.1-flash').tags, '普通模型');
-  assert.equal(find('Klee/hunyuan-image-alpha-edit').tags, '图片模型');
-  assert.equal(find('Klee/hunyuan-image-alpha').tags, '图片模型');
+  assert.equal(find(id).tags, '快手,视频模型');
+  assert.equal(find('Klee/deepseek-v4.1-flash').tags, 'DeepSeek,普通模型');
+  assert.equal(find('Klee/hunyuan-image-alpha-edit').tags, '腾讯,图片模型');
+  assert.equal(find('Klee/hunyuan-image-alpha').tags, '腾讯,图片模型');
   assert.equal(find('Klee/glm-4.6v').endpoints['openai-response'].path, '/v1/responses');
-  assert.equal(find('Klee/glm-4.6v').vendor_name, metadata.vendors.data[0].name);
+  assert.equal(find('Klee/glm-4.6v').vendor_name, '智谱AI');
   assert.equal(find('Klee/glm-4.6v').status, 1);
   assert.equal(Buffer.from(newApiArchive(rows)).subarray(0, 2).toString(), 'PK');
+});
+
+test('New API distinguishes manufacturers across aliases and namespaces without exposing source metadata', async () => {
+  const { newApiMetadata } = await import('../frontend/src/modules/newapi-metadata.ts');
+  const { capabilities } = await import('../klee-api/app/model-capabilities.mjs');
+  const cases = [
+    ['org/DeepSeek-V4-Pro', 'GPT-5', 'DeepSeek'],
+    ['qmodel_latest', 'Qwen4-Max', '阿里云'],
+    ['qwen3.8-max', '', '阿里云'],
+    ['hy4std', '', '腾讯'],
+    ['Doubao-Seed-2.1-Pro', '', '字节跳动'],
+    ['kimi-k3', '', '月之暗面'],
+    ['step-5', '', '阶跃星辰'],
+    ['mimo-v2.6-pro', '', '小米'],
+    ['minimax-m4', '', 'MiniMax'],
+    ['gpt-5', '', 'OpenAI'],
+    ['image-generation', '', 'OpenAI'],
+    ['claude-sonnet-4', '', 'Anthropic'],
+    ['gemini-3-flash', '', 'Google'],
+    ['grok-4', '', 'xAI'],
+    ['gptish', 'private-name,OpenAI', '未识别厂商'],
+  ];
+  const rows = cases.map(([key, name]) => {
+    const id = 'Klee/' + key;
+    return { id, name, enabled: key !== 'qmodel_latest', testable: true,
+      platform: 'private-platform', ...capabilities({ id }, true) };
+  });
+  const metadata = newApiMetadata([...rows, { ...rows[0], id: 'auto/private-group' }]);
+  assert.doesNotMatch(JSON.stringify(metadata), /private-/);
+  assert.deepEqual(metadata.vendors.data.map(v => v.name).sort(), [...new Set(cases.map(c => c[2]))].sort());
+  assert.deepEqual(metadata.models.data.map(m => [m.model_name, m.vendor_name, m.tags.split(',')[0]]),
+    cases.map(([key, , vendor]) => ['Klee/' + key, vendor, vendor]));
+  const alias = metadata.models.data.find(m => m.model_name === 'Klee/qmodel_latest');
+  assert.equal(alias.tags, '阿里云,普通模型,未发布');
+  assert.equal(alias.status, 0);
+  assert.equal(metadata.models.data.find(m => m.model_name === 'Klee/image-generation').tags, 'OpenAI,图片模型');
 });

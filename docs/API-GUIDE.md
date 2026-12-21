@@ -376,9 +376,15 @@ GPT 文本直连请求与生图线程可并行。`/v1` 和 `/codex/v1` 的文本
 - `modelType` 按输出分类。能看图的对话模型仍归普通模型，生成图片和编辑图片都归图片模型。网关默认允许多模态输入，按各平台协议转发，由上游判断能否处理。分类只用于目录和元数据，不改变主路由或模型启停状态。
 - `supportedEndpoints` 与 `supported_endpoint_types` 按相同顺序列出网关路径和 New API 端点类型。常规转发使用 `openai` 和 `openai-response`。上游能否通过对话接口返回图片或视频取决于平台。专用生图模型 `Klee/image-generation` 使用 `/v1/images/generations`，仅支持单张、默认尺寸、b64_json。
 
+### 模型厂商与标签
+
+New API 元数据按模型系列填写厂商，先匹配模型 ID 的最后一段，再尝试显示名。无法判断时标记为「未识别厂商」。转发平台和主路由不会改变厂商。例如 `Klee/deepseek-v4.1-flash` 的厂商为 `DeepSeek`，标签为 `DeepSeek,普通模型`。未发布的模型另有「未发布」标签。
+
+已导入过旧版元数据的站点，需要重新导出并在 New API 同步预览中选择「标签」和「厂商」。标签会整项替换，请先核对已有自定义标签。仅刷新页面或拉取渠道模型不会更新这两个字段。
+
 ### 导入步骤
 
 1. 在统一网关的模型目录刷新后点击「导出 New API 元数据」。ZIP 包含当前完整的 Klee 规范模型清单 `catalog.json`、模型与厂商文件以及说明。筛选条件不影响导出。未发布的模型状态为 0。
 2. 解压后仅将包内的 api 目录放在 New API 可访问的内网静态站点。确认站点根地址下 `/api/i18n/zh/newapi/models.json` 和 `vendors.json` 可读取。不要公开项目目录。
-3. 在下游将 `SYNC_UPSTREAM_BASE` 临时设为站点根地址，重启下游，在模型管理中预览并仅选择需要的 Klee 条目和字段。保留本地自定义字段，完成后可恢复原同步源。中文标签沿用到所有语言路径。
+3. 在下游将 `SYNC_UPSTREAM_BASE` 临时设为站点根地址，重启下游，在模型管理中预览并仅选择需要的 Klee 条目和字段。保留本地自定义字段，完成后可恢复原同步源。所有语言路径使用相同的厂商和标签。
 4. [渠道拉取](https://github.com/QuantumNous/new-api/blob/main/controller/channel_upstream_update.go) 仍使用网关地址和密钥。[元数据同步](https://github.com/QuantumNous/new-api/blob/main/controller/model_sync.go) 用于补充标签、描述、厂商和端点，无法代替渠道配置、定价或控制 New API 自行推断的默认端点。
