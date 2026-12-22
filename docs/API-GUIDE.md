@@ -232,7 +232,11 @@ Qoder 返回资源限制 `10605` 时，网关将同一地区的该模型冷却 3
 }
 ```
 
-`input` 可为文本或完整历史数组；支持 `instructions`、消息、内联图片、`function_call`、`function_call_output` 及可见推理摘要。函数工具由客户端执行，下一轮把原始 `input`、上次 `output` 和对应工具结果一起提交。仅支持无状态调用，`previous_response_id`、`store=true` 和服务端内置工具会返回 400。仅 Codex 原生 Responses 支持请求并回放 `reasoning.encrypted_content`。
+`input` 可为文本或完整历史数组，支持 `instructions`、消息、内联图片、`function_call`、`function_call_output` 及可见推理摘要。函数工具由客户端执行，下一轮把原始 `input`、上次 `output` 和对应工具结果一起提交。仅支持无状态调用，`previous_response_id`、`store=true` 和后台任务会返回 400。
+
+Codex CLI 和其他兼容客户端使用以 `/v1` 结尾的 Base URL，并将协议设为 `responses`。网关接受 `client_metadata` 和字符串映射形式的 `metadata`，不会把这些标识转发给模型。Codex 原生渠道支持 `prompt_cache_key` 和加密推理。其他渠道忽略缓存键和 `include` 中的 `reasoning.encrypted_content`，不生成加密推理内容，也不接受带加密内容的历史记录。
+
+网关会把 `namespace` 下的函数转换成独立函数，返回工具调用时恢复原始名称和命名空间。网关不执行服务端搜索。如果客户端同时声明本地函数与可选的 `web_search`，且 `tool_choice` 省略或为 `auto`、`none`，网关仅提供本地函数。单独声明或强制使用搜索仍返回 400。
 
 非 Codex 模型的 `max_output_tokens` 转为 `max_tokens`，`reasoning.effort` 转为 `reasoning_effort`，`text.format` 转为 Chat 的 `response_format`。`reasoning` 及其可选字段允许 `null`，旧版 `generate_summary` 转为 `summary`；两者非空且值不一致时返回 400。其他已支持参数按平台能力处理。Codex 兼容接收 `max_output_tokens`，但不向 ChatGPT 上游传递该上限，详见下方说明。流式响应使用 `response.*` 事件：正常完成为 `response.completed`，达到输出上限为 `response.incomplete`，已输出后的失败为 `response.failed`。开始有效输出后不跨模型重试，避免拼接不同模型的结果。
 

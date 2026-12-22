@@ -1,3 +1,4 @@
+import {normalizeResponses,toolNamespaces} from '../app/responses-compat.mjs';
 import {ApiError} from '../app/http.mjs';
 import {checkJson, checkSchema, codexTokenLimits, fields, image, name, normalizeCodexChat, text, turnOptions} from './chat-request.mjs';
 
@@ -79,6 +80,7 @@ function nativeTools(tools = []) {
 
 // The ChatGPT endpoint uses stateless streaming even for downstream JSON requests.
 export function responsesRequest(body) {
+  body = normalizeResponses(body,bad,{native:true});
   fields(body,['model','input','instructions','tools','tool_choice','parallel_tool_calls','stream','reasoning','text',
     'include','store','previous_response_id','max_output_tokens','user','prompt_cache_key','service_tier'],'Responses 请求');
   checkJson(body);
@@ -109,6 +111,7 @@ export function responsesRequest(body) {
     if (choice.type !== 'function' || !tools.some(tool => tool.name === choice.name)) throw bad('tool_choice 必须选择已声明的客户端函数');
   }
   return {
+    ...(body[toolNamespaces] ? {[toolNamespaces]:body[toolNamespaces]} : {}),
     model:body.model.slice(6),input:nativeInput(body.input),instructions:body.instructions || defaultInstructions,
     tools,tool_choice:choice,parallel_tool_calls:body.parallel_tool_calls ?? true,
     reasoning:body.reasoning ?? undefined,text:body.text,include:body.include ?? [],

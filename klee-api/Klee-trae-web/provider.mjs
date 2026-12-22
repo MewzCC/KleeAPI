@@ -341,16 +341,38 @@ async function completeLogin(pending, rawURL) {
   return account;
 }
 
-/**
- * 保留历史内容与工具结果，将 OpenAI 请求转成 SOLO 所需的内容数组。
- */
+// 部分 SOLO 模型要求单条系统指令和交替对话。只合并 Codex 请求中相邻的同角色纯文本。
+function soloMessages(messages) {
+  if (!messages.some(message => message.role === 'developer')) return messages;
+  const result = [];
+  let pending;
+  for (const message of messages) {
+    if (message.role === 'developer') message.role = 'system';
+    const parts = typeof message.content === 'string' ? [{type:'text',text:message.content}] : message.content;
+    if (!['system','user'].includes(message.role) || Object.keys(message).some(key => !['role','content'].includes(key)) ||
+        !Array.isArray(parts) || !parts.length || !parts.every(part => part?.type === 'text' && typeof part.text === 'string' &&
+          Object.keys(part).every(key => ['type','text'].includes(key)))) {
+      pending = undefined;
+      result.push(message);
+      continue;
+    }
+    if (pending?.role !== message.role) {
+      pending = {role:message.role,content:[{type:'text',text:''}]};
+      result.push(pending);
+    } else pending.content[0].text += '\n\n';
+    pending.content[0].text += parts.map(part => part.text).join('\n\n');
+  }
+  return result;
+}
+
+/** 保留历史内容与工具结果，将 OpenAI 请求转成 SOLO 所需的内容数组。 */
 async function chat(account, body, {signal} = {}) {
   const payload = structuredClone(body);
   payload.model = text(body.model).trim() || 'glm-5.2';
   payload.config_name = payload.model;
   payload.function = 'solo_work_lite';
   payload.stream = true;
-  payload.messages = (payload.messages || []).map(message => {
+  payload.messages = soloMessages(payload.messages || []).map(message => {
     if (typeof message.content === 'string') message.content = [{type:'text', text:message.content}];
     if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
       message.tool_calls = message.tool_calls.map(call => {

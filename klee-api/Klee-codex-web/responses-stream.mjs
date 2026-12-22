@@ -1,3 +1,4 @@
+import {toolNamespaces} from '../app/responses-compat.mjs';
 import {checkTool,invalidTool,mergeArguments} from '../app/completion-guard.mjs';
 import {ApiError} from '../app/http.mjs';
 
@@ -64,7 +65,7 @@ function outputItem(item,request) {
   } else if (item?.type === 'function_call') {
     if (request.tool_choice === 'none' || !request.tools.some(tool => tool.name === item.name)
         || typeof item.call_id !== 'string' || !item.call_id || typeof item.arguments !== 'string') throw invalid();
-    Object.assign(value,pick(item,['call_id','name','arguments']));
+    Object.assign(value,pick(item,['call_id','name','arguments']),request[toolNamespaces]?.get(item.name));
   } else throw invalid();
   return value;
 }

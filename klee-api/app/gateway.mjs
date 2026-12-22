@@ -23,6 +23,7 @@ import { poolPlatforms as platforms, gatewayModelId, isGatewayModelId, isUpstrea
 import { createChannels } from './custom-channels.mjs';
 import { createCodexRoutes } from './codex-routes.mjs';
 import { gatewayNetwork } from './network.mjs';
+import { toolNamespaces } from './responses-compat.mjs';
 import { responsesRequest, createResponsesOutput } from './responses.mjs';
 import { createModelHealth, createModelTests } from './model-health.mjs';
 import { probeGatewayModel } from './model-probe.mjs';
@@ -891,7 +892,7 @@ export async function createGateway({
     const totalTimeoutError = () => new ApiError(autoGroup ? '自动模型组等待首个有效输出的总时限已用尽' : 'Platform completion timed out', 504, 'upstream_timeout');
     let usage = null, receivedOutput = false;
     const controller = new AbortController();
-    const output=responses?createResponsesOutput(res,{model:request.model,stream:request.stream===true,signal:controller.signal}):null;
+    const output=responses?createResponsesOutput(res,{namespaces:request[toolNamespaces],model:request.model,stream:request.stream===true,signal:controller.signal}):null;
     controllers.add(controller);
     const watch = watchCompletion(req,res,controller,{firstMs:timeoutMs,firstError:totalTimeoutError,
       idleMs:idleTimeoutMs});
