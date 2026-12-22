@@ -1061,6 +1061,7 @@ export async function createService({
         try {
           result = await pool.chat(input.uid, body, {
             signal: controller.signal,
+            responses: platform === "workbuddy" && input.responses === true,
           });
           return await relayCompletion(result.response, res, {
             stream,
@@ -1207,6 +1208,7 @@ export async function createService({
           const account = await fresh(store.selected()),
             response = await adapter.chat(account, body, {
               signal: controller.signal,
+              responses: platform === "workbuddy" && responses,
             });
           // 401 在开始转发前抛出，可安全换成「需重新登录」提示。
           try {

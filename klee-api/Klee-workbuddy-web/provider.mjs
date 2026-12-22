@@ -231,17 +231,36 @@ async function claim(account) {
   return { checkedIn: true, reward: Number(data.credit) || 0 };
 }
 
+const defaultSystem = 'You are a helpful assistant.';
+
+// Responses 的 instructions 和开头的 developer 消息可能被拆成多个文本块。
+// 只合并前导指令，保留后续回合的角色、工具调用和附件边界。
+function combineResponseInstructions(messages) {
+  const blocks = [defaultSystem];
+  let count = 0;
+  for (const {role, content} of messages) {
+    if (role !== 'system') break;
+    if (typeof content === 'string') blocks.push(content);
+    else if (Array.isArray(content) && content.every(part => part?.type === 'text' && typeof part.text === 'string')) {
+      for (const part of content) blocks.push(part.text);
+    } else return;
+    count++;
+  }
+  if (count) messages.splice(0, count, {role:'system', content:blocks.join('\n\n')});
+}
+
 /**
  * 将消息适配为 WorkBuddy 上游协议。
  * 上游仅接受流式请求；转发层仍按客户端原选项返回流或完整 JSON。
  */
-async function chat(account, body, { signal } = {}) {
+async function chat(account, body, { signal, responses = false } = {}) {
   account = await normalize(account);
   if (typeof body?.model !== 'string' || !/^[\x20-\x7e]{1,200}$/.test(body.model)) throw new ApiError('model 必须是有效的模型标识');
   if (Array.isArray(body.messages) && body.messages.length) {
     const messages = body.messages.map(message => ['developer', 'Developer'].includes(message?.role) ? { ...message, role: 'system' } : message);
     // 网关要求第一条为 system；不改写客户端的原始消息对象。
-    if (!['system', 'System'].includes(messages[0]?.role)) messages.unshift({ role: 'system', content: 'You are a helpful assistant.' });
+    if (responses) combineResponseInstructions(messages);
+    if (!['system', 'System'].includes(messages[0]?.role)) messages.unshift({ role: 'system', content: defaultSystem });
     body = { ...body, messages };
   }
   // 网关按这些固定字段选择产品协议；没有生成设备指纹或轮换身份。

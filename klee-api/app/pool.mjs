@@ -197,7 +197,7 @@ export function createPool({platform,store,adapter,fresh,chatConcurrency=default
   }
 
   /** 按指定账号调用，不改 activeUid；返回的 release 必须由流/JSON 响应的 finally 调用。 */
-  async function chat(uid,request,{signal}={}){
+  async function chat(uid,request,{signal,responses=false}={}){
     if(signal?.aborted)throw new ApiError('请求已取消',499,'request_canceled');
     const requests=busy.get(uid)||new Set();
     if(chatConcurrency>0&&requests.size>=chatConcurrency)throw Object.assign(new ApiError(`该账号已有 ${chatConcurrency} 个并行请求`,429,'account_busy'),{retryable:true});
@@ -226,7 +226,7 @@ export function createPool({platform,store,adapter,fresh,chatConcurrency=default
       if(signal?.aborted)throw new ApiError('请求已取消',499,'request_canceled');
       const current=store.get(uid);
       if((versions.get(uid)||0)!==version||current.enabled===false||current.reauthRequired)throw unavailable('账号状态已变化，请刷新号池');
-      dispatched=true;const response=await adapter.chat(account,request,{signal});
+      dispatched=true;const response=await adapter.chat(account,request,{signal,responses});
       if(!response.ok&&response.status===401){await response.body?.cancel();throw await rejected(new ApiError('平台拒绝号池请求（HTTP '+response.status+'）',response.status,'upstream_http_error'),account);}
       if(!response.ok){await response.body?.cancel();const error=new ApiError('平台拒绝号池请求（HTTP '+response.status+'）',response.status,'upstream_http_error');if(response.status===429)error.retryable=true;throw error;}
       return {response,release,finalizeUsage};

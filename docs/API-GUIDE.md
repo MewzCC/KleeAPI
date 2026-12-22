@@ -238,6 +238,8 @@ Codex CLI 和其他兼容客户端使用以 `/v1` 结尾的 Base URL，并将协
 
 网关会把 `namespace` 下的函数转换成独立函数，返回工具调用时恢复原始名称和命名空间。网关不执行服务端搜索。如果客户端同时声明本地函数与可选的 `web_search`，且 `tool_choice` 省略或为 `auto`、`none`，网关仅提供本地函数。单独声明或强制使用搜索仍返回 400。
 
+通过统一网关或 WorkBuddy 直连调用 `/v1/responses` 时，WorkBuddy 适配器会把开头连续的纯文本 `instructions`、`developer` 和 `system` 指令按原顺序接在默认系统提示之后，合成一条系统消息，以兼容 Codex 的多段指令。后续消息、附件和工具结果保持原有边界。此处理不适用于 `/v1/chat/completions` 或其他平台，也不会在收到 `11128` 后删减上下文重发。
+
 非 Codex 模型的 `max_output_tokens` 转为 `max_tokens`，`reasoning.effort` 转为 `reasoning_effort`，`text.format` 转为 Chat 的 `response_format`。`reasoning` 及其可选字段允许 `null`，旧版 `generate_summary` 转为 `summary`；两者非空且值不一致时返回 400。其他已支持参数按平台能力处理。Codex 兼容接收 `max_output_tokens`，但不向 ChatGPT 上游传递该上限，详见下方说明。流式响应使用 `response.*` 事件：正常完成为 `response.completed`，达到输出上限为 `response.incomplete`，已输出后的失败为 `response.failed`。开始有效输出后不跨模型重试，避免拼接不同模型的结果。
 
 非 Codex Responses 请求在入口校验失败时也会记入有界调用统计，`stage=request_validation`、`attempts=0` 表示未调用上游；诊断仅保留错误原因、推理字段名及类型，不保存参数值或对话原文。普通文本回复中的空旧版 `function_call` 占位对象不会被误认成工具调用；实际工具参数缺少名称等错误仍明确返回失败。
