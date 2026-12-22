@@ -225,6 +225,23 @@ for (const [platform, model] of Object.entries(models))
     );
   });
 
+test("the WorkBuddy Responses option is scoped to the route, outside the Chat payload", async (t) => {
+  const { send, calls } = await setupGateway(t);
+  const model = models.workbuddy;
+  const messages = [
+    { role: "developer", content: "Keep instructions" },
+    { role: "user", content: "Hello" },
+  ];
+  await send("/v1/responses", { model, input: messages });
+  await send("/v1/chat/completions", { model, messages });
+  await send("/v1/responses", { model: models.trae, input: messages });
+  assert.deepEqual(calls.map(call => call.responses), [true, undefined, undefined]);
+  for (const { request } of calls) {
+    assert.deepEqual(request.messages, messages);
+    assert.equal(Object.hasOwn(request, "responses"), false);
+  }
+});
+
 test("Codex CLI tools survive Responses streaming and replay without forwarding client identifiers", async (t) => {
   const { send, calls } = await setupGateway(t, (_, request) =>
     request.stream
@@ -1123,8 +1140,8 @@ for (const platform of Object.keys(models))
           normalize: (value) => value,
           models: async () => [{ id: upstreamModels[platform] }],
           quota: async () => ({ remaining: 100 }),
-          chat: async (account, body, { signal }) => {
-            calls.push({ uid: account.uid, body });
+          chat: async (account, body, { signal, responses }) => {
+            calls.push({ uid: account.uid, body, responses });
             if (body.messages.at(-1).content === "cancel fixture") {
               signal.addEventListener("abort", cancel, { once: true });
               return new Response(
@@ -1204,6 +1221,7 @@ for (const platform of Object.keys(models))
               "fixture answer",
             );
           assert.equal(calls.at(-1).uid, platform + "-selected");
+          assert.equal(calls.at(-1).responses, platform === "workbuddy" && path.endsWith("responses"));
         }
       }
       assert.equal(calls.length, 4);

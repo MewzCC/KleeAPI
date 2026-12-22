@@ -33,6 +33,37 @@ for(const region of ['global','cn'])test(`WorkBuddy ${region} chat sends complet
   for(const name of ids)assert.notEqual(sent[0].headers.get(name),sent[1].headers.get(name),'Independent calls cannot share conversation IDs');
 });
 
+test('only Responses combines leading Codex instructions without changing history or tools',async t=>{
+  const sent=[];
+  t.mock.method(globalThis,'fetch',async(_,options)=>{
+    sent.push(JSON.parse(options.body));
+    return stream();
+  });
+  const history=[
+    {role:'user',content:[{type:'text',text:'Find it'},{type:'image_url',image_url:{url:'https://example.invalid/image'}}]},
+    {role:'assistant',content:null,tool_calls:[{id:'c1',type:'function',function:{name:'lookup',arguments:'{}'}}]},
+    {role:'tool',tool_call_id:'c1',content:'ok'},
+    {role:'developer',content:'Next turn'},
+    {role:'user',content:'Continue'},
+  ];
+  const body={model:'fixture',messages:[
+    {role:'developer',content:'First'},
+    {role:'system',content:[{type:'text',text:'Second'},{type:'text',text:'Third'}]},
+    ...history,
+  ],tools:[{type:'function',function:{name:'lookup'}}],tool_choice:'auto',parallel_tool_calls:true};
+  const before=structuredClone(body);
+  await workbuddy.chat(account('cn'),body,{responses:true});
+  await workbuddy.chat(account('cn'),body);
+  const tail=history.map(m=>m.role==='developer'?{...m,role:'system'}:m);
+  assert.deepEqual(sent[0],{...before,stream:true,messages:[
+    {role:'system',content:'You are a helpful assistant.\n\nFirst\n\nSecond\n\nThird'},...tail,
+  ]});
+  assert.deepEqual(sent[1],{...before,stream:true,messages:[
+    {role:'system',content:'First'},before.messages[1],...tail,
+  ]});
+  assert.deepEqual(body,before);
+});
+
 test('WorkBuddy keeps upstream channel rejection and does not retry the account',async t=>{
   const original=globalThis.fetch;let calls=0;
   globalThis.fetch=async()=>{calls++;return Response.json({code:11128,msg:'request illegal'},{status:400});};

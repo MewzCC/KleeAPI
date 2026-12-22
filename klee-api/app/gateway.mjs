@@ -956,6 +956,7 @@ export async function createGateway({
                 body: JSON.stringify({
                   uid: candidate.account.uid,
                   toolProgress: true,
+                  ...(responses && candidate.account.platform === 'workbuddy' ? { responses: true } : {}),
                   ...(request.stream !== true ? { streamProgress: true } : {}),
                   request: upstreamRequest,
                 }),
