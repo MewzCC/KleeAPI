@@ -1,9 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { relayCompletion, mergeCompletionUsage } from '../klee-api/app/stream.mjs';
+import { relayCompletion, mergeCompletionUsage, parseEvents } from '../klee-api/app/stream.mjs';
 import { usageFields } from '../klee-api/app/gateway-usage.mjs';
 import { watchCompletion } from '../klee-api/app/completion-watch.mjs';
 import { EventEmitter } from 'node:events';
+
+test('SSE limits each event independently of network chunk boundaries',async()=>{
+  const large='x'.repeat(1100000);
+  const read=async text=>{
+    const frames=[];
+    for await(const frame of parseEvents(new Response(text).body))frames.push(frame.data.length);
+    return frames;
+  };
+  assert.deepEqual(await read(('data: '+large+'\n\n').repeat(2)),[large.length,large.length]);
+  for(const end of ['','\n\n'])await assert.rejects(read('data: '+large+large+end),/上游流事件过大/);
+});
+
+test('tool progress does not forward role and null placeholders before validated arguments',async()=>{
+  let output='';
+  const res={writeHead(){this.headersSent=true;},write(v){output+=v;return true;},end(v){output+=v??'';}};
+  const args=JSON.stringify({command:'echo '+ 'a'.repeat(512)});
+  const parts=Array.from(args,(part,i)=>'data: '+JSON.stringify({choices:[{delta:{
+    role:'assistant',content:null,reasoning_content:'',
+    tool_calls:[{index:0,id:'c',function:{name:i?'':'run',arguments:part}}],
+  }}]})+'\n\n').join('');
+  const response=new Response(parts+'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n',
+    {headers:{'content-type':'text/event-stream'}});
+  await relayCompletion(response,res,{model:'demo',stream:true,reportToolProgress:true});
+  assert.match(output,/klee.tool_progress/);
+  const frames=output.split('\n').filter(l=>l.includes('"choices"')).map(l=>JSON.parse(l.slice(6)));
+  assert.equal(frames.length,3);
+  assert.equal(frames[0].choices[0].delta.role,'assistant');
+  assert.equal(frames[1].choices[0].delta.tool_calls[0].function.arguments,args);
+  assert.equal(frames[2].choices[0].finish_reason,'tool_calls');
+});
 
 test('default idle deadline slides through 30 minutes of active output and expires only after 300 silent seconds',t=>{
   t.mock.timers.enable({apis:['setTimeout','setInterval','Date']});

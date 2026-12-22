@@ -30,6 +30,7 @@ async function setup(t, handler, options = {}) {
   t.after(() => service.close());
   const request = (path, body, method = body ? 'POST' : 'GET', token = key) => new Promise((resolve, reject) => {
     const req = httpRequest({ host: '127.0.0.1', port: service.server.address().port, path, method, headers: { Host: '127.0.0.1:18887', Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } }, res => {
+      res.setEncoding('utf8');
       let text = ''; res.on('data', chunk => { text += chunk; });
       res.on('end', () => { let data; try { data = JSON.parse(text); } catch {} resolve({ status: res.statusCode, text, data, headers: res.headers }); });
     });
@@ -585,6 +586,62 @@ test('EOF before completion discards the buffered tool and fails over with a sta
 
 const toolFrame=(id,args,index)=>event({tool_calls:[{id,index,type:'function',function:{name:'lookup',arguments:args}}]});
 const finishTools=reason=>'data: '+JSON.stringify({choices:[{index:0,delta:{},finish_reason:reason}]})+'\n\ndata: [DONE]\n\n';
+
+for (const path of ['/v1/chat/completions','/v1/responses']) {
+  test(path+' keeps a long tool stream private until validation and emits one complete call',async t=>{
+    const args=JSON.stringify({command:'echo '+ '验证'.repeat(900)});
+    const fragments=Array.from(args,(part,i)=>event({
+      role:'assistant',content:null,reasoning_content:'',
+      tool_calls:[{index:0,...(i===0?{id:'cmd',type:'function'}:{}),function:{...(i===0?{name:'run'}:{}),arguments:part}}],
+    })).join('');
+    const usage='data: {"choices":[],"usage":{"total_tokens":27}}\n\n';
+    const {request,dispatched}=await setup(t,()=>stream(fragments+usage+finishTools('tool_calls')));
+    const reply=await request(path,{model:'Klee/a',stream:true,...(path.endsWith('responses')?{input:'ok'}:{messages:message.messages})});
+    assert.equal(reply.status,200,reply.text.slice(0,200));
+    assert.equal(dispatched.length,1);
+    const frames=reply.text.split('\n').filter(l=>l.startsWith('data: {')).map(l=>JSON.parse(l.slice(6)));
+    assert.ok(frames.length<12);
+    if(path.endsWith('responses')){
+      assert.equal(frames.at(-1).type,'response.completed');
+      assert.deepEqual(frames.at(-1).response.output.map(i=>[i.call_id,i.name,i.arguments]),[['cmd','run',args]]);
+      assert.equal(frames.at(-1).response.usage.total_tokens,27);
+    }else{
+      assert.equal(frames[0].choices[0].delta.role,'assistant');
+      assert.deepEqual(frames.flatMap(f=>f.choices[0]?.delta.tool_calls??[]).map(c=>[c.id,c.function.name,c.function.arguments]),[['cmd','run',args]]);
+      assert.equal(frames.at(-2).choices[0].finish_reason,'tool_calls');
+      assert.equal(frames.at(-1).usage.total_tokens,27);
+      assert.equal(reply.text.match(/\[DONE\]/g).length,1);
+    }
+  });
+}
+
+test('large first output bypasses the prelude and preserves whitespace, role and usage',async t=>{
+  const value='文'.repeat(70000);
+  const prefix=event({role:'assistant',content:''}).repeat(1200)+event({content:'  '})+
+    'data: {"choices":[],"usage":{"prompt_tokens":9}}\n\n';
+  const {request,dispatched}=await setup(t,()=>stream(prefix+event({content:value})+finishTools('stop')));
+  const reply=await request('/v1/chat/completions',{model:'Klee/a',messages:message.messages,stream:true});
+  assert.equal(reply.status,200,reply.text.slice(0,200));
+  assert.equal(dispatched.length,1);
+  const frames=reply.text.split('\n').filter(l=>l.startsWith('data: {')).map(l=>JSON.parse(l.slice(6)));
+  assert.equal(frames.filter(f=>f.choices[0]?.delta.role==='assistant').length,1);
+  assert.equal(frames.map(f=>f.choices[0]?.delta.content).join(''),'  '+value);
+  assert.ok(frames.some(f=>f.usage?.prompt_tokens===9));
+});
+
+test('a long interrupted tool prelude never publishes a partial command before failover',async t=>{
+  const prefix=event({role:'assistant',content:null}).repeat(1500);
+  const {request,dispatched}=await setup(t,(_,init,calls)=>calls.length===1
+    ? stream(toolFrame('private-call','{"command":"partial')+prefix)
+    : stream(event({content:'recovered'})+finishTools('stop')),
+  {poolAccounts:[source('cn','one'),source('cn','two')]});
+  const reply=await request('/v1/chat/completions',{...sharedRequest,stream:true});
+  assert.equal(dispatched.length,2);
+  assert.doesNotMatch(reply.text,/private-call|partial|tool_calls|invalid_platform_response/);
+  assert.match(reply.text,/recovered/);
+  const [row]=(await request('/api/gateway/usage')).data.records;
+  assert.equal(row.stages[0].toolIssue,'stream_interrupted');
+});
 
 for(const responses of [true,false])for(const streaming of [true,false]){
   test('two interleaved IDs, deltas and snapshots produce one validated batch '+responses+' '+streaming,async t=>{

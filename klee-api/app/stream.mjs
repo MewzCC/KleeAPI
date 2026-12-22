@@ -42,14 +42,15 @@ export async function* parseEvents(body, { signal } = {}) {
         ? decoder.decode()
         : decoder.decode(value, { stream: true });
       buffer = buffer.replace(/\r\n/g, "\n");
-      if (buffer.length > 2 * 1024 * 1024)
-        throw new ApiError("上游流事件过大", 502);
       let end;
       while ((end = buffer.indexOf("\n\n")) >= 0) {
+        if (end > 2 * 1024 * 1024) throw new ApiError("上游流事件过大", 502);
         const frame = parse(buffer.slice(0, end));
         buffer = buffer.slice(end + 2);
         if (frame.data) yield frame;
       }
+      if (buffer.length > 2 * 1024 * 1024)
+        throw new ApiError("上游流事件过大", 502);
       if (done) break;
     }
     if (buffer.trim()) {
@@ -464,7 +465,11 @@ export async function relayCompletion(
       if (delta.refusal) refusal += delta.refusal;
       total += JSON.stringify(delta).length;
       if (total > 16 * 1024 * 1024) throw new ApiError("对话响应过大", 502);
-      if (Object.keys(delta).length) await emit(delta);
+      // emit() supplies the assistant role. Do not turn tool placeholders
+      // into a second stream of role-only or null deltas.
+      if (Object.entries(delta).some(([key,value]) =>
+        key !== "role" && value != null && value !== ""
+      )) await emit(delta);
     }
     if (!terminal)
       throw new ApiError("上游对话流提前结束", 502, "incomplete_stream");

@@ -138,6 +138,43 @@ async function write(res, value, signal) {
   });
 }
 
+// Before the first output, retain only one role and bounded leading whitespace
+// per choice. Repeated SSE envelopes and tool placeholders carry no text.
+function completionPrelude() {
+  const choices = new Map();
+  let remaining = 65536, usage;
+  return {
+    observe(data) {
+      if (data.usage) usage = data.usage;
+      for (const [i, choice] of (data.choices ?? []).entries()) {
+        const delta = choice?.delta;
+        if (!delta) continue;
+        const index = choice.index ?? i;
+        const prefix = choices.get(index) ?? {};
+        if (delta.role === 'assistant') prefix.role = 'assistant';
+        for (const key of ['content','reasoning_content','refusal']) {
+          const value = delta[key];
+          if (!remaining || typeof value !== 'string' || !value || value.trim()) continue;
+          const part = value.slice(0,remaining);
+          prefix[key] = (prefix[key] ?? '') + part;
+          remaining -= part.length;
+        }
+        if (Object.keys(prefix).length) choices.set(index,prefix);
+      }
+    },
+    async flush(source, forward) {
+      if (!choices.size && !usage) return;
+      const {id,object,created,model} = source;
+      await forward({id,object,created,model,
+        choices:[...choices].map(([index,delta])=>({index,delta,finish_reason:null})),
+        ...(usage ? {usage} : {}),
+      });
+      choices.clear();
+      usage = undefined;
+    },
+  };
+}
+
 /** 只改写 OpenAI 帧的 model；保留 choices、工具调用、usage 和结束标志。 */
 async function relay(response, res, request, signal, observe, strict = false, onProgress, platform, output, diagnostics) {
   const guard = completionGuard(diagnostics);
@@ -190,8 +227,8 @@ async function relay(response, res, request, signal, observe, strict = false, on
     return relayCompletion(response,res,{model:request.model,platform,signal,observe,diagnostics,onProgress,
       responseFormat:output?'responses':'chat'});
   }
-  let done = false, generated = false, answered = false, pendingSize = 0;
-  const pending = [], finishes = new Map();
+  let done = false, generated = false, answered = false;
+  const prelude = completionPrelude(), finishes = new Map();
   let metadata, finalUsage;
   const forward = async data => {
     if (output) await output.observe(data);
@@ -215,9 +252,7 @@ async function relay(response, res, request, signal, observe, strict = false, on
           "Cache-Control": "no-cache",
         });
       if (guard.pending) {
-        for (const buffered of pending) {
-          if (output) await output.observe(buffered); else await write(res,buffered,signal);
-        }
+        await prelude.flush(metadata, forward);
         const choices = guard.indexes().map(index => ({index,delta:guard.result(index),finish_reason:null}));
         const frame = {...metadata,choices};
         observe(frame);
@@ -280,17 +315,13 @@ async function relay(response, res, request, signal, observe, strict = false, on
     data.model = request.model;
     const terminalOnly = !answered && data.choices?.some(c=>c.finish_reason) && !data.choices.some(c=>hasAnswer(c.delta));
     if (terminalOnly && !diagnostics.toolStarted && !data.choices.some(c=>hasModelOutput(c.delta))) continue;
-    const frame = output ? data : 'data: ' + JSON.stringify(data) + '\n\n';
     const progress = Array.isArray(data.choices) && data.choices.some(c => hasModelOutput(c?.delta));
     if (progress) onProgress();
     if (data.choices?.some(c=>hasAnswer(c.delta))) diagnostics.contentSent = true;
     if (!answered && progress) answered = data.choices.some(c => hasAnswer(c?.delta));
-    if (!generated) {
-      generated = progress;
-      pendingSize += output ? JSON.stringify(data).length : frame.length;
-      if (pendingSize > 65536) throw new ApiError('Platform stream did not begin a completion', 502, 'invalid_platform_response');
-      pending.push(frame);
-      if (!generated) continue;
+    if (!generated && !progress) {
+      prelude.observe(data);
+      continue;
     }
     if (!output && !res.headersSent)
       res.writeHead(200, {
@@ -298,9 +329,11 @@ async function relay(response, res, request, signal, observe, strict = false, on
         "Cache-Control": "no-cache",
         "X-Accel-Buffering": "no",
       });
-    if (pending.length) {
-      for (const buffered of pending.splice(0)) {if(output)await output.observe(buffered);else await write(res, buffered, signal);}
-    } else if(output)await output.observe(data);else await write(res, frame, signal);
+    if (!generated) {
+      await prelude.flush(data,forward);
+      generated = true;
+    }
+    await forward(data);
   }
   if (!done) {
     diagnostics.toolIssue = 'stream_interrupted';
