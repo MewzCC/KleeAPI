@@ -10,6 +10,22 @@ import { initializeDecoration } from './modules/decoration'
 import App from './App.vue'
 import PortalView from './views/PortalView.vue'
 import WorkspaceView from './views/WorkspaceView.vue'
+
+// 仅限制控制台页面快捷操作，管理数据由后端鉴权保护。
+window.addEventListener('keydown', event => {
+  const key = event.key.toLowerCase()
+  const inspect = ['i', 'j', 'c', 'k'].includes(key) &&
+    ((event.ctrlKey && event.shiftKey) || (event.metaKey && event.altKey))
+  if (key === 'f12' || inspect || (key === 'u' && (event.ctrlKey || event.metaKey))) {
+    event.preventDefault()
+    event.stopPropagation()
+  }
+}, true)
+window.addEventListener('contextmenu', event => {
+  if (!(event.target instanceof Element && event.target.closest('input, textarea, [contenteditable="true"]')))
+    event.preventDefault()
+}, true)
+
 const router = createRouter({ history: createWebHistory(), scrollBehavior(to, from, saved) { return saved || (to.path !== from.path ? { top: 0 } : false) }, routes: [
   { path: '/admin', component: PortalView },
   { path: '/admin/custom', component: () => import('./views/CustomWorkspaceView.vue') },

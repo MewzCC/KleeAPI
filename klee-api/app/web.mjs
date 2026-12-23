@@ -32,6 +32,10 @@ export function serveFrontend(req,res,path,base){
     if(['ENOENT','ENOTDIR'].includes(error.code))throw new ApiError('静态资源不存在',404,'not_found');
     throw error;
   }
+  if (page) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+  }
   res.writeHead(200,{'Content-Type':page?'text/html; charset=utf-8':types[extname(file)],'Content-Length':content.length,'Cache-Control':page?'no-store':'public, max-age=31536000, immutable','X-Content-Type-Options':'nosniff','Content-Security-Policy':"frame-ancestors 'none'"});
   res.end(req.method==='HEAD'?undefined:content);
   return true;

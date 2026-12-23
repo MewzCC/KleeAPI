@@ -113,10 +113,12 @@ function healthy(service){
 /** Key 仅在运行时从新目录读取，经 fragment 交给页面，不写入命令行、查询参数或日志。 */
 export async function launchBrowser(url){
   const fragment=new URLSearchParams();
-  for(const [name,dir]of Object.entries({gateway:'Gateway',workbuddy:'WorkBuddy',trae:'Trae',qoder:'Qoder'})){
-    const key=readFileSync(join(root,dir+'-Chat','data',dir,'api-key.txt'),'utf8').trim();
-    if(!/^klee-[\x21-\x7e]{3,251}$/.test(key))throw Error('新项目 API Key 格式无效');
-    fragment.set(name,key);
+  if(!existsSync(join(root,'Gateway-Chat','data','Gateway','admin'))){
+    for(const [name,dir]of Object.entries({gateway:'Gateway',workbuddy:'WorkBuddy',trae:'Trae',qoder:'Qoder'})){
+      const key=readFileSync(join(root,dir+'-Chat','data',dir,'api-key.txt'),'utf8').trim();
+      if(!/^klee-[\x21-\x7e]{3,251}$/.test(key))throw Error('新项目 API Key 格式无效');
+      fragment.set(name,key);
+    }
   }
   if(process.platform!=='win32')throw Error('请在浏览器打开管理地址，并在设置中填写新项目 Key。');
   await new Promise((resolve,reject)=>{

@@ -23,6 +23,7 @@ export function syncOnboardingCompletion() {
     const currentRevision = revision
     try {
       const response = await fetch('/api/config', { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+      if (response.status === 401 && session.ready) location.reload()
       if (!response.ok) return
       const { onboarding } = await response.json()
       if (!stopped && currentRevision === revision && typeof onboarding?.completed === 'boolean') onboardingCompletion.value = onboarding

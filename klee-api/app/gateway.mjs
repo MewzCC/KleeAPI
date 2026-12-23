@@ -2,6 +2,7 @@ import { capabilities, aggregateCapabilities, selectModels } from './model-capab
 import {createConcurrencyLimiter} from './concurrency.mjs';
 import { serveFrontend } from "./web.mjs";
 import { localKey } from './local-key.mjs';
+import { createAdminAuth } from './admin-auth.mjs';
 import { readOnboarding, saveOnboarding } from './onboarding.mjs';
 import { createServer } from "node:http";
 import { readFileSync, existsSync, mkdirSync } from "node:fs";
@@ -371,6 +372,7 @@ export async function createGateway({
   const network = gatewayNetwork(config);
   const keyFile = join(base, "Gateway-Chat", "data", "Gateway", "api-key.txt");
   const memoryKey = apiKey !== undefined;
+  const admin = memoryKey ? null : createAdminAuth(base, true);
   if (!memoryKey) {
     mkdirSync(join(base, "Gateway-Chat", "data", "Gateway"), {
       recursive: true,
@@ -483,6 +485,7 @@ export async function createGateway({
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer " + key,
+        ...(admin ? {'X-Klee-Internal':admin.bridge} : {}),
         ...(init.headers?.['X-Request-ID'] ? {'X-Request-ID':init.headers['X-Request-ID']} : {}),
       },
     });
@@ -1177,6 +1180,7 @@ export async function createGateway({
         if (!origins.has(req.headers.origin) && !network.allowsOrigin(req.headers.origin, path))
           throw new ApiError("Origin is not allowed", 403, "invalid_origin");
         res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
+        if (origins.has(req.headers.origin)) res.setHeader("Access-Control-Allow-Credentials", "true");
         res.setHeader("Vary", "Origin");
       }
       if (req.method === "OPTIONS") {
@@ -1200,10 +1204,12 @@ export async function createGateway({
           name: "KleeAPI",
           platform: "gateway",
         });
+      if (admin && await admin.handle(req,res,path,origins)) return;
       if (req.method === "GET" && path === "/api/config")
         return json(res, 200, {
           name: "KleeAPI",
           platform: "gateway",
+          ...(admin ? {adminLogin:true} : {}),
           ports: config.ports,
           gatewayLanAccess: config.gateway.lanAccess,
           gatewayLanBaseURLs: network.baseURLs,

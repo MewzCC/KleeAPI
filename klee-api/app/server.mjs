@@ -1,6 +1,7 @@
 import { capabilities, selectModels } from "./model-capabilities.mjs";
 import { isAdminPage, serveFrontend } from "./web.mjs";
 import { localKey } from "./local-key.mjs";
+import { createAdminAuth } from "./admin-auth.mjs";
 import { gatewayNetwork, allowsExtensionOrigin } from "./network.mjs";
 import { readOnboarding, saveOnboarding } from "./onboarding.mjs";
 import { createServer } from "node:http";
@@ -55,6 +56,7 @@ export async function createService({
   const config = loadConfig(base),
     port = config.ports[platform],
     dir = join(base, folder[platform] + "-Chat", "data", folder[platform]);
+  const admin = createAdminAuth(base);
   const store = await new AccountStore({
     platform,
     dir,
@@ -840,6 +842,7 @@ export async function createService({
         )
           throw new ApiError("不允许的跨站请求", 403);
         res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
+        if (origins.has(req.headers.origin)) res.setHeader("Access-Control-Allow-Credentials", "true");
         res.setHeader("Vary", "Origin");
       }
       if (req.method === "OPTIONS") {
@@ -869,6 +872,7 @@ export async function createService({
         return;
       }
       if (serveFrontend(req, res, path, base)) return;
+      if (admin && await admin.handle(req,res,path,origins)) return;
       if (req.method === "GET" && path === "/api/config")
         return json(res, 200, {
           name: "KleeAPI",

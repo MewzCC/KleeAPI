@@ -7,10 +7,11 @@ export async function request<T>(platform: Platform, path: string, options: Requ
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), /monitor|checkin|gateway/.test(path) ? 120000 : 30000)
   try {
-    const response = await fetch(baseURL(platform) + path, { ...options, signal: controller.signal, headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}), ...options.headers } })
+    const response = await fetch(baseURL(platform) + path, { ...options, credentials: 'include', signal: controller.signal, headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}), ...options.headers } })
     let data
     try { const text = await response.text(); data = text ? JSON.parse(text) : {} } catch { throw new Error('服务返回了无效 JSON。') }
     if (!response.ok) {
+      if (data.error?.code === 'admin_login_required' && session.ready) location.reload()
       const message = data.error?.message || (typeof data.error === 'string' ? data.error : data.message)
       const invalidKey = data.error?.code === 'invalid_api_key' || (!data.error?.code && response.status === 401 && (!message || /api[ _-]?key/i.test(message)))
       throw new ApiError(invalidKey ? 'API Key 无效，请在连接设置中保存自定义 Key。' : message || `请求失败 (${response.status})`, response.status, invalidKey ? 'invalid_api_key' : data.error?.code)

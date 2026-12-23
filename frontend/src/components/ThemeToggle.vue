@@ -1,9 +1,24 @@
 <script setup lang="ts">
 import { kleeTheme, setKleeTheme } from '../modules/decoration'
+import { session } from '../modules/session'
+import { ElMessage } from 'element-plus'
+
+defineOptions({ inheritAttrs: false })
+async function logout() {
+  try {
+    const result = await fetch('/api/admin/logout', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: '{}', signal: AbortSignal.timeout(10000),
+    })
+    if (result.ok) return location.replace('/admin')
+  } catch { /* Keep the page open so the user can retry. */ }
+  ElMessage.error('退出失败，请检查本地服务后重试')
+}
 </script>
 
 <template>
-  <el-button class="theme-toggle" :aria-pressed="kleeTheme" @click="setKleeTheme(!kleeTheme)">
+  <el-button v-if="session.ready && session.adminLogin" class="theme-toggle" @click="logout">退出登录</el-button>
+  <el-button v-bind="$attrs" class="theme-toggle" :aria-pressed="kleeTheme" @click="setKleeTheme(!kleeTheme)">
     <el-icon :size="18" aria-hidden="true">
       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 12C2 14 1 7 5 5c3-2 6 1 7 7Zm0 0C10 2 17 1 19 5c2 3-1 6-7 7Zm0 0c10-2 11 5 7 7-3 2-6-1-7-7Zm0 0c2 10-5 11-7 7-2-3 1-6 7-7Z"/></svg>
     </el-icon>

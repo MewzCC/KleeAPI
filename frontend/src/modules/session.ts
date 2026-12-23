@@ -11,6 +11,8 @@ export const names: Record<AccountPlatform, string> = {
   codex: "ChatGPT / Codex",
 };
 export const session = reactive({
+  adminLogin: false,
+  locked: false,
   ready: false,
   error: "",
   platform: "gateway" as Platform,
@@ -60,9 +62,15 @@ export async function initialize() {
     const response = await fetch("/api/config", {
       signal: AbortSignal.timeout(15000),
     });
+    if (response.status === 401) {
+      session.locked = true;
+      return;
+    }
     if (!response.ok)
       throw new Error("无法读取本地服务配置，请检查服务是否启动。");
     const config = await response.json();
+    session.adminLogin = config.adminLogin === true;
+    session.locked = false;
     for (const p of platforms) {
       const port = config.ports?.[p];
       if (!Number.isInteger(port) || port < 1 || port > 65535)
@@ -72,6 +80,19 @@ export async function initialize() {
     if (!platforms.includes(config.platform))
       throw new Error("本地服务平台配置无效。");
     session.platform = config.platform;
+    if (session.adminLogin) {
+      // Load local keys into memory only after the server has verified the session.
+      await Promise.all(platforms.map(async p => {
+        session.keys[p] = "";
+        try {
+          const result = await fetch(baseURL(p) + "/api/key/local", {
+            method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+            body: "{}", signal: AbortSignal.timeout(5000),
+          });
+          if (result.ok) session.keys[p] = (await result.json()).apiKey || "";
+        } catch { /* Other platforms can still be managed if one is offline. */ }
+      }));
+    }
     session.gatewayLanAccess = config.gatewayLanAccess === true;
     session.gatewayLanBaseURLs = Array.isArray(config.gatewayLanBaseURLs)
       ? config.gatewayLanBaseURLs.filter(
@@ -89,7 +110,7 @@ export async function initialize() {
         : config.platform;
     for (const p of platforms) {
       const candidate = incoming.get(p);
-      if (!candidate) continue;
+      if (!candidate || session.adminLogin) continue;
       let accept = true;
       if (p === current && session.keys[p] && session.keys[p] !== candidate) {
         try {
