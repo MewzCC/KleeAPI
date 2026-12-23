@@ -491,6 +491,96 @@ test('disconnect after first output still cancels the active model', async t => 
 const source = (region, uid = region) => ({ uid, region, enabled: true, status: 'ready', remaining: 100, models: [{ id: 'shared' }] });
 const sharedRequest = { ...message, model: 'Klee/shared' };
 
+test('Trae 4011 switches platforms and cools only the matching account across models',async t=>{
+  const calls=[];
+  const a={...source('cn','same'),models:[{id:'shared'},{id:'second'}]};
+  const {request}=await setup(t,(_,init)=>{
+    calls.push(JSON.parse(init.body).uid);
+    return calls.length===1?Response.json({error:{code:'trae_rate_limited'}},{status:429,headers:{'Retry-After':'45'}}):completion('ok');
+  },{poolAccounts:[a],workbuddyAccounts:[source('cn','same')]});
+  await request('/api/gateway/model-health',{defaultPlatform:'trae'},'PATCH');
+  const reply=await request('/v1/chat/completions',sharedRequest);
+  assert.equal(reply.status,200,reply.text);
+  assert.equal(calls.length,2);
+  const status=(await request('/api/gateway/status')).data;
+  assert.ok(status.accounts.find(a=>a.platform==='trae').cooldownUntil>Date.now());
+  assert.equal(status.accounts.find(a=>a.platform==='workbuddy').cooldownUntil,undefined);
+  const limited=await request('/v1/responses',{model:'Klee/second',input:'hello',stream:true});
+  assert.equal(limited.status,429,limited.text);
+  assert.equal(limited.data.error.code,'trae_rate_limited');
+  assert.ok(+limited.headers['retry-after']>0 && +limited.headers['retry-after']<=45);
+  assert.equal(calls.length,2);
+});
+
+test('Trae 4011 after visible output never replays and the next request uses another account',async t=>{
+  const seen=[];
+  const {request}=await setup(t,(_,init)=>{
+    seen.push(JSON.parse(init.body).uid);
+    return seen.length===1?stream(event({content:'visible'})+'event: error\ndata: {"code":4011}\n\n'):completion('ok');
+  },{poolAccounts:[source('cn','one'),source('cn','two')]});
+  const first=await request('/v1/chat/completions',{...sharedRequest,stream:true});
+  assert.match(first.text,/visible/);
+  assert.match(first.text,/trae_rate_limited/);
+  assert.equal(seen.length,1);
+  assert.equal((await request('/v1/chat/completions',sharedRequest)).status,200);
+  assert.deepEqual(seen,['one','two']);
+});
+
+test('automatic groups skip other models on the same limited Trae account and preserve 429',async t=>{
+  const {request,dispatched}=await setup(t,()=>Response.json({error:{code:'trae_rate_limited'}},{status:429}));
+  await request('/api/gateway/auto-models',group());
+  for(const stream of [false,true]){
+    const reply=await request('/v1/chat/completions',{...message,stream});
+    assert.equal(reply.status,429,reply.text);
+    assert.equal(reply.data.error.code,'trae_rate_limited');
+    assert.ok(+reply.headers['retry-after']>0);
+  }
+  assert.deepEqual(dispatched,['a']);
+});
+
+test('Trae tool progress before a 4011 allows failover without publishing partial calls',async t=>{
+  const {request,dispatched}=await setup(t,(_,init,calls)=>calls.length===1
+    ?stream('event: klee.tool_progress\ndata: {}\n\ndata: {"error":{"code":"trae_rate_limited"}}\n\n')
+    :completion('recovered'),{poolAccounts:[source('cn','one'),source('cn','two')]});
+  const reply=await request('/v1/chat/completions',{...sharedRequest,stream:true});
+  assert.equal(reply.status,200,reply.text);
+  assert.match(reply.text,/recovered/);
+  assert.equal(dispatched.length,2);
+});
+
+test('Trae SSE 4011 is shared between direct chat and the account pool and expires',async t=>{
+  const base=await mkdtemp(join(tmpdir(),'klee-4011-'));
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  let calls=0;
+  const service=await createService({platform:'trae',base,callback:false,protectKey:false,adapter:{
+    normalize:data=>data,models:async()=>[{id:'a'}],quota:async()=>({remaining:100}),streamFormat:'solo',
+    chat:async()=>++calls===1?stream('event: error\ndata: {"code":4011,"message":"private"}\n\n'):completion('ok'),
+  }});
+  t.after(async()=>{await service.close();await rm(base,{recursive:true,force:true});});
+  await service.store.save({uid:'fixture',accessToken:'fixture',region:'cn'},true);
+  await new Promise(resolve=>service.server.listen(0,'127.0.0.1',resolve));
+  const send=(path,body)=>new Promise((resolve,reject)=>{
+    const req=httpRequest({host:'127.0.0.1',port:service.server.address().port,path,method:body?'POST':'GET',
+      headers:{Host:'127.0.0.1:'+service.config.ports.trae,Authorization:'Bearer '+service.store.apiKey}},res=>{
+      let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,text}));
+    });
+    req.on('error',reject);req.end(JSON.stringify(body));
+  });
+  const body={model:'a',messages:message.messages,stream:true};
+  const first=await send('/api/pool/chat/completions',{uid:'fixture',request:body});
+  assert.equal(first.status,429,first.text);
+  assert.equal(first.headers['retry-after'],'60');
+  assert.doesNotMatch(first.text,/private/);
+  assert.equal((await send('/v1/chat/completions',body)).status,429);
+  assert.equal(calls,1);
+  const until=JSON.parse((await send('/api/pool')).text).accounts[0].cooldownUntil;
+  assert.ok(until>Date.now());
+  now=until+1;
+  assert.equal((await send('/v1/chat/completions',body)).status,200);
+  assert.equal(calls,2);
+});
+
 test('empty retries recover on a single account and stop after three retries', async t => {
   let empty = true;
   const {request,dispatched}=await setup(t,(_,__,calls)=>empty || calls.length===5

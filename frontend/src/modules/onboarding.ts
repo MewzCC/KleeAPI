@@ -1,5 +1,5 @@
 import type { Account, Model, Platform } from '../types'
-import { accountEligible } from './balance.ts'
+import { accountEligible, remainingCooldown } from './balance.ts'
 import { gatewayModelId } from './gateway-models.ts'
 
 export type OnboardingAction = 'settings' | 'accounts' | 'pool' | 'models' | 'test' | 'client' | 'refresh'
@@ -12,7 +12,7 @@ function authorized(account: Account) {
 export function modelConnection(platform: Platform, accounts: Account[], model?: Model) {
   if (!model) return ''
   const candidates = accounts.filter(account => {
-    if (!authorized(account)) return false
+    if (!authorized(account) || remainingCooldown(account)) return false
     if (platform !== 'gateway') return account.active
     if (account.platform === 'codex') return accountEligible(account) && account.models?.some(entry => (typeof entry === 'string' ? entry : entry.id) === model.id)
     if (account.quotaError || account.modelsError || account.platform !== 'custom' && !(account.unlimited || (account.remaining ?? 0) > 0)) return false

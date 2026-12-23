@@ -1069,6 +1069,7 @@ export async function createService({
             format: adapter.streamFormat,
             platform,
             reportToolProgress: input.toolProgress === true,
+            onRateLimit: () => pool.limitChat(input.uid),
             signal: controller.signal,
             finalizeUsage: result.finalizeUsage,
             onProgress: watch.progress,
@@ -1205,8 +1206,9 @@ export async function createService({
             new ApiError("等待模型首次输出超时", 504, "upstream_timeout"),
         });
         try {
-          const account = await fresh(store.selected()),
-            response = await adapter.chat(account, body, {
+          const account = await fresh(store.selected());
+          pool.checkChat(account.uid);
+          const response = await adapter.chat(account, body, {
               signal: controller.signal,
               responses: platform === "workbuddy" && responses,
             });
@@ -1220,6 +1222,7 @@ export async function createService({
               signal: controller.signal,
               onProgress: watch.progress,
               namespaces: body[toolNamespaces],
+              onRateLimit: () => pool.limitChat(account.uid),
               responseFormat: responses ? "responses" : "chat",
             });
           } catch (error) {
@@ -1235,6 +1238,8 @@ export async function createService({
         return json(res, 200, { platform, accounts: store.list() });
       throw new ApiError("接口不存在", 404, "not_found");
     } catch (error) {
+      if (!res.headersSent && !res.destroyed && error.code === "trae_rate_limited")
+        res.setHeader("Retry-After", error.retryAfterSeconds);
       if (!res.headersSent && !res.destroyed)
         json(res, Number.isInteger(error.status) ? error.status : 500, {
           error: {
@@ -1246,7 +1251,7 @@ export async function createService({
             ...(poolRequest && error.toolIssue
               ? { toolIssue: error.toolIssue }
               : {}),
-            ...(poolRequest && error.retryable === true
+            ...((poolRequest || error.code === "trae_rate_limited") && error.retryable === true
               ? { retryable: true }
               : {}),
           },

@@ -1,6 +1,12 @@
 import type { Account } from '../types'
 
+export function remainingCooldown(account: Account, now = Date.now()): number {
+  if (account.platform !== 'trae' || !account.cooldownUntil) return 0
+  return Math.max(0, Math.ceil((account.cooldownUntil - now) / 1000))
+}
+
 export function accountEligible(account: Account): boolean {
+  if (remainingCooldown(account)) return false
   if(account.enabled !== true || account.status !== 'ready' || account.quotaError || account.modelsError || !account.models?.length) return false
   if(account.platform === 'custom') return true
   if(account.platform === 'codex') {

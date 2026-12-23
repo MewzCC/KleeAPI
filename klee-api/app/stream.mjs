@@ -6,6 +6,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { ApiError, json, upstreamErrorDetail } from "./http.mjs";
 import { createResponsesOutput } from "./responses.mjs";
+import { isTraeLimit, traeLimitError } from "./trae-rate-limit.mjs";
 
 export const qoderResourceLimitError = () =>
   new ApiError(
@@ -260,12 +261,19 @@ export async function relayCompletion(
     onProgress,
     observe,
     reportToolProgress = false,
+    onRateLimit,
     diagnostics = { frames: 0 },
     namespaces,
     responseFormat = "chat",
   } = {},
 ) {
   const guard = completionGuard(diagnostics);
+  const checkRateLimit = data => {
+    if (isTraeLimit(platform, data)) {
+      onRateLimit?.();
+      throw traeLimitError();
+    }
+  };
   const send = (value) => write(res, value, signal);
   const output =
     responseFormat === "responses"
@@ -284,6 +292,7 @@ export async function relayCompletion(
     !(response.headers.get("content-type") || "").includes("text/event-stream")
   ) {
     const data = await readJSON(response, signal);
+    checkRateLimit(data);
     if (data.error || !Array.isArray(data.choices))
       throw new ApiError("平台拒绝对话请求", 502, "upstream_chat_error");
     try {
@@ -402,6 +411,7 @@ export async function relayCompletion(
       }
       if (platform === "qoder" && data.error?.code === "qoder_resource_limit")
         throw qoderResourceLimitError();
+      checkRateLimit(data);
       if (event.event === "error" || data.error) throw streamError(data);
       let delta = {};
       if (format === "solo") {

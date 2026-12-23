@@ -4,6 +4,7 @@ import {defaultChatConcurrency,defaultPoolQueryConcurrency,defaultPoolRefreshInt
 import {ApiError,sessionRevoked,upstreamUnauthorized} from './http.mjs';
 import {createCreditEstimator} from './credit-estimate.mjs';
 import {createProbeQueue,mapAccounts} from './concurrency.mjs';
+import {traeCooldownMs,traeLimitError} from './trae-rate-limit.mjs';
 
 const quotaCacheMs=60000;
 const modelCacheMs=300000;
@@ -16,6 +17,18 @@ export function createPool({platform,store,adapter,fresh,chatConcurrency=default
   const cache=new Map(),loading=new Map(),versions=new Map(),busy=new Map();
   const probe=createProbeQueue(poolQueryConcurrency);
   const cooldowns=new Map(),backgroundRetry=new Map();
+  const chatLimits=new Map();
+  function limitChat(uid) {
+    if(platform!=='trae')return;
+    const now=clock();
+    for(const [key,until] of chatLimits)if(until<=now)chatLimits.delete(key);
+    chatLimits.set(uid,now+traeCooldownMs);
+  }
+  function checkChat(uid) {
+    const remaining=(chatLimits.get(uid)??0)-clock();
+    if(remaining>0)throw traeLimitError(remaining);
+    chatLimits.delete(uid);
+  }
   const intervalMs=poolRefreshIntervalSeconds*1000,leadMs=Math.min(intervalMs,15000);
   const shutdown=new AbortController();
   let timer,refreshing;
@@ -153,7 +166,11 @@ export function createPool({platform,store,adapter,fresh,chatConcurrency=default
       return !row?.modelsAt||row.region!==a.region||loading.has(a.uid)||now<row.modelsAt||
         now-row.modelsAt>=modelCacheMs||row.models.some(m=>m.id===model);
     });
-    const accounts=await mapAccounts(selected,a=>metadata(a.uid,force),poolQueryConcurrency);
+    const rows=await mapAccounts(selected,a=>metadata(a.uid,force),poolQueryConcurrency);
+    const accounts=rows.map(row=>{
+      const cooldownUntil=chatLimits.get(row.uid);
+      return cooldownUntil>clock() ? {...row,cooldownUntil} : row;
+    });
     return {platform,fetchedAt:clock(),accounts,...(selected.length<summaries.length?{partial:true}:{})};
   }
 
@@ -198,6 +215,7 @@ export function createPool({platform,store,adapter,fresh,chatConcurrency=default
 
   /** 按指定账号调用，不改 activeUid；返回的 release 必须由流/JSON 响应的 finally 调用。 */
   async function chat(uid,request,{signal,responses=false}={}){
+    checkChat(uid);
     if(signal?.aborted)throw new ApiError('请求已取消',499,'request_canceled');
     const requests=busy.get(uid)||new Set();
     if(chatConcurrency>0&&requests.size>=chatConcurrency)throw Object.assign(new ApiError(`该账号已有 ${chatConcurrency} 个并行请求`,429,'account_busy'),{retryable:true});
@@ -226,11 +244,12 @@ export function createPool({platform,store,adapter,fresh,chatConcurrency=default
       if(signal?.aborted)throw new ApiError('请求已取消',499,'request_canceled');
       const current=store.get(uid);
       if((versions.get(uid)||0)!==version||current.enabled===false||current.reauthRequired)throw unavailable('账号状态已变化，请刷新号池');
+      checkChat(uid);
       dispatched=true;const response=await adapter.chat(account,request,{signal,responses});
       if(!response.ok&&response.status===401){await response.body?.cancel();throw await rejected(new ApiError('平台拒绝号池请求（HTTP '+response.status+'）',response.status,'upstream_http_error'),account);}
       if(!response.ok){await response.body?.cancel();const error=new ApiError('平台拒绝号池请求（HTTP '+response.status+'）',response.status,'upstream_http_error');if(response.status===429)error.retryable=true;throw error;}
       return {response,release,finalizeUsage};
     }catch(error){release();if(!dispatched&&!signal?.aborted&&error instanceof ApiError&&(error.code==='account_changed'||error.status===404))throw unavailable('账号已移出号池或授权已改变');if(error instanceof ApiError&&error.status===429)error.retryable=true;throw error;}
   }
-  return {snapshot,chat,invalidate,recordQuota,start,close};
+  return {snapshot,chat,invalidate,recordQuota,start,close,limitChat,checkChat};
 }

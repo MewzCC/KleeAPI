@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { balancePercentage, accountEligible } from '../frontend/src/modules/balance.ts';
+import { balancePercentage, accountEligible, remainingCooldown } from '../frontend/src/modules/balance.ts';
+
+test('Trae cooldown counts down independently of quota and expires automatically',()=>{
+  const a={platform:'trae',enabled:true,status:'ready',models:['a'],remaining:100,cooldownUntil:Date.now()+60000};
+  assert.equal(accountEligible(a),false);
+  assert.equal(remainingCooldown(a,a.cooldownUntil-1200),2);
+  assert.equal(remainingCooldown(a,a.cooldownUntil),0);
+  assert.equal(accountEligible({...a,cooldownUntil:Date.now()-1}),true);
+  assert.equal(accountEligible({...a,platform:'workbuddy'}),true);
+});
 
 test('balance progress uses real total quota and keeps decimal accuracy', () => {
   assert.equal(balancePercentage({ remaining: 2799.5476, limit: 3000 }), 93.3);

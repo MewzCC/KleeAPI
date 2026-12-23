@@ -4,6 +4,7 @@ export type AccountPlatform = Platform | 'codex' | 'custom'
 export interface CodexQuotaWindow { usedPercent: number; remainingPercent: number; resetAt: number | null }
 export interface CodexQuotaWindows { fiveHour: CodexQuotaWindow | null; weekly: CodexQuotaWindow | null }
 export interface Account {
+  cooldownUntil?: number;
   uid: string; nickname?: string; platform?: AccountPlatform; region?: string; enabled?: boolean; active?: boolean; status?: string;
   quotaWindows?: CodexQuotaWindows;
   credits?: number; remaining?: number; unlimited?: boolean; unit?: string; used?: number; limit?: number;

@@ -27,6 +27,7 @@ import { toolNamespaces } from './responses-compat.mjs';
 import { responsesRequest, createResponsesOutput } from './responses.mjs';
 import { createModelHealth, createModelTests } from './model-health.mjs';
 import { probeGatewayModel } from './model-probe.mjs';
+import { isTraeLimit, traeCooldownMs, traeLimitError } from './trae-rate-limit.mjs';
 
 const keyPattern = /^klee-[\x21-\x7e]{3,251}$/;
 const reservedModel = /^(Klee|Klee-W|Klee-T|Klee-Q|Klee-C|workbuddy|trae|qoder|codex|custom)\//;
@@ -183,6 +184,7 @@ async function relay(response, res, request, signal, observe, strict = false, on
   ) {
     const data = await responseJSON(response, signal);
     if (strict && data && typeof data === 'object') observe(data, false);
+    if (isTraeLimit(platform,data)) throw traeLimitError();
     if (!data || data.error || !Array.isArray(data.choices))
       throw new ApiError(
         "Platform returned an invalid completion",
@@ -275,6 +277,7 @@ async function relay(response, res, request, signal, observe, strict = false, on
       );
     }
     if (strict && data && typeof data === 'object') observe(data, false);
+    if (isTraeLimit(platform,data)) throw traeLimitError();
     if (platform === 'qoder' && data?.error?.code === 'qoder_resource_limit') throw qoderResourceLimitError();
     if (
       !data ||
@@ -390,6 +393,11 @@ export async function createGateway({
   const affinity = createAffinity();
   const autoHealth = new Map();
   const qoderModelCooldowns = new Map();
+  // A pool snapshot may predate a concurrent 4011. Keep a local deadline too.
+  const traeLimits = new Map();
+  const accountLimit = a => a.platform === 'trae'
+    ? Math.max(a.cooldownUntil ?? 0, traeLimits.get(accountId(a)) ?? 0) : 0;
+  const sourceLimit = c => Math.max(accountLimit(c.account), qoderModelCooldowns.get(routeKey(c)) ?? 0);
   const routeKey = c => JSON.stringify([c.account.platform, c.account.region, c.canonicalId]);
   const probeToken = randomUUID();
   const delayed = new Map();
@@ -403,7 +411,7 @@ export async function createGateway({
   const hasSlot = c => Math.max(c.account.inFlight, busy.get(accountId(c.account)) || 0)
     < Math.min(config.chatConcurrency || Infinity, c.account.concurrency || Infinity);
   const candidateCooldownUntil = candidate => Math.max(
-    qoderModelCooldowns.get(routeKey(candidate)) ?? 0,
+    sourceLimit(candidate),
     autoHealth.get(candidateId(candidate))?.cooldownUntil ?? 0,
   );
   const logLabel = (value) => String(value ?? "")
@@ -579,6 +587,8 @@ export async function createGateway({
             nickname: typeof a.nickname === "string" ? a.nickname : "",
             region: a.region,
             enabled: a.enabled === true,
+            ...(platform === 'trae' && Number.isSafeInteger(a.cooldownUntil) && a.cooldownUntil > Date.now()
+              ? {cooldownUntil:a.cooldownUntil} : {}),
             inFlight: Number.isInteger(a.inFlight) && a.inFlight > 0 ? a.inFlight : 0,
             status: typeof a.status === "string" ? a.status : "unknown",
             remaining: Number.isFinite(a.remaining) ? a.remaining : null,
@@ -719,6 +729,7 @@ export async function createGateway({
       publish,
       accounts: accounts.map((a) => ({
         ...a,
+        ...(accountLimit(a) > Date.now() ? {cooldownUntil:accountLimit(a)} : {}),
         inFlight: Math.max(a.inFlight, busy.get(accountId(a)) || 0),
       })),
       platforms: entries.map((e) => ({ platform: e.platform, error: e.error })),
@@ -804,7 +815,7 @@ export async function createGateway({
   async function resolveRoute(id,sticky) {
     const data = await catalog(false, id.slice('Klee/'.length));
     const native = data.canonical.get(id);
-    const ready = native?.candidates.some(c => hasSlot(c) && (qoderModelCooldowns.get(routeKey(c)) ?? 0) <= Date.now());
+    const ready = native?.candidates.some(c => hasSlot(c) && sourceLimit(c) <= Date.now());
     if (ready && modelHealth.primary(id) !== 'codex' && !sticky?.startsWith('codex:')) return { data };
     const state = await codex.snapshot();
     const model = state.models.find(m => m.id === id);
@@ -849,14 +860,16 @@ export async function createGateway({
     if(!model)throw new ApiError('Model is unknown or ambiguous; use its canonical ID',404,'model_not_found');
     if(!model.candidates.length)throw new ApiError('No eligible account is available for this model',503,'no_available_account');
     const remaining=model.candidates.filter(c=>repeat ? candidateId(c)===repeat : !tried.has(autoGroup?candidateId(c):accountId(c.account)));
-    if(!remaining.length)throw (autoGroup?new ApiError('自动模型组的所有可用候选均调用失败',503,'auto_models_exhausted'):lastError)||new ApiError('No eligible account is available',503,'no_available_account');
     const now=Date.now();
+    const firstTraeRetry=Math.min(...model.candidates.map(c=>accountLimit(c.account)));
+    if(firstTraeRetry>now)throw traeLimitError(firstTraeRetry-now);
+    if(!remaining.length)throw (autoGroup?new ApiError('自动模型组的所有可用候选均调用失败',503,'auto_models_exhausted'):lastError)||new ApiError('No eligible account is available',503,'no_available_account');
     if(!autoGroup){
       const firstReadyAt=Math.min(...remaining.map(c=>qoderModelCooldowns.get(routeKey(c))??0));
       if(firstReadyAt>now){const error=qoderResourceLimitError();error.retryAfterSeconds=Math.ceil((firstReadyAt-now)/1000);throw error;}
     }
     const ready=remaining.filter(c=>hasSlot(c) &&
-      (qoderModelCooldowns.get(routeKey(c))??0)<=now &&
+      sourceLimit(c)<=now &&
       (!autoGroup||(autoHealth.get(candidateId(c))?.cooldownUntil??0)<=now));
     // Give another source a turn before spending every attempt on one region.
     const priority = c => [
@@ -879,8 +892,8 @@ export async function createGateway({
     if(!candidate)throw new ApiError('账号并发名额已满或暂时不可用，请稍后重试',429,'account_busy');
     const id=accountId(candidate.account);
     busy.set(id,(busy.get(id)||0)+1);turns.set(id,++sequence);
-    if(!autoGroup)return {...candidate, remainingAccounts:ready.length, hasStandby:remaining.length > 1};
-    const pendingModels=new Set(remaining.filter(c=>!modelTries.has(c.canonicalId)&&(qoderModelCooldowns.get(routeKey(c))??0)<=now).map(c=>c.canonicalId));
+    if(!autoGroup)return {...candidate, remainingAccounts:ready.length, hasStandby:remaining.some(c=>c!==candidate && accountLimit(c.account)<=now)};
+    const pendingModels=new Set(remaining.filter(c=>!modelTries.has(c.canonicalId)&&sourceLimit(c)<=now).map(c=>c.canonicalId));
     pendingModels.add(candidate.canonicalId);
     return {...candidate,remainingModelCount:pendingModels.size,hasStandby:ready.length > 1};
   }
@@ -999,6 +1012,10 @@ export async function createGateway({
           if (!response.ok) {
             const data = await responseJSON(response, signal).catch(() => null);
             const platformCode = data?.error?.code;
+            if (isTraeLimit(candidate.account.platform,data)) {
+              const seconds=Number(response.headers.get('retry-after'));
+              throw traeLimitError(seconds>0 ? Math.min(seconds*1000,traeCooldownMs) : traeCooldownMs);
+            }
             if (['incomplete_tool_call','incomplete_stream'].includes(platformCode)) throw streamError(data);
             if (platformCode === 'empty_model_answer') throw emptyAnswer();
             if (platformCode === 'upstream_idle_timeout') throw streamError(data);
@@ -1060,7 +1077,9 @@ export async function createGateway({
           if (failure.code === 'incomplete_tool_call') stage.toolStarted = true;
           if (failure.toolIssue) stage.toolIssue = failure.toolIssue;
           if (failure.code === 'incomplete_stream') stage.toolIssue = 'stream_interrupted';
-          if (stage.toolSent || stage.contentSent || (!toolFailure && (stage.toolStarted || stage.content))) routing.committed = true;
+          // Internal progress frames have not exposed a tool to the caller.
+          const traeLimited = failure.code === 'trae_rate_limited' && candidate.account.platform === 'trae';
+          if (stage.toolSent || stage.contentSent || (!toolFailure && ((!traeLimited && stage.toolStarted) || stage.content))) routing.committed = true;
           if (failure.code === 'empty_model_answer' || toolFailure) {
             if (routing.committed || controller.signal.aborted || res.destroyed || res.writableEnded ||
                 (toolFailure ? stage.finishReason === 'content_filter' : ['length','content_filter'].includes(stage.finishReason)) ||
@@ -1077,6 +1096,12 @@ export async function createGateway({
               repeat = candidateId(candidate);
               continue;
             }
+          }
+          if (traeLimited) {
+            const now = Date.now();
+            for (const [key,until] of traeLimits) if (until <= now) traeLimits.delete(key);
+            const until = now + failure.retryAfterSeconds * 1000;
+            traeLimits.set(id, Math.max(until, traeLimits.get(id) ?? 0));
           }
           if (routing.committed) throw failure;
           const qoderLimited = failure.code === 'qoder_resource_limit';
@@ -1098,7 +1123,7 @@ export async function createGateway({
           const retryable = canRetryBeforeOutput(failure, autoGroup);
           if (!controller.signal.aborted) {
             if (autoHealth.size >= 5000) autoHealth.delete(autoHealth.keys().next().value);
-            autoHealth.set(candidateId(candidate), { ...autoHealth.get(candidateId(candidate)), model: candidate.canonicalId, lastFailureAt: Date.now(), errorCode: attemptRecord.errorCode, cooldownUntil: retryable && !qoderLimited ? Date.now() + autoGroup.cooldownMs : 0 });
+            autoHealth.set(candidateId(candidate), { ...autoHealth.get(candidateId(candidate)), model: candidate.canonicalId, lastFailureAt: Date.now(), errorCode: attemptRecord.errorCode, cooldownUntil: retryable && !qoderLimited && !traeLimited ? Date.now() + autoGroup.cooldownMs : 0 });
           }
           if (controller.signal.aborted || receivedOutput || res.destroyed || !retryable) throw failure;
         } finally {
@@ -1112,6 +1137,7 @@ export async function createGateway({
           if (entry) entry.at = 0;
         }
       }
+      if (lastError?.code === 'trae_rate_limited') throw lastError;
       throw (
         (autoGroup ? new ApiError('已达到自动模型尝试上限，请查看切换记录', 503, 'auto_models_exhausted') : lastError) ||
         new ApiError(
@@ -1408,10 +1434,10 @@ export async function createGateway({
           error instanceof ApiError ? error.message : "Gateway request failed",
         code = error instanceof ApiError ? error.code : "gateway_error";
       if (!res.headersSent && !res.destroyed) {
-        if (code === 'qoder_resource_limit' && Number.isInteger(error.retryAfterSeconds))
+        if (['qoder_resource_limit','trae_rate_limited'].includes(code) && Number.isInteger(error.retryAfterSeconds))
           res.setHeader('Retry-After', error.retryAfterSeconds);
         json(res, error instanceof ApiError ? error.status : 502, {
-          error: { message, code, retryable: false, ...(Array.isArray(error.attempts) ? { attempts: error.attempts } : {}) },
+          error: { message, code, retryable: code === 'trae_rate_limited', ...(Array.isArray(error.attempts) ? { attempts: error.attempts } : {}) },
         });
       } else if (responseModel !== undefined && !res.destroyed && !res.writableEnded) {
         await createResponsesOutput(res,{model:responseModel,stream:true}).fail(error);
