@@ -1,6 +1,7 @@
 import { normalizeResponses, toolNamespaces } from "./responses-compat.mjs";
 import { randomUUID } from "node:crypto";
 import { ApiError } from "./http.mjs";
+import { clientError } from "./public-api.mjs";
 
 const maxOutputBytes = 16 * 1024 * 1024,
   maxTools = 128,
@@ -790,7 +791,7 @@ export function createResponsesOutput(
       if (!stream || !res.headersSent) throw safe;
       const response = {
         ...envelope("failed"),
-        error: { code: safe.code, message: safe.message },
+        error: clientError(safe),
       };
       // A timeout aborts upstream work, but its typed terminal event still needs to reach a connected client.
       await event("response.failed", { response }, null);

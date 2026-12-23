@@ -65,7 +65,7 @@ export function useWorkspace(p: Platform) {
     const version = connectionVersion
     const uid = accounts.value.find(a => a.active)?.uid
     await load('models', async () => {
-      const data = await request<Catalog>(p, '/v1/models?refresh=1')
+      const data = await request<Catalog>(p, p === 'gateway' ? '/v1/models?refresh=1' : '/api/models?refresh=1')
       if (version === connectionVersion && uid === accounts.value.find(a => a.active)?.uid) catalog.value = data
     })
     const contextChanged = version !== connectionVersion || uid !== accounts.value.find(a => a.active)?.uid

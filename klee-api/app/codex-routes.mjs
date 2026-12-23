@@ -1,4 +1,5 @@
 import { capabilities, selectModels } from './model-capabilities.mjs';
+import { clientModel, clientError, cleanMetadata } from './public-api.mjs';
 import {randomUUID} from 'node:crypto';
 import {createCodexPool} from '../Klee-codex-web/accounts.mjs';
 import {ApiError,json,readBody} from './http.mjs';
@@ -114,6 +115,9 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
       if(stage)stage.frames++;
       if(event.item?.type==='function_call'||event.type.startsWith('response.function_call_arguments.'))stage.toolStarted=stage.toolSent=true;
       if(controller.signal.aborted&&event.type!=='response.failed')throw controller.signal.reason;
+      cleanMetadata(event);
+      cleanMetadata(event.response);
+      if(event.response?.error)event.response.error=clientError(event.response.error);
       if(event.response?.id)responseId=event.response.id;
       sequence=event.sequence_number+1;
       if(!res.headersSent)res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','Connection':'keep-alive'});
@@ -126,6 +130,8 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
         controller.signal.throwIfAborted();
         usage=result.usage;
         if(record.stream){res.end();return;}
+        cleanMetadata(result.response);
+        if(result.response?.error)result.response.error=clientError(result.response.error);
         return json(res,200,result.response);
       }
       let textSent=false,reasoningSent=false;
@@ -146,7 +152,7 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
       });
       if(controller.signal.aborted)throw controller.signal.reason;
       usage=result.usage;
-      if(image)return json(res,200,result);
+      if(image){cleanMetadata(result);return json(res,200,result);}
       if(response){const completed=response.finish(result);if(record.stream){res.end();return;}return json(res,200,completed);}
       const toolCalls=result.toolCalls||[],finishReason=toolCalls.length?'tool_calls':result.finishReason||'stop';
       if(record.stream){
@@ -183,7 +189,7 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
         if(!state.available)throw new ApiError(state.error?.message||'Codex 运行时不可用',503,state.error?.code||'codex_runtime_unavailable');
         if(!state.connected)throw new ApiError('请先在 ChatGPT 工作区完成官方登录',401,'codex_login_required');
         if(state.modelsError)throw new ApiError(state.modelsError,502,'codex_model_catalog_unavailable');
-        json(res,200,{object:'list',data:selectModels((await published(state)).models,new URL(req.url,'http://localhost').searchParams)});return true;
+        json(res,200,{object:'list',data:selectModels((await published(state)).models,new URL(req.url,'http://localhost').searchParams).map(clientModel)});return true;
       }
       if(req.method==='POST' && ['/codex/v1/chat/completions','/codex/v1/responses'].includes(path)){
         const body=await readBody(req,maxRequestBytes);

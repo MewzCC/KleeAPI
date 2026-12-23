@@ -676,7 +676,7 @@ test("fail preserves HTTP error before stream start and sanitizes unexpected err
   assert.equal(res.events.at(-1).type, "response.failed");
   assert.deepEqual(res.events.at(-1).response.error, {
     code: "upstream_chat_error",
-    message: "平台响应处理失败",
+    message: "Klee 暂时无法完成请求",
   });
   assert.equal(res.body.includes("secret"), false);
   assert.equal(res.writableEnded, true);

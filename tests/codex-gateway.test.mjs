@@ -100,7 +100,7 @@ test('Codex Responses supports authenticated discovery bases and rejects unsuppo
   const reply=await send(path,body);assert.equal(reply.status,200);assert.equal(reply.data.object,'response');assert.equal(reply.data.output[0].content[0].text,'Hello');
   const stream=await send(path,{...body,stream:true});assert.equal(stream.status,200);assert.match(stream.text,/event: response.completed/);
   assert.equal((await send(path,body,{Authorization:''})).status,401);
-  assert.equal((await send(path,{...body,previous_response_id:'resp_old'})).data.error.code,'codex_invalid_request');
+  assert.equal((await send(path,{...body,previous_response_id:'resp_old'})).data.error.code,'klee_invalid_request');
   assert.equal((await send(path,{...body,model:'Klee-T/cn/demo'})).status,path==='/codex/v1/responses'?400:404);
  }
 });
@@ -108,7 +108,7 @@ test('Codex Responses streams a typed failure after partial output and records f
  const {req,res,routes,records,controllers}=routeFixture(async options=>{options.onDelta('partial');throw new ApiError('额度不足',429,'codex_quota_exhausted');});
  await routes.completion(req,res,{model:'Klee/gpt-test',input:'Hi',stream:true},false,true);
  const events=res.text.split('\n').filter(line=>line.startsWith('data: {')).map(line=>JSON.parse(line.slice(6)));
- assert.equal(events.at(-1).type,'response.failed');assert.equal(events.at(-1).response.error.code,'codex_quota_exhausted');
+ assert.equal(events.at(-1).type,'response.failed');assert.equal(events.at(-1).response.error.code,'klee_quota_exhausted');
  assert.equal(events.some(event=>event.type==='response.completed'),false);assert.equal(records[0].status,'failed');assert.equal(controllers.size,0);
 });
 
@@ -135,7 +135,7 @@ test('all public Codex catalogs use Klee and new text/image IDs route to the ori
 test('Codex management requires gateway key and rejects foreign Host and Origin',async t=>{const {send}=await setup(t);assert.equal((await send('/api/codex/status',undefined,{Authorization:''})).status,401);assert.equal((await send('/api/codex/status',undefined,{Host:'evil.example'})).status,400);assert.equal((await send('/api/codex/status',undefined,{Origin:'https://evil.example'})).status,403);assert.equal((await send('/api/codex/status')).data.connected,true);});
 test('Codex models and text calls share the existing gateway address',async t=>{const {send}=await setup(t);assert.ok((await send('/v1/models')).data.data.some(m=>m.id==='Klee/gpt-test'));const response=await send('/v1/chat/completions',message);assert.equal(response.status,200);assert.equal(response.data.choices[0].message.content,'Hello');assert.equal(response.data.model,'Klee/gpt-test');assert.equal(response.data.usage.total_tokens,9);const stream=await send('/v1/chat/completions',{...message,stream:true});assert.equal(stream.status,200);assert.match(stream.headers['content-type'],/event-stream/);assert.match(stream.text,/"content":"Hello"/);assert.match(stream.text,/data: \[DONE\]/);});
 test('Codex image endpoint returns actual bytes and records metadata without image or prompt content',async t=>{const {runtime,send}=await setup(t);runtime.mode='image';const response=await send('/v1/images/generations',{model:'Klee/image-generation',prompt:'private image prompt'});assert.equal(response.status,200);assert.equal(response.data.data[0].b64_json,png);const usage=(await send('/api/gateway/usage')).data;assert.equal(usage.records[0].platform,'codex');assert.equal(usage.records[0].status,'success');assert.equal(JSON.stringify(usage).includes(png),false);assert.equal(JSON.stringify(usage).includes('private image prompt'),false);});
-test('Codex errors retain useful codes and do not leak runtime data',async t=>{const {runtime,send}=await setup(t);runtime.mode='quota';const result=await send('/v1/chat/completions',message);assert.equal(result.status,429);assert.equal(result.data.error.code,'codex_quota_exhausted');assert.equal(result.text.includes('secret'),false);});
+test('Codex errors retain useful codes and do not leak runtime data',async t=>{const {runtime,send}=await setup(t);runtime.mode='quota';const result=await send('/v1/chat/completions',message);assert.equal(result.status,429);assert.equal(result.data.error.code,'klee_quota_exhausted');assert.equal(result.text.includes('secret'),false);});
 
 test('Codex has a dedicated API base for models, text, streaming and images',async t=>{
  const {runtime,send}=await setup(t);
@@ -145,7 +145,7 @@ test('Codex has a dedicated API base for models, text, streaming and images',asy
  runtime.mode='image';const image=await send('/codex/v1/images/generations',{model:'Klee/image-generation',prompt:'A red dot'});assert.equal(image.status,200);assert.equal(image.data.data[0].b64_json,png);
  assert.equal((await send('/codex/v1/models',undefined,{Authorization:''})).status,401);
  for(const body of [{}, {...message,model:'Klee-T/cn/demo'}]){
-  const rejected=await send('/codex/v1/chat/completions',body);assert.equal(rejected.status,400);assert.equal(rejected.data.error.code,'codex_invalid_request');
+  const rejected=await send('/codex/v1/chat/completions',body);assert.equal(rejected.status,400);assert.equal(rejected.data.error.code,'klee_invalid_request');
  }
 });
 
@@ -161,12 +161,12 @@ test('ChatGPT and aggregate API bases use the same rotated gateway key',async t=
 test('dedicated model discovery reports runtime, login and catalog errors instead of an empty success',async t=>{
  const {runtime,send}=await setup(t),start=runtime.start,request=runtime.request;
  runtime.start=async()=>{throw new ApiError('运行时文件不可用',503,'codex_runtime_unavailable');};
- const unavailable=await send('/codex/v1/models');assert.equal(unavailable.status,503);assert.equal(unavailable.data.error.code,'codex_runtime_unavailable');
+ const unavailable=await send('/codex/v1/models');assert.equal(unavailable.status,503);assert.equal(unavailable.data.error.code,'klee_runtime_unavailable');
  runtime.start=start;
  runtime.request=(method,...args)=>method==='account/read'?Promise.resolve({account:null}):request.call(runtime,method,...args);
- const login=await send('/codex/v1/models');assert.equal(login.status,401);assert.equal(login.data.error.code,'codex_login_required');
+ const login=await send('/codex/v1/models');assert.equal(login.status,401);assert.equal(login.data.error.code,'klee_login_required');
  runtime.request=(method,...args)=>method==='model/list'?Promise.reject(Error('private upstream error')):request.call(runtime,method,...args);
- const catalog=await send('/codex/v1/models');assert.equal(catalog.status,502);assert.equal(catalog.data.error.code,'codex_model_catalog_unavailable');assert.equal(catalog.text.includes('private upstream error'),false);
+ const catalog=await send('/codex/v1/models');assert.equal(catalog.status,502);assert.equal(catalog.data.error.code,'klee_model_catalog_unavailable');assert.equal(catalog.text.includes('private upstream error'),false);
 });
 
 test('a platform port redirects ChatGPT workspaces without dropping the selected menu',async t=>{

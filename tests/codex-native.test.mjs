@@ -491,7 +491,7 @@ test("invalid and stateful inputs never reach the network", async (t) => {
       ...extra,
     });
     assert.equal(result.status, 400);
-    assert.equal(result.data.error.code, "codex_invalid_request");
+    assert.equal(result.data.error.code, "klee_invalid_request");
   }
   assert.equal(calls.length, 0);
 });
@@ -528,7 +528,7 @@ test("account retry stops after two attempts, rejects malformed streams and rele
     stream: true,
   });
   assert.equal(result.status, 502);
-  assert.equal(result.data.error.code, "codex_invalid_response");
+  assert.equal(result.data.error.code, "klee_invalid_response");
   assert.deepEqual(
     calls.map((call) => call.id),
     ids,

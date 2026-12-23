@@ -141,7 +141,7 @@ Authorization: Bearer klee-YOUR_API_KEY
 
 选择 WorkBuddy 后可指定优先版本。全局请求体用 `{"defaultPlatform":"workbuddy","defaultRegion":"global"}`，单模型用 `{"primaryPlatform":"workbuddy","primaryRegion":"cn"}`。`cn` 表示国内版，`global` 表示国际版，省略时优先国内版。区域偏好只影响 WorkBuddy。若所选版本暂不可用，仍可尝试另一版本及其他平台的同名模型。
 
-统一网关按上游完整 ID 精确合并同名模型，区分大小写，保留名称内部的 `/`。例如两个地区及不同平台的 `vendor/demo` 都对应 `Klee/vendor/demo`。目录返回 `canonicalIds`、可用账号总数 `availableAccounts`、可用来源 `platforms` 和偏好 `primaryPlatform`。平台直连仍用原始 ID。旧平台前缀已失效。
+统一网关按上游完整 ID 精确合并同名模型，区分大小写，保留名称内部的 `/`。例如两个地区及不同平台的 `vendor/demo` 都对应 `Klee/vendor/demo`。平台直连仍用原始 ID。对外目录统一标记 `owned_by: klee`，来源、可用账号数和路由偏好仅在管理端 `/api/gateway/status` 中提供。模型请求限流返回 `klee_rate_limited`，发送首帧前使用 HTTP 429，客户端可根据 Retry-After 决定重试时机。已开始输出的请求通过流内错误报告失败。
 
 「统一网关 → 模型目录」顶部可一键选择全局主路由平台。`GET /api/gateway/model-health` 返回可选渠道 `routingPlatforms` 和全局设置 `defaultPlatform`。模型行的 `primaryPlatform` 表示单独设置，为 `null` 时跟随全局。全局偏好同样适用于新增模型，不受筛选、勾选或分页影响。也可以在本机用网关 Key 调用上表接口。单模型可选值限于该模型的来源（`workbuddy`、`trae`、`qoder`、`codex`）。设置立即生效。自动模式优先在前三个平台的可调度账号间轮转，无可用账号时使用同名 Codex 模型。指定主平台时优先选该平台，无可用账号时按自动模式选择。统一入口可在首个有效输出前切换到同名 Codex 模型或从 Codex 切回其他平台。`/codex/v1` 始终只访问 Codex。
 
@@ -163,7 +163,7 @@ Authorization: Bearer klee-YOUR_API_KEY
 
 切换时，网关把当前请求中的完整 `messages` 和工具定义交给下一个候选，包括历史消息、工具调用和工具结果。客户端在每一轮都要发送希望模型看到的历史。各平台会按自身协议适配这些输入，原平台的会话 ID、缓存和内部状态无法迁移。新候选仍受自身模型的上下文容量和平台接入权限限制。
 
-Trae 对话返回 `4011` 时，KleeAPI 将该账号的所有对话模型冷却 60 秒，保留余额和登录状态。统一网关在输出前尝试其他可用账号、同名渠道或自动组候选。没有可用替代来源时，接口返回 HTTP 429、错误码 `trae_rate_limited` 和以秒为单位的 `Retry-After`。已开始输出的请求通过流事件报告错误，不会重发。Trae 直连使用当前账号，也遵守冷却时间。
+Trae 对话返回 `4011` 时，KleeAPI 将该账号的所有对话模型冷却 60 秒，保留余额和登录状态。该时长是本地重试策略，实际恢复时间由上游决定。统一网关在输出前尝试其他可用账号、同名渠道或自动组候选。没有可用替代来源时，接口返回 HTTP 429、错误码 `klee_rate_limited` 和以秒为单位的 `Retry-After`。已开始输出的请求通过流事件报告错误，不会重发。Trae 直连使用当前账号，也遵守冷却时间。
 
 在统一网关的号池中可查看剩余冷却秒数。`/api/gateway/status` 和 Trae 的 `/api/pool` 在冷却期间提供账号字段 `cooldownUntil`（Unix 毫秒时间戳）。冷却保存在进程内，到期后账号重新参与调度。上游仍限流时会再次冷却。
 
@@ -373,6 +373,8 @@ $result = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:18887/v1/images/
 网关返回的图片也保留在 `Gateway-Chat/data/Gateway/codex/output/<任务ID>/`。Codex 调用统计只保存模型、结果和已确认的 Token 等元数据，不保存提示词、图片 Base64 或 OAuth 凭据。限额窗口不换算为平台积分。
 
 GPT 文本直连请求与生图线程可并行。`/v1` 和 `/codex/v1` 的文本请求与其他网关文本共享 `chatConcurrency` 指定的名额（默认不限），超出立即返回 429 `concurrency_limit`，直接调用桥接提供方时对应错误码为 `codex_concurrency_limit`。Codex 生图不占用文本名额，两个生图接口共用独立上限；在根目录 `klee-config.json` 配置 `{"codex":{"imageConcurrency":1000}}`，默认 1000，设为 `0` 不设本地上限，保存并重启网关后生效。必须为非负安全整数，超出正整数上限返回 429 `image_concurrency_limit`，直接调用桥接提供方时为 `codex_image_concurrency_limit`，不排队。状态接口新增 `textInFlight`、`imageInFlight`、`imageConcurrencyLimit`，`inFlight` 是两类任务总数，`concurrencyLimit` 仍表示文本上限。官方额度、上游限流和资源限制仍然生效。取消和超时只停止对应请求，不影响其他并行任务。更换登录或退出指定账号时若该账号有任务正在执行，返回 `codex_busy`；其他账号的任务不受影响。网页登录因共用官方回调端口同一时间只发起一个，新增账号时已有账号仍可对话。
+
+以下为管理端及内部诊断码。模型接口统一通过 Klee 返回错误，例如 `codex_quota_exhausted` 对外为 `klee_quota_exhausted`，未单独映射的渠道错误统一为 `klee_request_failed`。平台工作台通过管理接口 `GET /api/models?refresh=1` 查看目录来源及更新时间。
 
 | 错误码 | 处理方式 |
 | --- | --- |

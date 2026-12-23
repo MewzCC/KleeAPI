@@ -3,6 +3,7 @@ import {createConcurrencyLimiter} from './concurrency.mjs';
 import { serveFrontend } from "./web.mjs";
 import { localKey } from './local-key.mjs';
 import { createAdminAuth } from './admin-auth.mjs';
+import { clientError, clientFrame, clientModel } from './public-api.mjs';
 import { readOnboarding, saveOnboarding } from './onboarding.mjs';
 import { createServer } from "node:http";
 import { readFileSync, existsSync, mkdirSync } from "node:fs";
@@ -177,7 +178,7 @@ function completionPrelude() {
   };
 }
 
-/** 只改写 OpenAI 帧的 model；保留 choices、工具调用、usage 和结束标志。 */
+/** 在对外输出前统一模型和元数据，保留工具调用、usage 和结束标志。 */
 async function relay(response, res, request, signal, observe, strict = false, onProgress, platform, output, diagnostics) {
   const guard = completionGuard(diagnostics);
   if (
@@ -196,7 +197,7 @@ async function relay(response, res, request, signal, observe, strict = false, on
     guard.validate(data);
     if (data.choices.some(c => hasModelOutput(c?.message))) onProgress();
     observe(data);
-    data.model = request.model;
+    clientFrame(data, request.model, diagnostics);
     if (!data.choices.some(c => hasAnswer(c?.message))) throw emptyAnswer();
     if (guard.pending) diagnostics.toolSent = true;
     if(output)await output.observe(data);
@@ -289,6 +290,7 @@ async function relay(response, res, request, signal, observe, strict = false, on
       throw streamError(data);
     if (strict && (!Array.isArray(data.choices) || data.choices.some(c => !c || typeof c !== 'object' || !c.delta && c.finish_reason == null)))
       throw new ApiError('Platform stream contained an invalid completion', 502, 'invalid_platform_response');
+    clientFrame(data, request.model, diagnostics);
     guard.observe(data);
     if (guard.pending && Array.isArray(data.choices)) {
       metadata ??= { id:data.id, object:data.object, created:data.created, model:request.model };
@@ -316,7 +318,6 @@ async function relay(response, res, request, signal, observe, strict = false, on
       }
     }
     observe(data);
-    data.model = request.model;
     const terminalOnly = !answered && data.choices?.some(c=>c.finish_reason) && !data.choices.some(c=>hasAnswer(c.delta));
     if (terminalOnly && !diagnostics.toolStarted && !data.choices.some(c=>hasModelOutput(c.delta))) continue;
     const progress = Array.isArray(data.choices) && data.choices.some(c => hasModelOutput(c?.delta));
@@ -1171,10 +1172,11 @@ export async function createGateway({
   const server = createServer(async (req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
-    let releaseRequest, stopHeartbeat, responseModel;
+    let releaseRequest, stopHeartbeat, responseModel, external = false;
     try {
       const url = new URL(req.url, "http://127.0.0.1:" + port),
         path = url.pathname;
+      external = /^\/(?:codex\/)?v1\//.test(path);
       network.check(req, path);
       if (req.headers.origin) {
         if (!origins.has(req.headers.origin) && !network.allowsOrigin(req.headers.origin, path))
@@ -1345,7 +1347,7 @@ export async function createGateway({
           res,
           200,
           path === "/v1/models"
-            ? { object: "list", data: data.models }
+            ? { object: "list", data: data.models.map(clientModel) }
             : {
                 fetchedAt: data.fetchedAt,
                 accounts: data.accounts,
@@ -1439,11 +1441,12 @@ export async function createGateway({
       const message =
           error instanceof ApiError ? error.message : "Gateway request failed",
         code = error instanceof ApiError ? error.code : "gateway_error";
+      const visible = external ? clientError({message, code, status:error.status}) : {message, code};
       if (!res.headersSent && !res.destroyed) {
         if (['qoder_resource_limit','trae_rate_limited'].includes(code) && Number.isInteger(error.retryAfterSeconds))
           res.setHeader('Retry-After', error.retryAfterSeconds);
         json(res, error instanceof ApiError ? error.status : 502, {
-          error: { message, code, retryable: code === 'trae_rate_limited', ...(Array.isArray(error.attempts) ? { attempts: error.attempts } : {}) },
+          error: { ...visible, retryable: code === 'trae_rate_limited', ...(!external && Array.isArray(error.attempts) ? { attempts: error.attempts } : {}) },
         });
       } else if (responseModel !== undefined && !res.destroyed && !res.writableEnded) {
         await createResponsesOutput(res,{model:responseModel,stream:true}).fail(error);
@@ -1452,8 +1455,7 @@ export async function createGateway({
           "data: " +
             JSON.stringify({
               error: {
-                message,
-                code,
+                ...visible,
                 retryable: false,
               },
             }) +

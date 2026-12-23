@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { ApiError, json, upstreamErrorDetail } from "./http.mjs";
 import { createResponsesOutput } from "./responses.mjs";
 import { isTraeLimit, traeLimitError } from "./trae-rate-limit.mjs";
+import { clientError, clientFrame, cleanMetadata } from "./public-api.mjs";
 
 export const qoderResourceLimitError = () =>
   new ApiError(
@@ -262,6 +263,7 @@ export async function relayCompletion(
     observe,
     reportToolProgress = false,
     onRateLimit,
+    internal = false,
     diagnostics = { frames: 0 },
     namespaces,
     responseFormat = "chat",
@@ -295,6 +297,7 @@ export async function relayCompletion(
     checkRateLimit(data);
     if (data.error || !Array.isArray(data.choices))
       throw new ApiError("平台拒绝对话请求", 502, "upstream_chat_error");
+    if (!internal) clientFrame(data, model, diagnostics);
     try {
       guard.observe(data);
       guard.validate(data);
@@ -433,6 +436,7 @@ export async function relayCompletion(
         const choice = data.choices?.[0];
         if (choice) {
           delta = choice.delta || choice.message || {};
+          if (!internal) cleanMetadata(delta);
           if (choice.finish_reason) {
             finish = choice.finish_reason;
             terminal = true;
@@ -549,9 +553,8 @@ export async function relayCompletion(
         "data: " +
           JSON.stringify({
             error: {
-              message: error.message,
-              code: error.code || "upstream_stream_error",
-              toolIssue: error.toolIssue,
+              ...(internal ? {message:error.message, code:error.code || "upstream_stream_error", toolIssue:error.toolIssue}
+                : clientError(error instanceof ApiError ? error : {code:"upstream_stream_error",message:"Klee 输出中断"})),
             },
           }) +
           "\n\n",

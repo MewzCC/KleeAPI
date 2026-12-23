@@ -39,13 +39,36 @@ async function setup(t, handler, options = {}) {
   return { service, request, dispatched };
 }
 
+test('public chat and responses hide routing metadata without rewriting user content', async t => {
+  const content = 'user example: {"platform":"book"}';
+  const meta = {id:'trae-private', platform:'trae', provider:'workbuddy', metadata:{source:'qoder'}};
+  const {request} = await setup(t, (_model, init) => {
+    const streaming = JSON.parse(init.body).request.stream;
+    const choice = {index:0, platform:'trae', finish_reason:'stop',
+      [streaming?'delta':'message']:{role:'assistant',content,provider:'workbuddy'}};
+    const data = {...meta, choices:[choice],usage:{total_tokens:1,platform:'trae'}};
+    return streaming ? stream('data: '+JSON.stringify(data)+'\n\ndata: [DONE]\n\n') : Response.json(data);
+  });
+  for (const streaming of [true,false]) {
+    const chat = await request('/v1/chat/completions',{...message,model:'Klee/a',stream:streaming});
+    assert.equal(chat.status,200);
+    assert.doesNotMatch(chat.text,/trae|workbuddy|qoder/i);
+    const frame = streaming ? JSON.parse(chat.text.split('\n')[0].slice(6)) : chat.data;
+    assert.equal((frame.choices[0].delta ?? frame.choices[0].message).content,content);
+    const response = await request('/v1/responses',{input:'test',model:'Klee/a',stream:streaming});
+    assert.equal(response.status,200);
+    assert.doesNotMatch(response.text,/trae|workbuddy|qoder/i);
+  }
+});
+
 test('auto model management is authenticated, appears in catalog and updates without restart', async t => {
   const { request } = await setup(t, () => completion('ok'));
   assert.equal((await request('/api/gateway/auto-models', undefined, 'GET', 'wrong')).status, 401);
   assert.equal((await request('/api/gateway/auto-models', group())).status, 201);
   const listed = (await request('/v1/models')).data.data.find(row => row.id === 'auto/test');
   assert.equal(listed.auto, true);
-  assert.equal(listed.canonicalIds.length, 3);
+  assert.equal(listed.canonicalIds, undefined);
+  assert.equal((await request('/api/gateway/status')).data.models.find(m=>m.id==='auto/test').canonicalIds.length, 3);
   const path = '/api/gateway/auto-models/' + encodeURIComponent('auto/test');
   assert.equal((await request(path, { enabled: false }, 'PATCH')).status, 200);
   assert.equal((await request('/v1/chat/completions', message)).status, 503);
@@ -98,7 +121,7 @@ test('WorkBuddy channel rejection is actionable for direct requests and falls ba
   });
   const direct = await request('/v1/chat/completions', { ...message, model: rejectedModel });
   assert.equal(direct.status, 403);
-  assert.equal(direct.data.error.code, 'workbuddy_channel_rejected');
+  assert.equal(direct.data.error.code, 'klee_channel_rejected');
   assert.equal(direct.data.error.retryable, false);
   assert.doesNotMatch(direct.text, /PRIVATE-UPSTREAM-DETAIL/);
   await request('/api/gateway/auto-models', group({ targets: [rejectedModel, 'Klee/a'].map(model => ({ model, enabled: true })) }));
@@ -206,7 +229,8 @@ test('bad request is not retried and exhausted groups report bounded attempts wi
   const result = await request('/v1/chat/completions', message);
   assert.equal(result.status, 503);
   assert.equal(result.data.error.code, 'auto_models_exhausted');
-  assert.equal(result.data.error.attempts.length, 2);
+  assert.equal(result.data.error.attempts, undefined);
+  assert.equal((await request('/api/gateway/usage')).data.records[0].routeAttempts.length, 2);
   assert.ok(!result.text.includes('SECRET-UPSTREAM'));
 });
 
@@ -223,13 +247,14 @@ test('full accounts reject immediately without dispatching', async t => {
   assert.equal((await request('/api/gateway/usage')).data.records[0].routeAttempts.length, 0);
 });
 
-test('exhausting all candidates reports the full path even below the attempt cap', async t => {
+test('exhausting all candidates keeps the full path in management logs even below the attempt cap', async t => {
   const { request, dispatched } = await setup(t, () => Response.json({ error: {} }, { status: 503 }));
   await request('/api/gateway/auto-models', group());
   const result = await request('/v1/chat/completions', message);
   assert.equal(result.data.error.code, 'auto_models_exhausted');
   assert.deepEqual(dispatched, ['a', 'b', 'c']);
-  assert.equal(result.data.error.attempts.length, 3);
+  assert.equal(result.data.error.attempts, undefined);
+  assert.equal((await request('/api/gateway/usage')).data.records[0].routeAttempts.length, 3);
 });
 
 test('editing a group changes new requests without changing an in-flight configuration', async t => {
@@ -391,7 +416,7 @@ test('Qoder 10605 switches platforms and cools the regional model across account
   const direct = await request('/v1/chat/completions', { ...message, model: targets[0].model });
   assert.equal(direct.status, 429);
   assert.equal(direct.headers['retry-after'], '30');
-  assert.equal(direct.data.error.code, 'qoder_resource_limit');
+  assert.equal(direct.data.error.code, 'klee_rate_limited');
   limited = false;
   now += 29999;
   assert.equal((await request('/v1/chat/completions', message)).data.choices[0].message.content, 'Trae fallback');
@@ -507,7 +532,7 @@ test('Trae 4011 switches platforms and cools only the matching account across mo
   assert.equal(status.accounts.find(a=>a.platform==='workbuddy').cooldownUntil,undefined);
   const limited=await request('/v1/responses',{model:'Klee/second',input:'hello',stream:true});
   assert.equal(limited.status,429,limited.text);
-  assert.equal(limited.data.error.code,'trae_rate_limited');
+  assert.equal(limited.data.error.code,'klee_rate_limited');
   assert.ok(+limited.headers['retry-after']>0 && +limited.headers['retry-after']<=45);
   assert.equal(calls.length,2);
 });
@@ -520,7 +545,7 @@ test('Trae 4011 after visible output never replays and the next request uses ano
   },{poolAccounts:[source('cn','one'),source('cn','two')]});
   const first=await request('/v1/chat/completions',{...sharedRequest,stream:true});
   assert.match(first.text,/visible/);
-  assert.match(first.text,/trae_rate_limited/);
+  assert.match(first.text,/klee_rate_limited/);
   assert.equal(seen.length,1);
   assert.equal((await request('/v1/chat/completions',sharedRequest)).status,200);
   assert.deepEqual(seen,['one','two']);
@@ -532,7 +557,7 @@ test('automatic groups skip other models on the same limited Trae account and pr
   for(const stream of [false,true]){
     const reply=await request('/v1/chat/completions',{...message,stream});
     assert.equal(reply.status,429,reply.text);
-    assert.equal(reply.data.error.code,'trae_rate_limited');
+    assert.equal(reply.data.error.code,'klee_rate_limited');
     assert.ok(+reply.headers['retry-after']>0);
   }
   assert.deepEqual(dispatched,['a']);
@@ -568,11 +593,19 @@ test('Trae SSE 4011 is shared between direct chat and the account pool and expir
     req.on('error',reject);req.end(JSON.stringify(body));
   });
   const body={model:'a',messages:message.messages,stream:true};
+  const catalog=await send('/v1/models');
+  assert.equal(catalog.status,200);
+  assert.equal(JSON.parse(catalog.text).data[0].owned_by,'klee');
+  assert.doesNotMatch(catalog.text,/platform|trae|fixture|uid|region/i);
+  assert.equal(JSON.parse((await send('/api/models')).text).platform,'trae');
   const first=await send('/api/pool/chat/completions',{uid:'fixture',request:body});
   assert.equal(first.status,429,first.text);
   assert.equal(first.headers['retry-after'],'60');
   assert.doesNotMatch(first.text,/private/);
-  assert.equal((await send('/v1/chat/completions',body)).status,429);
+  const direct = await send('/v1/chat/completions',body);
+  assert.equal(direct.status,429);
+  assert.equal(JSON.parse(direct.text).error.code,'klee_rate_limited');
+  assert.doesNotMatch(direct.text,/trae|4011/i);
   assert.equal(calls,1);
   const until=JSON.parse((await send('/api/pool')).text).accounts[0].cooldownUntil;
   assert.ok(until>Date.now());

@@ -41,7 +41,8 @@ test('gateway aggregates same-name sources, honors preferences and rejects legac
   });
   const models = (await request('/v1/models')).data.data;
   assert.deepEqual(models.map(m => m.id).sort(), ['Klee/shared', 'Klee/vendor/shared', 'modern']);
-  const shared = models.find(m => m.id === 'Klee/shared');
+  assert.doesNotMatch(JSON.stringify(models), /platform|region|account|trae|workbuddy|qoder|codex/i);
+  const shared = (await request('/api/gateway/status')).data.models.find(m => m.id === 'Klee/shared');
   assert.equal(shared.availableAccounts, 7);
   assert.deepEqual(shared.platforms.sort(), ['codex', 'qoder', 'trae', 'workbuddy']);
   const chat = model => request('/v1/chat/completions', { model, messages: [{ role: 'user', content: 'test' }] });
@@ -99,7 +100,7 @@ test('gateway aggregates same-name sources, honors preferences and rejects legac
   assert.equal((await chat('Klee/shared')).status, 200);
   assert.deepEqual(sent.slice(start).map(row => row[0]), ['qoder','qoder','workbuddy']);
   assert.notEqual(sent[start][1], sent[start+1][1], 'A regional cooldown must leave the other region available');
-  const remaining = (await request('/v1/models')).data.data.find(m => m.id === 'Klee/shared');
+  const remaining = (await request('/api/gateway/status')).data.models.find(m => m.id === 'Klee/shared');
   assert.deepEqual(remaining.platforms.sort(), ['codex', 'workbuddy']);
   assert.equal((await chat('Klee/shared')).status, 200);
   assert.equal(sent.at(-1)[0], 'workbuddy');

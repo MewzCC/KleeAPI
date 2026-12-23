@@ -2,6 +2,7 @@ import { capabilities, selectModels } from "./model-capabilities.mjs";
 import { isAdminPage, serveFrontend } from "./web.mjs";
 import { localKey } from "./local-key.mjs";
 import { createAdminAuth } from "./admin-auth.mjs";
+import { clientError, clientModel } from "./public-api.mjs";
 import { gatewayNetwork, allowsExtensionOrigin } from "./network.mjs";
 import { readOnboarding, saveOnboarding } from "./onboarding.mjs";
 import { createServer } from "node:http";
@@ -826,7 +827,7 @@ export async function createService({
   }
 
   const server = createServer(async (req, res) => {
-    let poolRequest = false;
+    let poolRequest = false, external = false;
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
     try {
@@ -835,6 +836,7 @@ export async function createService({
         throw new ApiError("无效的本机 Host", 400);
       const url = new URL(req.url, "http://127.0.0.1:" + port),
         path = url.pathname;
+      external = path.startsWith('/v1/');
       if (req.headers.origin) {
         if (
           !origins.has(req.headers.origin) &&
@@ -1073,6 +1075,7 @@ export async function createService({
             format: adapter.streamFormat,
             platform,
             reportToolProgress: input.toolProgress === true,
+            internal: true,
             onRateLimit: () => pool.limitChat(input.uid),
             signal: controller.signal,
             finalizeUsage: result.finalizeUsage,
@@ -1085,15 +1088,16 @@ export async function createService({
           result?.release();
         }
       }
-      if (req.method === "GET" && path === "/v1/models") {
+      if (req.method === "GET" && ["/v1/models","/api/models"].includes(path)) {
         const catalog = await models(url.searchParams.get("refresh") === "1");
         const rows = catalog.data.map((model) => ({
           ...model,
           ...capabilities(model),
         }));
+        if (!external) return json(res, 200, {...catalog, data:rows});
         return json(res, 200, {
-          ...catalog,
-          data: selectModels(rows, url.searchParams),
+          object: "list",
+          data: selectModels(rows, url.searchParams).map(clientModel),
         });
       }
       if (req.method === "GET" && path === "/api/monitor")
@@ -1244,6 +1248,10 @@ export async function createService({
     } catch (error) {
       if (!res.headersSent && !res.destroyed && error.code === "trae_rate_limited")
         res.setHeader("Retry-After", error.retryAfterSeconds);
+      if (external && !res.headersSent && !res.destroyed) {
+        const safe = error instanceof ApiError ? error : new ApiError('Klee 请求失败', 500, 'internal_error');
+        return json(res, safe.status, {error:{...clientError(safe), ...(safe.retryable ? {retryable:true} : {})}});
+      }
       if (!res.headersSent && !res.destroyed)
         json(res, Number.isInteger(error.status) ? error.status : 500, {
           error: {
