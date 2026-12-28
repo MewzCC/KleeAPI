@@ -64,6 +64,21 @@ test('a usage-only response is not a final answer',async()=>{
   await assert.rejects(relayCompletion(response,{}, {format:'solo'}),{code:'empty_model_answer'});
 });
 
+test('Solo accepts data-only frames and finish reasons used by newer upstream versions',async()=>{
+  const frames=[
+    {response:'hello'},
+    {prompt_tokens:4,completion_tokens:1,total_tokens:5},
+    {finish_reason:'stop'},
+  ].map(data=>'data: '+JSON.stringify(data)+'\n\n').join('');
+  const response=new Response(frames,{headers:{'content-type':'text/event-stream'}});
+  let output='';
+  const res={headersSent:false,destroyed:false,writeHead(){this.headersSent=true;},write(value){output+=value;return true;},end(value=''){output+=value;}};
+  await relayCompletion(response,res,{model:'demo',format:'solo',platform:'trae'});
+  const result=JSON.parse(output);
+  assert.equal(result.choices[0].message.content,'hello');
+  assert.equal(result.usage.total_tokens,5);
+});
+
 async function soloUsage(events, stream) {
   let output = '';
   events = [['output',{response:'ok'}], ...events];

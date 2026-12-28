@@ -163,9 +163,13 @@ Authorization: Bearer klee-YOUR_API_KEY
 
 切换时，网关把当前请求中的完整 `messages` 和工具定义交给下一个候选，包括历史消息、工具调用和工具结果。客户端在每一轮都要发送希望模型看到的历史。各平台会按自身协议适配这些输入，原平台的会话 ID、缓存和内部状态无法迁移。新候选仍受自身模型的上下文容量和平台接入权限限制。
 
-Trae 对话返回 `4011` 时，KleeAPI 将该账号的所有对话模型冷却 60 秒，保留余额和登录状态。该时长是本地重试策略，实际恢复时间由上游决定。统一网关在输出前尝试其他可用账号、同名渠道或自动组候选。没有可用替代来源时，接口返回 HTTP 429、错误码 `klee_rate_limited` 和以秒为单位的 `Retry-After`。已开始输出的请求通过流事件报告错误，不会重发。Trae 直连使用当前账号，也遵守冷却时间。
+Trae CN 的 `deepseek-v4.1-flash-1214` 默认使用 v5 远程分组，设置 `TRAE_PREFER_V3=1` 并重启可切回 Agent v3。其他已适配 v5 的模型见 [routes.mjs](../klee-api/Klee-trae-web/routes.mjs)。设置 `TRAE_V5_DISABLE=1` 后，1214 使用 v3，其他模型使用 SOLO；同时禁用 `TRAE_AGENT_V3_DISABLE=1` 时全部使用 SOLO。若上游返回 1005 且附带套餐编号，内部记录 `trae_1005`。没有可用同名来源时返回 HTTP 403 `klee_model_unavailable`。原生通道支持文本、历史和客户端函数工具，按请求重放历史，不执行本地工具。暂不支持图片上传，不能保证采样与输出长度参数生效。
 
-在统一网关的号池中可查看剩余冷却秒数。`/api/gateway/status` 和 Trae 的 `/api/pool` 在冷却期间提供账号字段 `cooldownUntil`（Unix 毫秒时间戳）。冷却保存在进程内，到期后账号重新参与调度。上游仍限流时会再次冷却。
+原生 Agent v3 收到明确的 `4011`，且没有 Retry-After、正文、推理或工具输出时，同账号换会话重试一次。v5 不做此重试。原生通道最终限流优先遵循 Retry-After，缺失时默认冷却 60 秒。已有更长的账号冷却不会缩短。
+
+Trae 旧 SOLO 对话接口返回 `4011` 时，[官方错误码说明](https://docs.trae.cn/ide_error-codes)将其归为当日 AI 问答用量达到上限。积分余额不代表此接口仍有问答次数。KleeAPI 优先采用上游 `Retry-After`，缺失时按北京时间次日零点安排下次重试，实际恢复时间由上游决定。同账号同协议的冷却跨模型、跨重启生效，旧版冷却记录按 SOLO 读取，保留余额和登录状态。统一网关在输出前尝试其他可用账号、同名渠道或自动组候选。没有可用替代来源时，接口返回 HTTP 429、错误码 `klee_rate_limited` 和以秒为单位的 `Retry-After`。已开始输出的请求通过流事件报告错误，不会重发。Trae 直连使用当前账号，也遵守冷却时间。
+
+HTTP 200 事件流与非 2xx JSON 响应均按结构化错误码判断。普通 HTTP 403 或消息中出现的数字不会触发 4011 冷却。跨日后再次收到 4011 时重新计算冷却，零点不保证恢复。账号冷却截止时间保存在本机。`/api/gateway/status` 和 Trae 的 `/api/pool` 通过账号字段 `cooldowns` 分别报告 `solo`、`v3`、`v5` 的冷却截止时间（Unix 毫秒）。仅在该账号的全部已列出模型都受限时提供 `cooldownUntil`，取最早到期时间。
 
 Qoder 返回资源限制 `10605` 时，网关将同一地区的该模型冷却 30 秒，并尝试其他可用候选。冷却期间没有其他可用来源时，直接请求该模型会收到 HTTP 429 和 `Retry-After`。WorkBuddy 返回渠道拒绝 `11128` 时，统一网关会显示具体原因，自动模型组可继续切换。国际版对话要求完整的 `X-Conversation-ID`、`X-Conversation-Request-ID` 和 `X-Conversation-Message-ID`；适配器会为每次独立调用生成这些标识，避免缺失会话元数据导致全部模型报 `11128`。升级后重启本地服务，再重新检测此前失败的模型；此类错误不代表账号失效，不应据此清空账号或重复登录。
 
@@ -418,3 +422,26 @@ New API 元数据按模型系列填写厂商，先匹配模型 ID 的最后一�
 2. 解压后仅将包内的 api 目录放在 New API 可访问的内网静态站点。确认站点根地址下 `/api/i18n/zh/newapi/models.json` 和 `vendors.json` 可读取。不要公开项目目录。
 3. 在下游将 `SYNC_UPSTREAM_BASE` 临时设为站点根地址，重启下游，在模型管理中预览并仅选择需要的 Klee 条目和字段。保留本地自定义字段，完成后可恢复原同步源。所有语言路径使用相同的厂商和标签。
 4. [渠道拉取](https://github.com/QuantumNous/new-api/blob/main/controller/channel_upstream_update.go) 仍使用网关地址和密钥。[元数据同步](https://github.com/QuantumNous/new-api/blob/main/controller/model_sync.go) 用于补充标签、描述、厂商和端点，无法代替渠道配置、定价或控制 New API 自行推断的默认端点。
+
+## 本机桌面对话联调
+
+仅在可信的单用户电脑上运行。此功能需要有人启动桌面会话，只接收本机测试请求。请勿把公网流量、其他用户的消息或敏感数据交给有系统工具权限的智能体。每个独立会话仅处理一个可信对话，切换用户或上下文时新建会话。
+
+1. 启动本机服务。在桌面客户端添加名为 klee-local 的 stdio MCP 服务，命令为 Node 可执行文件绝对路径，唯一参数为仓库中 scripts/desktop-mcp.mjs 的绝对路径。新建无项目任务，选择对应模型，仅启用 klee_take 与 klee_submit。
+2. 在仓库根目录运行以下命令。先核对账号序号和剩余积分，将示例中的 1 改为目标账号序号。桌面账号和模型需人工核对，MCP 无法锁定桌面登录身份。
+
+```powershell
+node scripts/desktop-session.mjs list
+node scripts/desktop-session.mjs start 1 deepseek-v4.1-flash deepseek-v4.1-flash-1214 lite
+node scripts/desktop-check.mjs
+```
+
+3. 测试启动后 60 秒内向桌面任务发送以下指令。检查脚本会生成随机标记，验证 Chat 多轮上下文、一次客户端函数调用、结果回填与 Responses 结束事件。
+
+> 只用 klee_take 与 klee_submit 连续领取和提交四个任务。禁止其他工具、文件和命令。按 messages 作答，用原 id 提交 text 或 name 和 arguments（JSON 字符串）。函数由客户端执行，使用 tool 返回值作答。每次 delivered 后继续，四轮后停止，idle 时停止。
+
+4. 结束后运行 `node scripts/desktop-session.mjs stop` 撤销临时凭据。会话有效期 30 分钟，到期后仍需 stop 清理文件。请勿共享 Gateway-Chat/data/Gateway/desktop-session.json。
+
+默认 lite 仅在指定账号明确限流时交给桌面端，60 秒未领取则返回 429。将最后一个启动参数改为 desktop 可先等桌面端领取，60 秒无人领取再试普通接口。领取后不自动重发，以免重复执行工具。桌面端不会被 API 自动唤醒。
+
+专用请求使用本机网关、会话文件内的 client Bearer 凭据、请求头 `X-Klee-Desktop: 1` 和模型 `auto/desktop`。支持 /v1/models、/v1/chat/completions 和 /v1/responses。仅适合单个在途桌面任务、64 KiB 以内的文本请求和单次函数调用，客户端须传回完整历史并校验工具参数。桌面端一次提交完整答案，网关随后封装 SSE，不提供逐 token 推送。普通网关密钥不参与该联调。

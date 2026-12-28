@@ -6,7 +6,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { ApiError, json, upstreamErrorDetail } from "./http.mjs";
 import { createResponsesOutput } from "./responses.mjs";
-import { isTraeLimit, traeLimitError } from "./trae-rate-limit.mjs";
+import { isTraeLimit, traeLimitError, traeRetryMs } from "./trae-rate-limit.mjs";
 import { clientError, clientFrame, cleanMetadata } from "./public-api.mjs";
 
 export const qoderResourceLimitError = () =>
@@ -272,8 +272,8 @@ export async function relayCompletion(
   const guard = completionGuard(diagnostics);
   const checkRateLimit = data => {
     if (isTraeLimit(platform, data)) {
-      onRateLimit?.();
-      throw traeLimitError();
+      const delay = traeRetryMs(response.headers.get("retry-after"));
+      throw traeLimitError(onRateLimit?.(delay) ?? delay);
     }
   };
   const send = (value) => write(res, value, signal);
@@ -282,7 +282,7 @@ export async function relayCompletion(
       ? createResponsesOutput(res, { model, stream, signal, namespaces })
       : null;
   if (!response.ok) {
-    const detail = await upstreamErrorDetail(response);
+    const detail = await upstreamErrorDetail(response, checkRateLimit);
     throw new ApiError(
       "上游返回 HTTP " + response.status,
       response.status,
@@ -412,23 +412,29 @@ export async function relayCompletion(
       } catch {
         throw new ApiError("上游流格式无效", 502);
       }
+      // SOLO 会发送 progress_notice 等 JSON 标量帧，只处理结构化事件。
+      if (format === "solo" && (!data || typeof data !== "object" || Array.isArray(data))) continue;
       if (platform === "qoder" && data.error?.code === "qoder_resource_limit")
         throw qoderResourceLimitError();
       checkRateLimit(data);
       if (event.event === "error" || data.error) throw streamError(data);
       let delta = {};
       if (format === "solo") {
+        const code = data.code ?? data.Code;
+        if (code != null && String(code) !== "0")
+          throw new ApiError("上游拒绝了对话请求", 502, "upstream_chat_error");
         // 计费可位于结束帧或独立元数据帧；不能只读取 token_usage。
         usage = mergeCompletionUsage(usage, data);
-        if (event.event === "output") {
+        // 部分版本省略 event 字段，按 SOLO 数据字段识别输出帧。
+        if (event.event === "output" || data.response != null || data.reasoning_content != null || data.tool_calls != null) {
           if (typeof data.response === "string") delta.content = data.response;
           if (typeof data.reasoning_content === "string")
             delta.reasoning_content = data.reasoning_content;
           if (data.tool_calls) delta.tool_calls = toolDelta(data.tool_calls);
         }
-        if (event.event === "token_usage")
+        if (event.event === "token_usage" || data.prompt_tokens != null || data.total_tokens != null)
           usage = mergeCompletionUsage(usage, { usage: data.usage ?? data });
-        if (event.event === "done") {
+        if (event.event === "done" || data.finish_reason) {
           finish = data.finish_reason || "stop";
           terminal = true;
         }

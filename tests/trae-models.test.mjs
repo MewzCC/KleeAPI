@@ -20,6 +20,40 @@ test('Trae adapts consecutive Codex turns without merging attachments or tool re
   assert.deepEqual(messages,original);
 });
 
+test('Trae builds stable SOLO sessions, official device headers and model-specific requests',async t=>{
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async(target,init)=>{
+    calls.push({target:String(target),headers:init.headers,body:JSON.parse(init.body)});
+    return new Response('',{headers:{'content-type':'text/event-stream'}});
+  });
+  const account={uid:'fixture-user',accessToken:'fixture-token',deviceId:'legacy-device',machineId:'legacy-machine'};
+  const messages=[
+    {role:'user',content:'Find the value'},
+    {role:'assistant',content:null,tool_calls:[{id:'call_1',type:'function',function:{name:'lookup',arguments:'{"key":"a"}'}}]},
+    {role:'tool',tool_call_id:'call_1',content:'42'},
+  ];
+  const request={model:'qwen3.8-flash',messages,session_id:'client-session',max_tokens:2048,
+    tools:[{type:'function',function:{name:'lookup',parameters:{type:'object',properties:{key:{type:'string'}}}}}]};
+  const original=structuredClone(request);
+  await trae.chat(account,request);
+  await trae.chat(account,request);
+  assert.deepEqual(request,original);
+  assert.equal(new URL(calls[0].target).pathname,'/api/agent/v3/llm_utils_chat');
+  assert.match(calls[0].headers['X-Device-Id'],/^\d{15}$/);
+  assert.match(calls[0].headers['X-Machine-Id'],/^[a-f0-9]{64}$/);
+  assert.notEqual(calls[0].headers['X-Request-Id'],calls[1].headers['X-Request-Id']);
+  assert.equal(calls[0].body.function,'solo_agent_remote');
+  assert.equal(calls[0].body.config_name,'qwen3.8-flash');
+  assert.equal(calls[0].body.session_id,calls[1].body.session_id);
+  assert.notEqual(calls[0].body.request_id,calls[1].body.request_id);
+  assert.equal(calls[0].body.messages[2].name,'lookup');
+  assert.equal(typeof calls[0].body.tools[0].function.parameters,'string');
+
+  await trae.chat(account,{model:'glm-5.2',messages:[{role:'user',content:'hello'}]});
+  assert.equal(calls[2].body.function,'solo_work_lite');
+  assert.equal(calls[2].body.config_name,'glm-5.2');
+});
+
 test('Trae lists native models once and excludes custom templates, BYOK models and gateway references',async t=>{
   const rows=[
     {config_name:'deepseek-v4.1-flash',display_config:{display_name:'DeepSeek',is_custom_model:false},max_input_tokens:128000,config_switch:true},

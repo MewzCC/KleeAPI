@@ -1,8 +1,9 @@
 import { modelHints } from '../app/model-capabilities.mjs';
-import {randomBytes, createHash, generateKeyPairSync, createPrivateKey, createPublicKey, sign} from 'node:crypto';
+import {randomBytes, randomUUID, createHash, generateKeyPairSync, createPrivateKey, createPublicKey, sign} from 'node:crypto';
 import {requestJSON, upstreamFetch, ApiError} from '../app/http.mjs';
 import {ugDeviceContext, localDeviceContext, syncDevice} from './device.mjs';
 import {isUpstreamModelId} from '../app/gateway-models.mjs';
+import {nativeChat, nativeRoute} from './agent.mjs';
 
 const AGENT = 'https://trae-api-cn.mchost.guru';
 const OAUTH = 'https://api.trae.com.cn';
@@ -11,7 +12,9 @@ const CLIENT_ID = 'en1oxy7wnw8j9n';
 const DEVICE_CLIENT_ID = 'ono9krqynydwx5';
 const DEVICE_EXCHANGE = '/trae/api/v3/oauth/ExchangeToken';
 const DEVICE_VERSION = '3.3.100';
-const VERSION = '0.1.52';
+const VERSION = '0.1.61';
+const SOLO_AGENT_ONLY = new Set(['Doubao-Seed-Code', 'qwen3.8-flash', 'deepseek-v4.1-flash-1214']);
+const SOLO_NO_CONFIG_NAME = new Set(['deepseek-v4.1-flash-1214']);
 const oauthHeaders = {'Content-Type':'application/json', Accept:'application/json', 'User-Agent':`Trae/${VERSION}`};
 const text = value => value == null ? '' : String(value);
 const milliseconds = value => {
@@ -151,6 +154,28 @@ function headers(account, kind = 'solo', stream = false) {
   return h;
 }
 
+/** SOLO 数据面要求 15 位设备号和 64 位十六进制机器号；不改写账号的 OAuth 设备绑定。 */
+function chatDevice(account) {
+  const uid = text(account.uid).trim();
+  let deviceId = text(account.deviceId).trim();
+  if (!/^\d{15}$/.test(deviceId)) {
+    const digest = createHash('sha256').update(`trae-cn-device\0${deviceId}\0${uid}`).digest('hex');
+    deviceId = String(100000000000000n + BigInt('0x' + digest.slice(0, 30)) % 900000000000000n);
+  }
+  let machineId = text(account.machineId).trim();
+  if (!/^[a-f0-9]{64}$/i.test(machineId)) machineId = createHash('sha256').update(`trae-cn-machine\0${machineId}\0${uid}`).digest('hex');
+  return {deviceId, machineId:machineId.toLowerCase()};
+}
+
+function chatHeaders(account) {
+  const h = headers(account, 'solo', true);
+  const device = chatDevice(account);
+  h['X-Device-Id'] = device.deviceId;
+  h['X-Machine-Id'] = device.machineId;
+  h['X-Request-Id'] = randomUUID();
+  return h;
+}
+
 async function post(host, path, account, body = {}, kind = 'solo', signal) {
   const h = headers(account, kind);
   if (kind === 'ug') {
@@ -223,6 +248,24 @@ async function models(account, { signal } = {}) {
     return item;
   });
   if (!result.length) throw new ApiError('Trae 模型目录为空', 502);
+  if (account.uid) {
+    try {
+      const remote = checked(await requestJSON(AGENT+'/api/remote/v1/models?functions=solo_agent_remote,solo_work_remote',
+        {headers:headers(account),signal,timeout:8000}));
+      for (const group of remote.data?.list ?? []) {
+        if (!['solo_agent_remote','solo_work_remote'].includes(group.function)) continue;
+        for (const row of group.models ?? []) {
+          const id = row?.name;
+          if (seen.has(id) || !nativeRoute(id) || row.is_custom_model || row.config_switch===false || row.is_invisible_to_user) continue;
+          seen.add(id);
+          result.push({id,name:row.display_name || id});
+        }
+      }
+    } catch (error) {
+      if (signal?.aborted || error.status===401 || error.status===429) throw error;
+      // 可选远程目录暂不可用时保留基础目录。
+    }
+  }
   return result;
 }
 
@@ -365,14 +408,51 @@ function soloMessages(messages) {
   return result;
 }
 
+function firstUserBasis(messages) {
+  for (const message of messages) {
+    if (message?.role !== 'user') continue;
+    if (typeof message.content === 'string' && message.content.trim()) return message.content.trim();
+    if (!Array.isArray(message.content)) continue;
+    const parts = message.content.map(part => {
+      if (typeof part === 'string') return part;
+      if (!part || typeof part !== 'object') return '';
+      if (typeof part.text === 'string') return part.text;
+      const image = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
+      return typeof image === 'string' ? '[image:' + createHash('sha256').update(image).digest('hex').slice(0, 16) + ']' : '';
+    }).filter(Boolean).join('\n').trim();
+    if (parts) return parts;
+  }
+  return JSON.stringify(messages.slice(0, 1));
+}
+
+function stableUUID(value) {
+  const bytes = createHash('sha256').update(value).digest().subarray(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
+}
+
+function soloSession(account, body, messages) {
+  const explicit = [body.session_id, body.conversation_id, body.conversation?.id, body.metadata?.session_id]
+    .find(value => typeof value === 'string' && value.trim());
+  const basis = explicit ? `session|${explicit.trim()}` : `first|${firstUserBasis(messages)}`;
+  return stableUUID(`trae-solo|${text(account.uid)}|${basis}`);
+}
+
+function soloTools(tools) {
+  if (!Array.isArray(tools)) return [];
+  return tools.filter(tool => tool?.function && typeof tool.function.name === 'string' && tool.function.name.trim()).map(tool => {
+    const result = structuredClone(tool);
+    if (result.function.parameters && typeof result.function.parameters === 'object') result.function.parameters = JSON.stringify(result.function.parameters);
+    return result;
+  });
+}
+
 /** 保留历史内容与工具结果，将 OpenAI 请求转成 SOLO 所需的内容数组。 */
 async function chat(account, body, {signal} = {}) {
-  const payload = structuredClone(body);
-  payload.model = text(body.model).trim() || 'glm-5.2';
-  payload.config_name = payload.model;
-  payload.function = 'solo_work_lite';
-  payload.stream = true;
-  payload.messages = soloMessages(payload.messages || []).map(message => {
+  const model = text(body.model).trim() || 'glm-5.2';
+  const messages = soloMessages(structuredClone(body.messages || [])).map(message => {
     if (typeof message.content === 'string') message.content = [{type:'text', text:message.content}];
     if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
       message.tool_calls = message.tool_calls.map(call => {
@@ -383,21 +463,33 @@ async function chat(account, body, {signal} = {}) {
     }
     return message;
   });
-  let choice = payload.tool_choice;
-  if (choice && typeof choice === 'object') choice = choice.type === 'function' ? choice.function?.name || choice.name || 'auto' : choice.type;
-  if (typeof choice === 'string' && choice.toLowerCase().trim() === 'none') {
-    delete payload.tools; delete payload.functions; delete payload.tool_choice;
-  } else if (typeof choice === 'string') payload.tool_choice = choice;
-  else delete payload.tool_choice;
-  if (Array.isArray(payload.tools)) {
-    payload.tools = payload.tools.filter(tool => tool?.function).map(tool => {
-      if (tool.function.parameters && typeof tool.function.parameters === 'object') tool.function.parameters = JSON.stringify(tool.function.parameters);
-      return tool;
-    });
-    if (!payload.tools.length) delete payload.tools;
+  const names = new Map();
+  for (const message of messages) if (message.role === 'assistant') for (const call of message.tool_calls || []) {
+    if (call.id && call.function_call?.name) names.set(call.id, call.function_call.name);
   }
+  for (const message of messages) if (message.role === 'tool' && message.tool_call_id && !message.name && names.has(message.tool_call_id)) message.name = names.get(message.tool_call_id);
+  if (!messages.length) throw new ApiError('Trae 对话消息不能为空', 400, 'invalid_request');
+  const rawMax = body.max_tokens ?? body.max_completion_tokens ?? 1000000;
+  const maxTokens = Number(rawMax);
+  if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0) throw new ApiError('max_tokens 必须是正整数', 400, 'invalid_request');
+  const payload = {
+    messages,
+    function:SOLO_AGENT_ONLY.has(model) ? 'solo_agent_remote' : 'solo_work_lite',
+    stream:true,
+    model,
+    max_tokens:maxTokens,
+    session_id:soloSession(account, body, messages),
+    request_id:randomUUID(),
+  };
+  if (!SOLO_NO_CONFIG_NAME.has(model)) payload.config_name = model;
+  const choice = typeof body.tool_choice === 'string' ? body.tool_choice.toLowerCase().trim() : body.tool_choice?.type;
+  const tools = choice === 'none' ? [] : soloTools(body.tools);
+  if (tools.length) payload.tools = tools;
+  const route = nativeRoute(model);
+  if (route) return nativeChat(route,payload,chatHeaders(account),signal);
+  for (const field of ['temperature','top_p','frequency_penalty','presence_penalty','stop']) if (body[field] !== undefined) payload[field] = body[field];
   return upstreamFetch(AGENT + '/api/agent/v3/llm_utils_chat', {
-    method:'POST', headers:headers(account, 'solo', true), body:JSON.stringify(payload), signal,
+    method:'POST', headers:chatHeaders(account), body:JSON.stringify(payload), signal,
   });
 }
 

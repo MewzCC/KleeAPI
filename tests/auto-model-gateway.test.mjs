@@ -516,12 +516,25 @@ test('disconnect after first output still cancels the active model', async t => 
 const source = (region, uid = region) => ({ uid, region, enabled: true, status: 'ready', remaining: 100, models: [{ id: 'shared' }] });
 const sharedRequest = { ...message, model: 'Klee/shared' };
 
+test('Trae cooldown only blocks models using the affected protocol',async t=>{
+  const account={...source('cn','one'),models:['a','b','minimax-m4','deepseek-v4.1-flash-1214'].map(id=>({id}))};
+  const {request}=await setup(t,(_,init)=>{
+    const {model}=JSON.parse(init.body).request;
+    if(model==='a')return Response.json({error:{code:'trae_rate_limited'}},{status:429});
+    return completion('ok');
+  },{poolAccounts:[account],workbuddyAccounts:[]});
+  const send=id=>request('/v1/chat/completions',{...message,model:'Klee/'+id});
+  assert.equal((await send('a')).status,429);
+  assert.equal((await send('b')).status,429);
+  for(const id of ['minimax-m4','deepseek-v4.1-flash-1214'])assert.equal((await send(id)).status,200);
+});
+
 test('Trae 4011 switches platforms and cools only the matching account across models',async t=>{
   const calls=[];
   const a={...source('cn','same'),models:[{id:'shared'},{id:'second'}]};
   const {request}=await setup(t,(_,init)=>{
     calls.push(JSON.parse(init.body).uid);
-    return calls.length===1?Response.json({error:{code:'trae_rate_limited'}},{status:429,headers:{'Retry-After':'45'}}):completion('ok');
+    return calls.length===1?Response.json({error:{code:'trae_rate_limited'}},{status:429,headers:{'Retry-After':'7200'}}):completion('ok');
   },{poolAccounts:[a],workbuddyAccounts:[source('cn','same')]});
   await request('/api/gateway/model-health',{defaultPlatform:'trae'},'PATCH');
   const reply=await request('/v1/chat/completions',sharedRequest);
@@ -533,7 +546,7 @@ test('Trae 4011 switches platforms and cools only the matching account across mo
   const limited=await request('/v1/responses',{model:'Klee/second',input:'hello',stream:true});
   assert.equal(limited.status,429,limited.text);
   assert.equal(limited.data.error.code,'klee_rate_limited');
-  assert.ok(+limited.headers['retry-after']>0 && +limited.headers['retry-after']<=45);
+  assert.ok(+limited.headers['retry-after']>7100 && +limited.headers['retry-after']<=7200);
   assert.equal(calls.length,2);
 });
 
@@ -573,14 +586,18 @@ test('Trae tool progress before a 4011 allows failover without publishing partia
   assert.equal(dispatched.length,2);
 });
 
-test('Trae SSE 4011 is shared between direct chat and the account pool and expires',async t=>{
+for (const [transport,limited] of [
+  ['SSE',()=>stream('event: error\ndata: {"code":4011,"message":"private"}\n\n')],
+  ['HTTP 403 JSON',()=>Response.json({code:4011,message:'private'},{status:403})],
+  ['HTTP 429 nested JSON',()=>Response.json({error:{code:'4011',message:'private'}},{status:429})],
+]) test('Trae '+transport+' 4011 is shared between direct chat and the account pool and expires',async t=>{
   const base=await mkdtemp(join(tmpdir(),'klee-4011-'));
-  let now=Date.now();
+  let now=Date.parse('2026-12-23T17:45:00+08:00');
   t.mock.method(Date,'now',()=>now);
   let calls=0;
   const service=await createService({platform:'trae',base,callback:false,protectKey:false,adapter:{
     normalize:data=>data,models:async()=>[{id:'a'}],quota:async()=>({remaining:100}),streamFormat:'solo',
-    chat:async()=>++calls===1?stream('event: error\ndata: {"code":4011,"message":"private"}\n\n'):completion('ok'),
+    chat:async()=>++calls===1?limited():completion('ok'),
   }});
   t.after(async()=>{await service.close();await rm(base,{recursive:true,force:true});});
   await service.store.save({uid:'fixture',accessToken:'fixture',region:'cn'},true);
@@ -600,7 +617,9 @@ test('Trae SSE 4011 is shared between direct chat and the account pool and expir
   assert.equal(JSON.parse((await send('/api/models')).text).platform,'trae');
   const first=await send('/api/pool/chat/completions',{uid:'fixture',request:body});
   assert.equal(first.status,429,first.text);
-  assert.equal(first.headers['retry-after'],'60');
+  assert.equal(JSON.parse(first.text).error.code,'trae_rate_limited');
+  assert.equal(first.headers['retry-after'],'22500');
+  now+=61000;
   assert.doesNotMatch(first.text,/private/);
   const direct = await send('/v1/chat/completions',body);
   assert.equal(direct.status,429);
@@ -608,7 +627,7 @@ test('Trae SSE 4011 is shared between direct chat and the account pool and expir
   assert.doesNotMatch(direct.text,/trae|4011/i);
   assert.equal(calls,1);
   const until=JSON.parse((await send('/api/pool')).text).accounts[0].cooldownUntil;
-  assert.ok(until>Date.now());
+  assert.equal(until,Date.parse('2026-12-24T00:00:00+08:00'));
   now=until+1;
   assert.equal((await send('/v1/chat/completions',body)).status,200);
   assert.equal(calls,2);

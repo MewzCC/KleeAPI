@@ -92,6 +92,7 @@ export async function createService({
   const renewedShortTokens = new Map();
   const pool = createPool({
     platform,
+    chatLimitFile: join(dir, 'chat-cooldowns.json'),
     store,
     adapter,
     fresh,
@@ -1076,7 +1077,7 @@ export async function createService({
             platform,
             reportToolProgress: input.toolProgress === true,
             internal: true,
-            onRateLimit: () => pool.limitChat(input.uid),
+            onRateLimit: delay => pool.limitChat(input.uid, delay, body.model),
             signal: controller.signal,
             finalizeUsage: result.finalizeUsage,
             onProgress: watch.progress,
@@ -1215,7 +1216,7 @@ export async function createService({
         });
         try {
           const account = await fresh(store.selected());
-          pool.checkChat(account.uid);
+          pool.checkChat(account.uid, body.model);
           const response = await adapter.chat(account, body, {
               signal: controller.signal,
               responses: platform === "workbuddy" && responses,
@@ -1230,7 +1231,7 @@ export async function createService({
               signal: controller.signal,
               onProgress: watch.progress,
               namespaces: body[toolNamespaces],
-              onRateLimit: () => pool.limitChat(account.uid),
+              onRateLimit: delay => pool.limitChat(account.uid, delay, body.model),
               responseFormat: responses ? "responses" : "chat",
             });
           } catch (error) {

@@ -1,0 +1,202 @@
+import {createCipheriv, randomBytes, randomUUID} from 'node:crypto';
+import {ApiError, upstreamFetch, upstreamErrorDetail} from '../app/http.mjs';
+import {parseEvents} from '../app/stream.mjs';
+import {isTraeLimit} from '../app/trae-rate-limit.mjs';
+import {completionGuard, invalidTool} from '../app/completion-guard.mjs';
+
+export {nativeRoute} from './routes.mjs';
+
+const oid = () => randomBytes(12).toString('hex');
+const rotated = new Map();
+const invalid = () => new ApiError('无法转换对话输入',400,'invalid_request');
+
+function seal(body, headers) {
+  // Trae2API-Hub 的协议常量，见 NOTICE.md。每次发送使用独立的 pin 和 nonce。
+  const key = Buffer.from('6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955','hex');
+  const pin = randomBytes(8), nonce = randomBytes(12), now = Date.now();
+  for (let i=0;i<pin.length;i++) key[i] ^= pin[i];
+  headers['X-Request-Pin'] = pin.toString('hex');
+  headers['X-Requested-At'] = String(Math.floor(now/1000));
+  headers['X-Requested-At-Ms'] = String(now);
+  const cipher = createCipheriv('aes-256-gcm',key,nonce);
+  cipher.setAAD(Buffer.from(headers['X-Requested-At']));
+  return Buffer.concat([nonce,cipher.update(body,'utf8'),cipher.final(),cipher.getAuthTag()]).toString('base64');
+}
+
+function build(payload, headers, v3, cid, names) {
+  const rules = [], turns = [];
+  for (const message of payload.messages) {
+    const {role,content,tool_calls,tool_call_id,name} = message;
+    if (!['developer','system','user','assistant','tool'].includes(role)) throw invalid();
+    const parts = content ?? [];
+    if (!Array.isArray(parts)) throw invalid();
+    const text = parts.map(p => {
+      if (p?.type !== 'text' || typeof p.text !== 'string')
+        throw new ApiError('此对话协议暂不支持该内容格式',400,'invalid_request');
+      return p.text;
+    }).join('\n');
+    if (role === 'system' || role === 'developer') rules.push(text);
+    else turns.push({role,content:text,tool_calls,tool_call_id,name});
+  }
+  if (!turns.length) throw invalid();
+  const prompt = turns.length === 1 && turns[0].role === 'user' ? turns[0].content :
+    'Conversation transcript (JSON). Continue after the final turn.\n'+JSON.stringify(turns);
+  const messages = [{type:'text',text_content:prompt}];
+  const raw_rules = rules.length ? [{file_path:'SYSTEM_INSTRUCTIONS.md',content:rules.join('\n\n'),rule_type:'always_apply'}] : [];
+  const tools = (payload.tools ?? []).map(({function:fn},i) => {
+    const label = /^[\w]{1,60}$/.test(fn.name) ? fn.name : 'fn_'+i;
+    const full_label = (v3?'client_':'mcp_client_')+label;
+    if (names.has(label) || names.has(full_label)) throw invalid();
+    names.set(label,fn.name);
+    names.set(full_label,fn.name);
+    return {name:label,label,full_label,description:fn.description || '',input_schema:fn.parameters || '{"type":"object"}'};
+  });
+  const servers = tools.length ? [{server_name:'client',server_label:'client',defer_loading:false,defer_loading_server_name:'client',tools}] : [];
+  const labels = tools.length ? {client:tools.map(t=>t.name)} : {};
+  const model = payload.model;
+  if (!v3) {
+    const remote = ['doubao-seed-2.2-turbo','deepseek-v4.1-flash-1214'].includes(model);
+    const agent = {agent_type:remote?'solo_agent_remote':'solo_agent_lite',config_name:model,model_name:model};
+    const run_context = {agent,base_render_context:{raw_rules}};
+    if (tools.length) run_context.capabilities = {available_tool_list:tools.map(t=>t.full_label),mcp_tool_names:labels,mcp_tools:servers};
+    return {turn:{session_id:cid,conversation_id:cid,user_message_id:randomUUID(),agent_run_id:randomUUID()},
+      history_id_list:[],input:{user_message:{messages}},run_context};
+  }
+  const query = JSON.stringify([{type:'text',data:{content:prompt}}]);
+  return {conversation_id:cid,session_id:oid(),user_id:headers['X-Uid'],device_id:headers['X-Device-Id'],
+    ide_version:'3.4.38',plugin_channel:'stable_cn',agent_type:'solo_agent',function:'solo_agent',
+    config_name:model,model_name:model,config_source:1,agent_version:'v3',mode_type:2,is_solo_mode:true,
+    session_type:'side_chat',extra:{auth_token:headers['X-Ide-Token'],user_scope:'marscode'},
+    query,user_input:{id:oid(),messages,query},history_id_list:[],available_tool_list:[],
+    mcp_tool_list:servers,mcp_tool_name:labels,render_context:{variables:JSON.stringify({
+      agent_name:'Agent',agent_type:'solo_agent',is_solo_mode:true,response_can_be_text:true,
+      native_function_call:true,powered_by:model,custom_agent_prompt:rules.join('\n\n') || null,
+      raw_input:prompt,input:prompt,locale:'zh-cn',language_settings:'zh-cn',
+    }),references:{}},
+    request_seq:1,extra_config:{disable_parallel_agent:true,enable_init_command_user_config:false,
+      enable_chat_memory_user_config:false,enable_cloud_memory_client_config:false},
+    raw_rules,skill_list:[],enable_decouple_model_extra_config:true,history_message_limit:600};
+}
+
+function restore(call,names) {
+  let {name,arguments:args} = call.function;
+  if (name === 'run_mcp' && !names.has(name)) {
+    const wrapper = JSON.parse(args);
+    name = wrapper.tool_name;
+    args = wrapper.args ?? wrapper.arguments;
+    if (typeof args !== 'string') args = JSON.stringify(args);
+  }
+  if (!names.has(name)) throw invalidTool();
+  return {...call,function_call:{name:names.get(name),arguments:args},function:undefined};
+}
+
+const frame = (event,data) => Buffer.from('event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n');
+
+export async function nativeChat(route,payload,base,signal) {
+  const v3 = route === 'v3';
+  const url = v3 ? 'https://api5-normal.mchost.guru/api/agent/v3/create_agent_task' :
+    'https://trae-api-cn.mchost.guru/api/agent/v5/generate';
+  const session = payload.session_id;
+  const code = v3?'20261124':'20261216';
+  const names = new Map();
+  async function send(cid) {
+    signal?.throwIfAborted();
+    names.clear();
+    const headers = {...base,'X-Ide-Version':'3.4.38','X-App-Version':'3.4.38',
+      'X-App-Version-Code':code,'X-Ide-Version-Code':code,'X-Harness':v3?'1':'true',
+      'X-Request-Id':randomUUID(),'X-Trae-Request-Id':randomUUID(),'User-Agent':v3?'TraeClient/TTNet':'Trae/3.4.38'};
+    if (v3) Object.assign(headers,{'X-Plugin-Channel':'stable_cn','Package-Type':'stable_cn',
+      'X-Bridge-Transport':'aha','X-User-Region':'CN','X-Agent-Host-Type':'0','X-Lgw-Req-Sdk-Type':'3'});
+    const json = JSON.stringify(build(payload,headers,v3,cid,names));
+    return upstreamFetch(url,{method:'POST',headers,signal,body:v3?seal(json,headers):json});
+  }
+  let response = await send(v3 ? rotated.get(session) ?? session : oid());
+  let started = false, retried = false;
+  async function retry(data) {
+    if (!v3 || retried || started || response.headers.has('retry-after') || !isTraeLimit('trae',data)) return false;
+    retried = true;
+    const cid = randomUUID();
+    if (rotated.size >= 4096) rotated.delete(rotated.keys().next().value);
+    rotated.set(session,cid);
+    response = await send(cid);
+    return true;
+  }
+  // 在交给号池之前保留 HTTP 失败状态，尤其是需要重新授权的 401。
+  async function checkResponse() {
+    while (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream')) {
+      let error;
+      const status = response.status;
+      await upstreamErrorDetail(response,data=>{error=data;});
+      if (await retry(error)) continue;
+      if (isTraeLimit('trae',error)) return false;
+      throw new ApiError('上游请求失败',status>=400?status:502,'upstream_http_error');
+    }
+    return true;
+  }
+  if (!await checkResponse()) {
+    return Response.json({code:4011},{status:429,headers:{'Retry-After':response.headers.get('retry-after') || '60'}});
+  }
+  async function* events() {
+    for (;;) {
+      result.headers.set('Retry-After',response.headers.get('retry-after') || '60');
+      const guard = completionGuard({});
+      let retryData;
+      for await (const {event,data} of parseEvents(response.body,{signal})) {
+        let item;
+        try { item = data === '[DONE]' ? {} : JSON.parse(data); }
+        catch { throw new ApiError('上游事件无效',502,'invalid_upstream_response'); }
+        if (isTraeLimit('trae',item)) { retryData = item; break; }
+        if (item?.code === 1005 || item?.code === '1005') {
+          let plan;
+          try { plan = JSON.parse(item.extra)?.plan; } catch { /* optional */ }
+          if (Number.isInteger(plan)) throw new ApiError('Trae 当前套餐无法调用该模型（1005）',403,'trae_1005');
+        }
+        if (event==='error' || item?.error || (item?.code != null && String(item.code)!=='0')) {
+          yield frame('error',{code:1});
+          return;
+        }
+        if (!item || typeof item !== 'object') continue;
+        if (event==='token_usage') {
+          const src = item.usage ?? item;
+          const usage = {};
+          for (const key of ['prompt_tokens','completion_tokens','total_tokens','credits','credits_used','credits_consumed','reasoning_tokens','cached_tokens']) {
+            if (Number.isFinite(src[key]) && src[key]>=0) usage[key]=src[key];
+          }
+          usage.prompt_tokens ??= Number.isFinite(src.input_tokens) ? src.input_tokens : undefined;
+          usage.completion_tokens ??= Number.isFinite(src.output_tokens) ? src.output_tokens : undefined;
+          yield frame('token_usage',usage);
+        } else if (event==='tool_call' || event==='tool_call_delta') {
+          started = true;
+          const args = item.arguments_delta ?? item.arguments ?? item.args;
+          const tool = {index:item.index,id:item.tool_call_id || item.toolcall_id || item.id,
+            function:{name:item.tool_name || item.name,arguments:typeof args==='string'?args:JSON.stringify(args)}};
+          guard.observe({choices:[{delta:{tool_calls:[tool]}}]});
+        } else if (['turn_completion','request_completion','done','chat_done'].includes(event) || data==='[DONE]') {
+          const reason = item.finish_reason || item.stop_reason || 'stop';
+          const finish = ['length','max_tokens'].includes(reason)?'length':reason==='content_filter'?'content_filter':
+            guard.pending || ['tool_calls','tool_use'].includes(reason)?'tool_calls':'stop';
+          guard.observe({choices:[{finish_reason:finish}]});
+          guard.validate();
+          if (guard.pending) yield frame('output',{tool_calls:guard.result().tool_calls.map(call=>restore(call,names))});
+          yield frame('done',{finish_reason:finish});
+          return;
+        } else if (['thought','output','message','reasoning_delta','output_text_delta'].includes(event)) {
+          const text = event==='output_text_delta'?item.delta:item.thought || item.response || item.content;
+          const reasoning = event==='reasoning_delta'?item.delta:item.reasoning_content;
+          if (text || reasoning) {
+            started = true;
+            yield frame('output',{response:text,reasoning_content:reasoning});
+          }
+        }
+      }
+      if (!retryData) return;
+      if (!await retry(retryData) || !await checkResponse()) {
+        result.headers.set('Retry-After',response.headers.get('retry-after') || '60');
+        yield frame('error',{code:4011});
+        return;
+      }
+    }
+  }
+  const result = new Response(ReadableStream.from(events()),{headers:{'Content-Type':'text/event-stream'}});
+  return result;
+}

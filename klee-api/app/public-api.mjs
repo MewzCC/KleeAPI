@@ -15,6 +15,7 @@ export function clientModel(model) {
 
 export function clientError(error) {
   const {code, message} = error;
+  if (code === 'trae_1005') return {code:'klee_model_unavailable',message:'当前账号套餐无法使用该模型'};
   if (['trae_rate_limited','qoder_resource_limit','4011','10605',4011,10605].includes(code))
     return {code:'klee_rate_limited', message:'Klee 请求受限，请稍后重试'};
   const reason = /^(?:codex|workbuddy|qoder|trae|custom)_(invalid_request|invalid_response|quota_exhausted|runtime_unavailable|login_required|model_catalog_unavailable|channel_rejected|timeout|empty_response|image_failed|model_unavailable)$/.exec(code);

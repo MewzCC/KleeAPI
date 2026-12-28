@@ -3,6 +3,7 @@ import {createConcurrencyLimiter} from './concurrency.mjs';
 import { serveFrontend } from "./web.mjs";
 import { localKey } from './local-key.mjs';
 import { createAdminAuth } from './admin-auth.mjs';
+import { createDesktopSession } from './desktop-session.mjs';
 import { clientError, clientFrame, clientModel } from './public-api.mjs';
 import { readOnboarding, saveOnboarding } from './onboarding.mjs';
 import { createServer } from "node:http";
@@ -29,7 +30,8 @@ import { toolNamespaces } from './responses-compat.mjs';
 import { responsesRequest, createResponsesOutput } from './responses.mjs';
 import { createModelHealth, createModelTests } from './model-health.mjs';
 import { probeGatewayModel } from './model-probe.mjs';
-import { isTraeLimit, traeCooldownMs, traeLimitError } from './trae-rate-limit.mjs';
+import {protocolFor, protocols} from '../Klee-trae-web/routes.mjs';
+import { isTraeLimit, traeRetryMs, traeLimitError } from './trae-rate-limit.mjs';
 
 const keyPattern = /^klee-[\x21-\x7e]{3,251}$/;
 const reservedModel = /^(Klee|Klee-W|Klee-T|Klee-Q|Klee-C|workbuddy|trae|qoder|codex|custom)\//;
@@ -186,7 +188,7 @@ async function relay(response, res, request, signal, observe, strict = false, on
   ) {
     const data = await responseJSON(response, signal);
     if (strict && data && typeof data === 'object') observe(data, false);
-    if (isTraeLimit(platform,data)) throw traeLimitError();
+    if (isTraeLimit(platform,data)) throw traeLimitError(traeRetryMs(response.headers.get('retry-after')));
     if (!data || data.error || !Array.isArray(data.choices))
       throw new ApiError(
         "Platform returned an invalid completion",
@@ -279,7 +281,7 @@ async function relay(response, res, request, signal, observe, strict = false, on
       );
     }
     if (strict && data && typeof data === 'object') observe(data, false);
-    if (isTraeLimit(platform,data)) throw traeLimitError();
+    if (isTraeLimit(platform,data)) throw traeLimitError(traeRetryMs(response.headers.get('retry-after')));
     if (platform === 'qoder' && data?.error?.code === 'qoder_resource_limit') throw qoderResourceLimitError();
     if (
       !data ||
@@ -398,9 +400,16 @@ export async function createGateway({
   const qoderModelCooldowns = new Map();
   // A pool snapshot may predate a concurrent 4011. Keep a local deadline too.
   const traeLimits = new Map();
-  const accountLimit = a => a.platform === 'trae'
-    ? Math.max(a.cooldownUntil ?? 0, traeLimits.get(accountId(a)) ?? 0) : 0;
-  const sourceLimit = c => Math.max(accountLimit(c.account), qoderModelCooldowns.get(routeKey(c)) ?? 0);
+  const limitKey = (a,p) => JSON.stringify([accountId(a),p]);
+  const protocolLimit = (a,p) => Math.max(a.cooldowns?.[p] ?? (p==='solo'?a.cooldownUntil:0) ?? 0, traeLimits.get(limitKey(a,p)) ?? 0);
+  const accountLimit = (a,model) => a.platform==='trae'?protocolLimit(a,protocolFor(model)):0;
+  function limitStatus(a) {
+    if (a.platform!=='trae') return {};
+    const cooldowns=Object.fromEntries(protocols.map(p=>[p,protocolLimit(a,p)]).filter(([,until])=>until>Date.now()));
+    const until=Math.min(...a.models.map(m=>cooldowns[protocolFor(m.id)] ?? 0));
+    return {cooldowns,cooldownUntil:Number.isFinite(until)&&until>0?until:undefined};
+  }
+  const sourceLimit = c => Math.max(accountLimit(c.account,c.upstream), qoderModelCooldowns.get(routeKey(c)) ?? 0);
   const routeKey = c => JSON.stringify([c.account.platform, c.account.region, c.canonicalId]);
   const probeToken = randomUUID();
   const delayed = new Map();
@@ -591,6 +600,7 @@ export async function createGateway({
             nickname: typeof a.nickname === "string" ? a.nickname : "",
             region: a.region,
             enabled: a.enabled === true,
+            ...(platform==='trae' && a.cooldowns ? {cooldowns:Object.fromEntries(protocols.filter(p=>Number.isSafeInteger(a.cooldowns[p])).map(p=>[p,a.cooldowns[p]]))} : {}),
             ...(platform === 'trae' && Number.isSafeInteger(a.cooldownUntil) && a.cooldownUntil > Date.now()
               ? {cooldownUntil:a.cooldownUntil} : {}),
             inFlight: Number.isInteger(a.inFlight) && a.inFlight > 0 ? a.inFlight : 0,
@@ -733,7 +743,7 @@ export async function createGateway({
       publish,
       accounts: accounts.map((a) => ({
         ...a,
-        ...(accountLimit(a) > Date.now() ? {cooldownUntil:accountLimit(a)} : {}),
+        ...limitStatus(a),
         inFlight: Math.max(a.inFlight, busy.get(accountId(a)) || 0),
       })),
       platforms: entries.map((e) => ({ platform: e.platform, error: e.error })),
@@ -865,7 +875,7 @@ export async function createGateway({
     if(!model.candidates.length)throw new ApiError('No eligible account is available for this model',503,'no_available_account');
     const remaining=model.candidates.filter(c=>repeat ? candidateId(c)===repeat : !tried.has(autoGroup?candidateId(c):accountId(c.account)));
     const now=Date.now();
-    const firstTraeRetry=Math.min(...model.candidates.map(c=>accountLimit(c.account)));
+    const firstTraeRetry=Math.min(...model.candidates.map(c=>accountLimit(c.account,c.upstream)));
     if(firstTraeRetry>now)throw traeLimitError(firstTraeRetry-now);
     if(!remaining.length)throw (autoGroup?new ApiError('自动模型组的所有可用候选均调用失败',503,'auto_models_exhausted'):lastError)||new ApiError('No eligible account is available',503,'no_available_account');
     if(!autoGroup){
@@ -896,7 +906,7 @@ export async function createGateway({
     if(!candidate)throw new ApiError('账号并发名额已满或暂时不可用，请稍后重试',429,'account_busy');
     const id=accountId(candidate.account);
     busy.set(id,(busy.get(id)||0)+1);turns.set(id,++sequence);
-    if(!autoGroup)return {...candidate, remainingAccounts:ready.length, hasStandby:remaining.some(c=>c!==candidate && accountLimit(c.account)<=now)};
+    if(!autoGroup)return {...candidate, remainingAccounts:ready.length, hasStandby:remaining.some(c=>c!==candidate && accountLimit(c.account,c.upstream)<=now)};
     const pendingModels=new Set(remaining.filter(c=>!modelTries.has(c.canonicalId)&&sourceLimit(c)<=now).map(c=>c.canonicalId));
     pendingModels.add(candidate.canonicalId);
     return {...candidate,remainingModelCount:pendingModels.size,hasStandby:ready.length > 1};
@@ -1017,10 +1027,11 @@ export async function createGateway({
             const data = await responseJSON(response, signal).catch(() => null);
             const platformCode = data?.error?.code;
             if (isTraeLimit(candidate.account.platform,data)) {
-              const seconds=Number(response.headers.get('retry-after'));
-              throw traeLimitError(seconds>0 ? Math.min(seconds*1000,traeCooldownMs) : traeCooldownMs);
+              throw traeLimitError(traeRetryMs(response.headers.get('retry-after')));
             }
             if (['incomplete_tool_call','incomplete_stream'].includes(platformCode)) throw streamError(data);
+            if (candidate.account.platform==='trae' && platformCode==='trae_1005')
+              throw new ApiError('Trae 当前套餐无法调用该模型（1005）',403,'trae_1005');
             if (platformCode === 'empty_model_answer') throw emptyAnswer();
             if (platformCode === 'upstream_idle_timeout') throw streamError(data);
             const channelRejected = candidate.account.platform === 'workbuddy' &&
@@ -1105,7 +1116,8 @@ export async function createGateway({
             const now = Date.now();
             for (const [key,until] of traeLimits) if (until <= now) traeLimits.delete(key);
             const until = now + failure.retryAfterSeconds * 1000;
-            traeLimits.set(id, Math.max(until, traeLimits.get(id) ?? 0));
+            const key = limitKey(candidate.account,protocolFor(candidate.upstream));
+            traeLimits.set(key, Math.max(until, traeLimits.get(key) ?? 0));
           }
           if (routing.committed) throw failure;
           const qoderLimited = failure.code === 'qoder_resource_limit';
@@ -1169,6 +1181,7 @@ export async function createGateway({
     }
   }
 
+  const localDesktop = createDesktopSession(base, call);
   const server = createServer(async (req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -1178,6 +1191,8 @@ export async function createGateway({
         path = url.pathname;
       external = /^\/(?:codex\/)?v1\//.test(path);
       network.check(req, path);
+      if ((path === '/_local/desktop' || req.headers['x-klee-desktop'] === '1') &&
+          await localDesktop(req, res, path)) return;
       if (req.headers.origin) {
         if (!origins.has(req.headers.origin) && !network.allowsOrigin(req.headers.origin, path))
           throw new ApiError("Origin is not allowed", 403, "invalid_origin");

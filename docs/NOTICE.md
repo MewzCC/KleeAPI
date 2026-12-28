@@ -5,6 +5,7 @@ KleeAPI 当前实现围绕平台现有接口重新编写，后端、平台适配
 兼容方法参考：
 
 - WorkBuddy：[Ianzhyh/workbuddy-to-dsh](https://github.com/Ianzhyh/workbuddy-to-dsh)，包括登录、模型、计费接口及桌面凭据格式。
+- Trae 原生 Agent v3、v5 和 SOLO 协议另参考 [Trae2API-Hub](https://github.com/shuishuipingan/trae2api-hub/tree/b62a9f3)，[MIT 许可](../klee-api/Klee-trae-web/NOTICE.md)随适配器分发。
 - Trae：[connectedGraph/trae2api-web](https://github.com/connectedGraph/trae2api-web)，包括账号回调、SOLO 请求及事件格式；设备绑定 OAuth、PKCE 和签名续期协议另参考 [smart-open/TraeWorkAssistant](https://github.com/smart-open/TraeWorkAssistant)，对应 MIT 许可保留在 Trae 适配器目录。
 - Qoder：设备授权、COSY 编码、额度与活动兼容协议来源及许可见 [Qoder 适配说明](../klee-api/Klee-qoder-web/NOTICE.md)。
 

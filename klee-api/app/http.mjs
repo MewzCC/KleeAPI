@@ -10,25 +10,28 @@ export const upstreamUnauthorized = error => error instanceof ApiError && error.
 export const sessionRevoked = error => upstreamUnauthorized(error) && /revok|invalid_grant/i.test(error.detail || '');
 
 /** 提取只用于本地判断的上游错误摘要，最多 200 字；不回显给客户端。 */
-export async function upstreamErrorDetail(response) {
+export async function upstreamErrorDetail(response, inspect) {
   const clean = value => typeof value === 'string' ? value.replace(/[\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200) : '';
   const header = clean(response.headers.get('www-authenticate')?.match(/error_description="([^"]+)"/i)?.[1]);
-  if (header) return header;
-  if (!response.body) return '';
+  if (header && !inspect) return header;
+  if (!response.body) return header;
   const reader = response.body.getReader();
-  let size = 0, text = '';
+  let size = 0;
+  const chunks = [];
   try {
     for (;;) {
       const {done, value} = await reader.read();
       if (done) break;
-      size += value.length; text += Buffer.from(value).toString('utf8');
-      if (size >= 8192) break;
+      size += value.byteLength;
+      if (size > 8192) return header;
+      chunks.push(value);
+      if (size === 8192) break;
     }
-  } catch { return ''; } finally { await reader.cancel().catch(() => {}); }
-  try {
-    const body = JSON.parse(text);
-    return clean(body?.message || body?.msg || body?.error_description || body?.error?.message);
-  } catch { return ''; }
+  } catch { return header; } finally { await reader.cancel().catch(() => {}); }
+  let body;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return header; }
+  inspect?.(body);
+  return header || clean(body?.message || body?.msg || body?.error_description || body?.error?.message);
 }
 
 /** 请求只发送一次；取消、超时与平台限流直接交给调用方处理。 */
