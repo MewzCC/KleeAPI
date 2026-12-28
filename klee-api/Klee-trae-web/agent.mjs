@@ -1,4 +1,4 @@
-import {createCipheriv, randomBytes, randomUUID} from 'node:crypto';
+import {createCipheriv, createHash, randomBytes, randomUUID} from 'node:crypto';
 import {ApiError, upstreamFetch, upstreamErrorDetail} from '../app/http.mjs';
 import {parseEvents} from '../app/stream.mjs';
 import {isTraeLimit} from '../app/trae-rate-limit.mjs';
@@ -8,6 +8,49 @@ export {nativeRoute} from './routes.mjs';
 
 const oid = () => randomBytes(12).toString('hex');
 const rotated = new Map();
+const continuations = new Map();
+
+// 仅保存历史摘要和上游续接标识，避免把命令正文、结果或凭据留在缓存中。
+function v5Context(payload,body) {
+  const {messages,model,session_id,tools} = payload;
+  const text = m => (m.content ?? []).map(p=>p.text).join('\n');
+  const turns = messages.map(m=>[m.role,text(m),m.tool_call_id,
+    m.tool_calls?.map(c=>[c.id,c.function_call.name,c.function_call.arguments]),!!m.is_error]);
+  const key = history => createHash('sha256').update(JSON.stringify([session_id,model,tools,history])).digest('hex');
+  let start = messages.length;
+  while (messages[start-1]?.role === 'tool') start--;
+  const results = messages.slice(start);
+  if (!results.length && messages.at(-1).role === 'user') start--;
+  const id = key(turns.slice(0,start));
+  const previous = continuations.get(id);
+  if (previous && previous.expires > Date.now() && start < messages.length &&
+      previous.pending.size === results.length &&
+      new Set(results.map(m=>m.tool_call_id)).size === results.length &&
+      results.every(m=>previous.pending.has(m.tool_call_id))) {
+    continuations.delete(id);
+    const input = results.length ? {tool_results:{results:results.map(m=>{
+      const content = text(m);
+      return {tool_call_id:m.tool_call_id,tool_name:previous.pending.get(m.tool_call_id),
+        status:m.is_error?'error':'success',content,output:content};
+    })}} : {user_message:{messages:[{type:'text',text_content:text(messages.at(-1))}]}};
+    body = {...previous.state,input};
+  }
+  const {turn,context_id,history_id_list} = body;
+  const state = {turn,context_id,history_id_list};
+  let output = '';
+  return {
+    body,state,
+    append(value) { output += value; },
+    save(raw=[],calls=[]) {
+      if (!state.context_id || !history_id_list.length) return;
+      const pending = new Map(raw.map(c=>[c.id,c.function.name]));
+      const assistant = ['assistant',output,null,calls.length ?
+        calls.map(c=>[c.id,c.function_call.name,c.function_call.arguments]):null,false];
+      if (continuations.size >= 1024) continuations.delete(continuations.keys().next().value);
+      continuations.set(key([...turns,assistant]),{state,pending,expires:Date.now()+30*60_000});
+    },
+  };
+}
 const invalid = () => new ApiError('无法转换对话输入',400,'invalid_request');
 
 function seal(body, headers) {
@@ -99,6 +142,7 @@ export async function nativeChat(route,payload,base,signal) {
   const session = payload.session_id;
   const code = v3?'20261124':'20261216';
   const names = new Map();
+  let context;
   async function send(cid) {
     signal?.throwIfAborted();
     names.clear();
@@ -107,7 +151,9 @@ export async function nativeChat(route,payload,base,signal) {
       'X-Request-Id':randomUUID(),'X-Trae-Request-Id':randomUUID(),'User-Agent':v3?'TraeClient/TTNet':'Trae/3.4.38'};
     if (v3) Object.assign(headers,{'X-Plugin-Channel':'stable_cn','Package-Type':'stable_cn',
       'X-Bridge-Transport':'aha','X-User-Region':'CN','X-Agent-Host-Type':'0','X-Lgw-Req-Sdk-Type':'3'});
-    const json = JSON.stringify(build(payload,headers,v3,cid,names));
+    const body = build(payload,headers,v3,cid,names);
+    if (!v3) context = v5Context(payload,body);
+    const json = JSON.stringify(context?.body ?? body);
     return upstreamFetch(url,{method:'POST',headers,signal,body:v3?seal(json,headers):json});
   }
   let response = await send(v3 ? rotated.get(session) ?? session : oid());
@@ -156,7 +202,12 @@ export async function nativeChat(route,payload,base,signal) {
           return;
         }
         if (!item || typeof item !== 'object') continue;
-        if (event==='token_usage') {
+        if (context && event==='context_config' && item.context_id) {
+          context.state.context_id = item.context_id;
+        } else if (context && event==='history' && item.history?.history_id) {
+          const ids = context.state.history_id_list;
+          if (!ids.includes(item.history.history_id)) ids.push(item.history.history_id);
+        } else if (event==='token_usage') {
           const src = item.usage ?? item;
           const usage = {};
           for (const key of ['prompt_tokens','completion_tokens','total_tokens','credits','credits_used','credits_consumed','reasoning_tokens','cached_tokens']) {
@@ -177,13 +228,19 @@ export async function nativeChat(route,payload,base,signal) {
             guard.pending || ['tool_calls','tool_use'].includes(reason)?'tool_calls':'stop';
           guard.observe({choices:[{finish_reason:finish}]});
           guard.validate();
-          if (guard.pending) yield frame('output',{tool_calls:guard.result().tool_calls.map(call=>restore(call,names))});
+          if (guard.pending) {
+            const raw = guard.result().tool_calls;
+            const calls = raw.map(call=>restore(call,names));
+            if (finish==='tool_calls') context?.save(raw,calls);
+            yield frame('output',{tool_calls:calls});
+          } else if (finish==='stop') context?.save();
           yield frame('done',{finish_reason:finish});
           return;
         } else if (['thought','output','message','reasoning_delta','output_text_delta'].includes(event)) {
           const text = event==='output_text_delta'?item.delta:item.thought || item.response || item.content;
           const reasoning = event==='reasoning_delta'?item.delta:item.reasoning_content;
           if (text || reasoning) {
+            if (text) context?.append(text);
             started = true;
             yield frame('output',{response:text,reasoning_content:reasoning});
           }

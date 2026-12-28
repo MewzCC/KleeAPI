@@ -10,6 +10,63 @@ const event = (name,data) => 'event: '+name+'\ndata: '+JSON.stringify(data)+'\n\
 const sse = (text,headers) => new Response(text,{headers:{'content-type':'text/event-stream',...headers}});
 const limited = event('error',{code:4011,message:'private-error'});
 const done = event('turn_completion',{task_completion:true});
+test('v5 resumes two tool rounds and a user follow-up only on matching history',async t=>{
+  const bodies=[];
+  const messages=[{role:'user',content:'inspect'}];
+  const tools=[{type:'function',function:{name:'read-file'}}];
+  const next=async()=> (await run(v5,false,{messages,tools})).choices[0].message;
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    const n=bodies.push(JSON.parse(init.body));
+    return sse((n===1?event('context_config',{context_id:'ctx'}):'')+
+      event('history',{history:{history_id:'h'+n}})+
+      (n<=2?event('tool_call_delta',{index:0,tool_call_id:'id'+n,tool_name:'mcp_client_fn_0',arguments_delta:'{"x":'})+
+        event('tool_call_delta',{index:0,arguments_delta:'1}'}):event('output_text_delta',{delta:'ok'}))+
+      event('request_completion',{}));
+  });
+  for (let i=1;i<=2;i++) {
+    const reply=await next();
+    assert.equal(reply.tool_calls[0].function.name,'read-file');
+    messages.push(reply,{role:'tool',tool_call_id:'id'+i,content:'a\nb'});
+  }
+  messages.push(await next(),{role:'user',content:'again'});
+  await next();
+  for (const [i,b] of bodies.slice(1,3).entries()) {
+    assert.equal(b.context_id,'ctx');
+    assert.deepEqual(b.turn,bodies[0].turn);
+    assert.deepEqual(b.history_id_list,['h1','h2'].slice(0,i+1));
+    assert.deepEqual(b.input,{tool_results:{results:[{tool_call_id:'id'+(i+1),tool_name:'mcp_client_fn_0',
+      status:'success',content:'a\nb',output:'a\nb'}]}});
+  }
+  assert.equal(bodies[3].context_id,'ctx');
+  assert.equal(bodies[3].input.user_message.messages[0].text_content,'again');
+  messages[2].content='different';
+  await next();
+  assert.equal(bodies[4].context_id,undefined);
+  assert.match(bodies[4].input.user_message.messages[0].text_content,/different/);
+});
+test('v5 isolates accounts and only resumes a complete set of parallel tool results once',async t=>{
+  const bodies=[];
+  const tools=[{type:'function',function:{name:'read'}}];
+  const messages=[{role:'user',content:'parallel'}];
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    bodies.push(JSON.parse(init.body));
+    if (bodies.length>1) return sse(event('output_text_delta',{delta:'ok'})+done);
+    return sse(event('context_config',{context_id:'parallel'})+event('history',{history:{history_id:'one'}})+
+      [0,1].map(index=>event('tool_call_delta',{index,tool_call_id:'t'+index,tool_name:'mcp_client_read',
+        arguments_delta:'{}'})).join('')+done);
+  });
+  const next=()=>run(v5,false,{messages,tools});
+  messages.push((await next()).choices[0].message,{role:'tool',tool_call_id:'t1',content:'failed',is_error:true});
+  await next();
+  messages.push({role:'tool',tool_call_id:'t0',content:'ok'});
+  const other=await trae.chat({...account,uid:'other'},{model:v5,messages,tools});
+  await other.body.cancel();
+  await next();
+  await next();
+  assert.deepEqual(bodies.map(b=>b.context_id),[undefined,undefined,undefined,'parallel',undefined]);
+  assert.deepEqual(bodies[3].input.tool_results.results.map(r=>[r.tool_call_id,r.status]),[['t1','error'],['t0','success']]);
+});
+
 async function run(model,stream=false,extra={}) {
   const response = await trae.chat(account,{model,messages:[{role:'user',content:'hello'}],...extra});
   let out = '';
