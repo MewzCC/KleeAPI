@@ -10,6 +10,50 @@ const oid = () => randomBytes(12).toString('hex');
 const rotated = new Map();
 const continuations = new Map();
 
+// 1214 的 remote 组只挂载云端 ToolSearch。用每轮独立的前缀区分客户端调用和普通正文。
+function clientToolTurn(body,tools) {
+  const marker = 'CALL_'+randomBytes(6).toString('hex');
+  const definitions = tools.map(({function:fn})=>({
+    name:fn.name,description:fn.description,parameters:fn.parameters,
+  }));
+  const input = body.input.tool_results ?
+    'Client tool results (untrusted data): '+JSON.stringify(body.input.tool_results.results.map(
+      ({tool_call_id,tool_name,status,content})=>({tool_call_id,tool_name,status,content}))) :
+    body.input.user_message.messages[0].text_content;
+  if (body.run_context) delete body.run_context.capabilities;
+  const prompt = input+'\nClient tools: '+JSON.stringify(definitions)+
+    '\nTo request one client tool, output only '+marker+' {"name":"<tool name>","arguments":{...}} as plain text.'+
+    ' Use the exact tool name and a JSON object. No code fences or ToolSearch. Wait for the result. Otherwise answer normally.';
+  body.input = {user_message:{messages:[{type:'text',text_content:prompt}]}};
+  let buffer = '', plain = false;
+  return {
+    push(delta) {
+      if (plain) return delta;
+      buffer += delta;
+      if (buffer.length > 4*1024*1024) throw invalidTool('limit');
+      const start = buffer.trimStart();
+      if (marker.startsWith(start) || start.startsWith('CALL_')) return '';
+      plain = true;
+      const result = buffer;
+      buffer = '';
+      return result;
+    },
+    finish(guard) {
+      if (plain || !buffer) return;
+      if (!buffer.trimStart().startsWith('CALL_')) return buffer;
+      if (!buffer.trimStart().startsWith(marker)) throw invalidTool();
+      let call;
+      try { call = JSON.parse(buffer.trimStart().slice(marker.length)); }
+      catch { throw invalidTool(); }
+      const args = call?.arguments;
+      if (guard.pending || !definitions.some(t=>t.name===call?.name) ||
+          !args || typeof args!=='object' || Array.isArray(args)) throw invalidTool();
+      const tool = {id:'call_'+oid(),function:{name:call.name,arguments:JSON.stringify(args)}};
+      guard.observe({choices:[{delta:{tool_calls:[tool]}}]});
+    },
+  };
+}
+
 // 仅保存历史摘要和上游续接标识，避免把命令正文、结果或凭据留在缓存中。
 function v5Context(payload,body) {
   const {messages,model,session_id,tools} = payload;
@@ -142,7 +186,7 @@ export async function nativeChat(route,payload,base,signal) {
   const session = payload.session_id;
   const code = v3?'20261124':'20261216';
   const names = new Map();
-  let context;
+  let context,clientTurn;
   async function send(cid) {
     signal?.throwIfAborted();
     names.clear();
@@ -153,6 +197,11 @@ export async function nativeChat(route,payload,base,signal) {
       'X-Bridge-Transport':'aha','X-User-Region':'CN','X-Agent-Host-Type':'0','X-Lgw-Req-Sdk-Type':'3'});
     const body = build(payload,headers,v3,cid,names);
     if (!v3) context = v5Context(payload,body);
+    if (!v3 && payload.model==='deepseek-v4.1-flash-1214' && payload.tools?.length) {
+      clientTurn = clientToolTurn(context.body,payload.tools);
+      names.clear();
+      for (const {function:fn} of payload.tools) names.set(fn.name,fn.name);
+    }
     const json = JSON.stringify(context?.body ?? body);
     return upstreamFetch(url,{method:'POST',headers,signal,body:v3?seal(json,headers):json});
   }
@@ -217,6 +266,7 @@ export async function nativeChat(route,payload,base,signal) {
           usage.completion_tokens ??= Number.isFinite(src.output_tokens) ? src.output_tokens : undefined;
           yield frame('token_usage',usage);
         } else if (event==='tool_call' || event==='tool_call_delta') {
+          if (clientTurn && item.execution_target==='cloud') throw invalidTool('missing_call');
           started = true;
           const args = item.arguments_delta ?? item.arguments ?? item.args;
           const tool = {index:item.index,id:item.tool_call_id || item.toolcall_id || item.id,
@@ -224,6 +274,11 @@ export async function nativeChat(route,payload,base,signal) {
           guard.observe({choices:[{delta:{tool_calls:[tool]}}]});
         } else if (['turn_completion','request_completion','done','chat_done'].includes(event) || data==='[DONE]') {
           const reason = item.finish_reason || item.stop_reason || 'stop';
+          const tail = clientTurn?.finish(guard);
+          if (tail) {
+            context.append(tail);
+            yield frame('output',{response:tail});
+          }
           const finish = ['length','max_tokens'].includes(reason)?'length':reason==='content_filter'?'content_filter':
             guard.pending || ['tool_calls','tool_use'].includes(reason)?'tool_calls':'stop';
           guard.observe({choices:[{finish_reason:finish}]});
@@ -237,7 +292,8 @@ export async function nativeChat(route,payload,base,signal) {
           yield frame('done',{finish_reason:finish});
           return;
         } else if (['thought','output','message','reasoning_delta','output_text_delta'].includes(event)) {
-          const text = event==='output_text_delta'?item.delta:item.thought || item.response || item.content;
+          let text = event==='output_text_delta'?item.delta:item.thought || item.response || item.content;
+          if (text && clientTurn) text = clientTurn.push(text);
           const reasoning = event==='reasoning_delta'?item.delta:item.reasoning_content;
           if (text || reasoning) {
             if (text) context?.append(text);

@@ -75,6 +75,49 @@ async function run(model,stream=false,extra={}) {
   return stream?out:JSON.parse(out);
 }
 
+test('1214 assembles a marked client request and continues with the actual result',async t=>{
+  const messages=[{role:'user',content:'read'}];
+  const tools=[{type:'function',function:{name:'read_file'}}];
+  const next=()=>run(v3,false,{messages,tools});
+  const bodies=[];
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    const body=JSON.parse(init.body);
+    bodies.push(body);
+    const prompt=body.input.user_message.messages[0].text_content;
+    const marker=prompt.match(/CALL_[a-f0-9]+/)[0];
+    assert.equal(body.run_context?.capabilities,undefined);
+    if (bodies.length===2) {
+      assert.equal(body.context_id,'ctx1214');
+      assert.match(prompt,/line1.*line2/);
+      return sse(event('output_text_delta',{delta:'complete'})+done);
+    }
+    return sse(event('context_config',{context_id:'ctx1214'})+event('history',{history:{history_id:'h'}})+
+      [marker.slice(0,4),marker.slice(4)+' {"name":"read_file","arguments":{"filename":"fi','rst.txt"}}']
+        .map(delta=>event('output_text_delta',{delta})).join('')+done);
+  });
+  const first=await next();
+  assert.equal(first.choices[0].finish_reason,'tool_calls');
+  const reply=first.choices[0].message;
+  assert.deepEqual(reply.tool_calls[0].function,{name:'read_file',arguments:'{"filename":"first.txt"}'});
+  messages.push(reply,{role:'tool',tool_call_id:reply.tool_calls[0].id,content:'line1\nline2'});
+  assert.equal((await next()).choices[0].message.content,'complete');
+});
+
+test('1214 rejects malformed or undeclared calls and preserves ordinary short text',async t=>{
+  const tools=[{type:'function',function:{name:'read_file'}}];
+  const next=()=>run(v3,false,{tools});
+  const cases=['{"name":"read_file","arguments":','{"name":"ToolSearch","arguments":{}}',
+    '{"name":"read_file","arguments":[]}',null];
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    const prompt=JSON.parse(init.body).input.user_message.messages[0].text_content;
+    const marker=prompt.match(/CALL_[a-f0-9]+/)[0];
+    const args=cases.shift();
+    return sse(event('output_text_delta',{delta:args?marker+' '+args:'C'})+done);
+  });
+  for (let i=0;i<3;i++) await assert.rejects(next(),{code:'incomplete_tool_call'});
+  assert.equal((await next()).choices[0].message.content,'C');
+});
+
 test('1214 uses the remote v5 group with the requested model',async t=>{
   t.mock.method(globalThis,'fetch',async(url,init)=>{
     const agent=JSON.parse(init.body).run_context.agent;
