@@ -2,13 +2,65 @@ import {createCipheriv, createHash, randomBytes, randomUUID} from 'node:crypto';
 import {ApiError, upstreamFetch, upstreamErrorDetail} from '../app/http.mjs';
 import {parseEvents} from '../app/stream.mjs';
 import {isTraeLimit} from '../app/trae-rate-limit.mjs';
-import {completionGuard, invalidTool} from '../app/completion-guard.mjs';
+import {completionGuard, invalidTool, mergeArguments} from '../app/completion-guard.mjs';
 
 export {nativeRoute} from './routes.mjs';
 
 const oid = () => randomBytes(12).toString('hex');
 const rotated = new Map();
 const continuations = new Map();
+
+// Trae 的 arguments_delta 可以逐字段发送完整对象，后一个对象不是前一个的替换快照。
+function mergeFields(target,delta,depth=0) {
+  if (depth>128) throw invalidTool('limit');
+  for (const [key,value] of Object.entries(delta)) {
+    const prev = Object.hasOwn(target,key) ? target[key] : undefined;
+    if (typeof prev==='string' && typeof value==='string') target[key] += value;
+    else if (Array.isArray(prev) && Array.isArray(value)) {
+      for (const item of value) prev.push(item);
+    } else if (prev && value && typeof prev==='object' && typeof value==='object' &&
+        !Array.isArray(prev) && !Array.isArray(value)) mergeFields(prev,value,depth+1);
+    else Object.defineProperty(target,key,{value,writable:true,configurable:true,enumerable:true});
+  }
+}
+
+function traeToolStream(guard) {
+  const parts = new Map();
+  let size = 0;
+  return {
+    observe(tool,args,delta) {
+      guard.observe({choices:[{delta:{tool_calls:[tool]}}]});
+      if (!args) return;
+      if ((size+=args.length)>4*1024*1024) throw invalidTool('limit');
+      // 复用公共校验器的 ID / index 关联，避免并行工具的参数串到一起。
+      const index = tool.index ?? guard.result().tool_calls.find(c=>!tool.id || c.id===tool.id)?.index;
+      if (index==null) throw invalidTool('identity_conflict');
+      if (!parts.has(index)) parts.set(index,{chunks:[],deltas:true});
+      const entry = parts.get(index);
+      entry.chunks.push(args);
+      entry.deltas &&= delta;
+    },
+    finish() {
+      for (const [index,{chunks,deltas}] of parts) {
+        let args;
+        if (deltas && chunks.length>1) {
+          const fields = Object.create(null);
+          let objects = true;
+          for (const chunk of chunks) {
+            let value;
+            try { value = JSON.parse(chunk); } catch { objects=false; break; }
+            if (!value || typeof value!=='object' || Array.isArray(value)) { objects=false; break; }
+            mergeFields(fields,value);
+          }
+          if (objects) args = JSON.stringify(fields);
+        }
+        args ??= deltas ? chunks.join('') : chunks.reduce(mergeArguments,'');
+        const call = {index,function:{arguments:args}};
+        guard.observe({choices:[{delta:{tool_calls:[call]}}]});
+      }
+    },
+  };
+}
 
 // 1214 的 remote 组只挂载云端 ToolSearch。用每轮独立的前缀区分客户端调用和普通正文。
 function clientToolTurn(body,tools) {
@@ -235,6 +287,7 @@ export async function nativeChat(route,payload,base,signal) {
     for (;;) {
       result.headers.set('Retry-After',response.headers.get('retry-after') || '60');
       const guard = completionGuard({});
+      const tools = traeToolStream(guard);
       let retryData;
       for await (const {event,data} of parseEvents(response.body,{signal})) {
         let item;
@@ -270,10 +323,11 @@ export async function nativeChat(route,payload,base,signal) {
           started = true;
           const args = item.arguments_delta ?? item.arguments ?? item.args;
           const tool = {index:item.index,id:item.tool_call_id || item.toolcall_id || item.id,
-            function:{name:item.tool_name || item.name,arguments:typeof args==='string'?args:JSON.stringify(args)}};
-          guard.observe({choices:[{delta:{tool_calls:[tool]}}]});
+            function:{name:item.tool_name || item.name}};
+          tools.observe(tool,typeof args==='string'?args:JSON.stringify(args),item.arguments_delta!=null);
         } else if (['turn_completion','request_completion','done','chat_done'].includes(event) || data==='[DONE]') {
           const reason = item.finish_reason || item.stop_reason || 'stop';
+          tools.finish();
           const tail = clientTurn?.finish(guard);
           if (tail) {
             context.append(tail);

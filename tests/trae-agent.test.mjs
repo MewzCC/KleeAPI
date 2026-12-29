@@ -10,6 +10,40 @@ const event = (name,data) => 'event: '+name+'\ndata: '+JSON.stringify(data)+'\n\
 const sse = (text,headers) => new Response(text,{headers:{'content-type':'text/event-stream',...headers}});
 const limited = event('error',{code:4011,message:'private-error'});
 const done = event('turn_completion',{task_completion:true});
+test('Trae combines per-field object deltas without losing command prefixes or sibling fields',async t=>{
+  const chunks=[
+    [0,{command:'ps aux --sort=-pm'}],
+    [1,{command:"docker ps --format '{{",opts:{flags:['a']}}],
+    [0,{command:'em | head -16',session:''}],
+    [1,{command:".Names}}' | sort",opts:{flags:['b']}}],
+    [0,{session:'session:2'}],
+  ];
+  t.mock.method(globalThis,'fetch',async()=>sse(chunks.map(([index,args])=>
+    event('tool_call_delta',{index,tool_call_id:'c'+index,tool_name:'mcp_client_run_command',
+      arguments_delta:JSON.stringify(args)})).join('')+done));
+  const result=await run('deepseek-v4.1-flash',false,{tools:[{type:'function',function:{name:'run_command'}}]});
+  assert.deepEqual(result.choices[0].message.tool_calls.map(c=>JSON.parse(c.function.arguments)),[
+    {command:'ps aux --sort=-pmem | head -16',session:'session:2'},
+    {command:"docker ps --format '{{.Names}}' | sort",opts:{flags:['a','b']}},
+  ]);
+});
+
+test('Trae keeps snapshots separate from deltas and rejects truncated streamed commands',async t=>{
+  const next=()=>run('deepseek-v4.1-flash',true,{tools:[{type:'function',function:{name:'run'}}]});
+  const queue=[
+    [{arguments:'{"command":"pwd"}'},{arguments:'{"command":"pwd -P"}'}],
+    [{arguments_delta:'{"command":"head -'},{arguments_delta:'{"session":"s"}'}],
+  ];
+  t.mock.method(globalThis,'fetch',async()=>sse(event('reasoning_delta',{delta:'thinking'})+
+    queue.shift().map(chunk=>event('tool_call_delta',{tool_call_id:'c',tool_name:'mcp_client_run',...chunk})).join('')+done));
+  const good=await next();
+  assert.match(good,/pwd -P/);
+  assert.match(good,/\[DONE\]/);
+  const bad=await next();
+  assert.match(bad,/incomplete_tool_call/);
+  assert.doesNotMatch(bad,/head -|session|\[DONE\]/);
+});
+
 test('v5 resumes two tool rounds and a user follow-up only on matching history',async t=>{
   const bodies=[];
   const messages=[{role:'user',content:'inspect'}];
