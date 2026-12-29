@@ -9,6 +9,7 @@ export {nativeRoute} from './routes.mjs';
 const oid = () => randomBytes(12).toString('hex');
 const rotated = new Map();
 const continuations = new Map();
+const internalTools = new Set(['ToolSearch','DeferExecuteTool','ExperienceRecall']);
 
 // Trae 的 arguments_delta 可以逐字段发送完整对象，后一个对象不是前一个的替换快照。
 function mergeFields(target,delta,depth=0) {
@@ -73,12 +74,14 @@ function clientToolTurn(body,tools) {
       ({tool_call_id,tool_name,status,content})=>({tool_call_id,tool_name,status,content}))) :
     body.input.user_message.messages[0].text_content;
   if (body.run_context) delete body.run_context.capabilities;
-  const prompt = input+'\nClient tools: '+JSON.stringify(definitions)+
+  const instruction = 'Client tools: '+JSON.stringify(definitions)+
     '\nTo request one client tool, output only '+marker+' {"name":"<tool name>","arguments":{...}} as plain text.'+
     ' Use the exact tool name and a JSON object. No code fences or ToolSearch. Wait for the result. Otherwise answer normally.';
+  const prompt = input+'\n'+instruction;
   body.input = {user_message:{messages:[{type:'text',text_content:prompt}]}};
   let buffer = '', plain = false;
   return {
+    instruction,
     push(delta) {
       if (plain) return delta;
       buffer += delta;
@@ -136,6 +139,7 @@ function v5Context(payload,body) {
   let output = '';
   return {
     body,state,
+    get hasOutput() { return output.length>0; },
     append(value) { output += value; },
     save(raw=[],calls=[]) {
       if (!state.context_id || !history_id_list.length) return;
@@ -196,6 +200,8 @@ function build(payload, headers, v3, cid, names) {
   if (!v3) {
     const remote = ['doubao-seed-2.2-turbo','deepseek-v4.1-flash-1214'].includes(model);
     const agent = {agent_type:remote?'solo_agent_remote':'solo_agent_lite',config_name:model,model_name:model};
+    if (remote && tools.length) raw_rules.push({file_path:'TOOL_ROUTING.md',rule_type:'always_apply',
+      content:'Use the listed client tools directly. Never use ToolSearch, DeferExecuteTool or ExperienceRecall. Preserve exact session identifiers.'});
     const run_context = {agent,base_render_context:{raw_rules}};
     if (tools.length) run_context.capabilities = {available_tool_list:tools.map(t=>t.full_label),mcp_tool_names:labels,mcp_tools:servers};
     return {turn:{session_id:cid,conversation_id:cid,user_message_id:randomUUID(),agent_run_id:randomUUID()},
@@ -239,14 +245,15 @@ export async function nativeChat(route,payload,base,signal) {
   const code = v3?'20261124':'20261216';
   const names = new Map();
   let context,clientTurn;
-  async function send(cid) {
+  async function send(cid,continuation) {
     signal?.throwIfAborted();
-    names.clear();
     const headers = {...base,'X-Ide-Version':'3.4.38','X-App-Version':'3.4.38',
       'X-App-Version-Code':code,'X-Ide-Version-Code':code,'X-Harness':v3?'1':'true',
       'X-Request-Id':randomUUID(),'X-Trae-Request-Id':randomUUID(),'User-Agent':v3?'TraeClient/TTNet':'Trae/3.4.38'};
     if (v3) Object.assign(headers,{'X-Plugin-Channel':'stable_cn','Package-Type':'stable_cn',
       'X-Bridge-Transport':'aha','X-User-Region':'CN','X-Agent-Host-Type':'0','X-Lgw-Req-Sdk-Type':'3'});
+    if (continuation) return upstreamFetch(url,{method:'POST',headers,signal,body:JSON.stringify(continuation)});
+    names.clear();
     const body = build(payload,headers,v3,cid,names);
     if (!v3) context = v5Context(payload,body);
     if (!v3 && payload.model==='deepseek-v4.1-flash-1214' && payload.tools?.length) {
@@ -284,11 +291,12 @@ export async function nativeChat(route,payload,base,signal) {
     return Response.json({code:4011},{status:429,headers:{'Retry-After':response.headers.get('retry-after') || '60'}});
   }
   async function* events() {
+    let hops = 0;
     for (;;) {
       result.headers.set('Retry-After',response.headers.get('retry-after') || '60');
       const guard = completionGuard({});
       const tools = traeToolStream(guard);
-      let retryData;
+      let retryData,continuation;
       for await (const {event,data} of parseEvents(response.body,{signal})) {
         let item;
         try { item = data === '[DONE]' ? {} : JSON.parse(data); }
@@ -319,7 +327,8 @@ export async function nativeChat(route,payload,base,signal) {
           usage.completion_tokens ??= Number.isFinite(src.output_tokens) ? src.output_tokens : undefined;
           yield frame('token_usage',usage);
         } else if (event==='tool_call' || event==='tool_call_delta') {
-          if (clientTurn && item.execution_target==='cloud') throw invalidTool('missing_call');
+          if (clientTurn && item.execution_target==='cloud' && item.tool_name &&
+              !internalTools.has(item.tool_name)) throw invalidTool('missing_call');
           started = true;
           const args = item.arguments_delta ?? item.arguments ?? item.args;
           const tool = {index:item.index,id:item.tool_call_id || item.toolcall_id || item.id,
@@ -328,10 +337,34 @@ export async function nativeChat(route,payload,base,signal) {
         } else if (['turn_completion','request_completion','done','chat_done'].includes(event) || data==='[DONE]') {
           const reason = item.finish_reason || item.stop_reason || 'stop';
           tools.finish();
+          // 仅处理已知的内部查询。不给未知工具或混合的客户端调用伪造执行结果。
+          const pending = guard.result().tool_calls;
+          if (context && names.size && pending?.every(c=>internalTools.has(c.function.name) && !names.has(c.function.name))) {
+            const state = context.state;
+            if (hops>=2 || !state.context_id || !state.history_id_list.length ||
+                ['length','max_tokens','content_filter'].includes(reason) ||
+                pending.some(c=>c.id==='call-'+c.index)) throw invalidTool('missing_call');
+            const message = 'No internal records are available. Use the client tools directly. '+
+              (clientTurn?.instruction ?? '');
+            const results = pending.map(c=>({tool_call_id:c.id,tool_name:c.function.name,
+              status:'success',content:message,output:message}));
+            continuation = {...state,input:{tool_results:{results}}};
+            break;
+          }
           const tail = clientTurn?.finish(guard);
           if (tail) {
             context.append(tail);
             yield frame('output',{response:tail});
+          }
+          // 部分 v5 响应仅返回推理和 tool_calls 结束标志。没有调用 ID 时不能伪造工具结果。
+          if (context && names.size && !context.hasOutput && !guard.pending &&
+              ['tool_calls','tool_use'].includes(reason) && hops<2 &&
+              context.state.context_id && context.state.history_id_list.length) {
+            const text_content = 'No client tool call was received or executed. Continue the original task. '+
+              'Send the complete call directly without searching for tools. '+
+              (clientTurn?.instruction ?? 'Use the declared client tools.');
+            continuation = {...context.state,input:{user_message:{messages:[{type:'text',text_content}]}}};
+            break;
           }
           const finish = ['length','max_tokens'].includes(reason)?'length':reason==='content_filter'?'content_filter':
             guard.pending || ['tool_calls','tool_use'].includes(reason)?'tool_calls':'stop';
@@ -355,6 +388,13 @@ export async function nativeChat(route,payload,base,signal) {
             yield frame('output',{response:text,reasoning_content:reasoning});
           }
         }
+      }
+      if (continuation) {
+        hops++;
+        response = await send(null,continuation);
+        if (await checkResponse()) continue;
+        yield frame('error',{code:4011});
+        return;
       }
       if (!retryData) return;
       if (!await retry(retryData) || !await checkResponse()) {

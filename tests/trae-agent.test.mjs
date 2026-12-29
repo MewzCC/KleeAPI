@@ -152,6 +152,60 @@ test('1214 rejects malformed or undeclared calls and preserves ordinary short te
   assert.equal((await next()).choices[0].message.content,'C');
 });
 
+test('1214 continues past cloud ToolSearch without exposing it or losing the marker',async t=>{
+  const bodies=[];
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    const body=JSON.parse(init.body);
+    bodies.push(body);
+    if (bodies.length===1) return sse(event('context_config',{context_id:'ctx'})+
+      event('history',{history:{history_id:'h1'}})+
+      event('tool_call_delta',{tool_name:'ToolSearch',tool_call_id:'internal',execution_target:'cloud',arguments_delta:'{}'})+done);
+    const marker=body.input.tool_results.results[0].content.match(/CALL_[a-f0-9]+/)[0];
+    return sse(event('output_text_delta',{delta:marker+' {"name":"execute_command","arguments":{"command":"uptime","session":"session:2"}}'})+done);
+  });
+  const reply=await run(v3,true,{tools:[{type:'function',function:{name:'execute_command'}}]});
+  assert.equal(bodies.length,2);
+  assert.deepEqual(bodies[1].turn,bodies[0].turn);
+  assert.deepEqual(bodies[1].history_id_list,['h1']);
+  assert.equal(bodies[1].input.tool_results.results[0].tool_call_id,'internal');
+  assert.match(reply,/execute_command/);
+  assert.match(reply,/\[DONE\]/);
+  assert.doesNotMatch(reply,/ToolSearch|CALL_/);
+});
+
+test('v5 limits internal continuations and respects a declared tool of the same name',async t=>{
+  let count=0;
+  t.mock.method(globalThis,'fetch',async()=>sse(event('context_config',{context_id:'ctx'})+
+    event('history',{history:{history_id:'h'+(++count)}})+
+    event('tool_call_delta',{tool_name:'ExperienceRecall',tool_call_id:'lookup',arguments_delta:'{}'})+done));
+  const next=name=>run('doubao-seed-2.2-turbo',false,{tools:[{type:'function',function:{name}}]});
+  await assert.rejects(next('run'),{code:'incomplete_tool_call'});
+  assert.equal(count,3);
+  assert.equal((await next('ExperienceRecall')).choices[0].message.tool_calls[0].function.name,'ExperienceRecall');
+  assert.equal(count,4);
+});
+
+test('1214 recovers a reasoning-only tool finish in the same context without inventing a result',async t=>{
+  const bodies=[];
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    const body=JSON.parse(init.body);
+    bodies.push(body);
+    if (bodies.length===1) return sse(event('context_config',{context_id:'ctx'})+
+      event('reasoning_delta',{delta:'checking'})+event('history',{history:{history_id:'h1'}})+
+      event('request_completion',{finish_reason:'tool_calls'}));
+    const marker=body.input.user_message.messages[0].text_content.match(/CALL_[a-f0-9]+/)[0];
+    return sse(event('output_text_delta',{delta:marker+' {"name":"run","arguments":{"command":"uptime"}}'})+done);
+  });
+  const reply=await run(v3,true,{tools:[{type:'function',function:{name:'run'}}]});
+  assert.equal(bodies.length,2);
+  assert.deepEqual(bodies[1].turn,bodies[0].turn);
+  assert.equal(bodies[1].input.tool_results,undefined);
+  assert.equal(bodies[1].context_id,'ctx');
+  assert.match(reply,/uptime/);
+  assert.match(reply,/\[DONE\]/);
+  assert.doesNotMatch(reply,/incomplete_tool_call|CALL_/);
+});
+
 test('1214 uses the remote v5 group with the requested model',async t=>{
   t.mock.method(globalThis,'fetch',async(url,init)=>{
     const agent=JSON.parse(init.body).run_context.agent;
