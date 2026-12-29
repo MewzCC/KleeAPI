@@ -63,10 +63,46 @@ function traeToolStream(guard) {
   };
 }
 
+// 仅从本轮已返回的工具结果推断终端状态，避免把旧连接的故障带入新请求。
+function terminalPolicy(messages,tools) {
+  const read = new Set(['terminal_read','read_terminal']);
+  const hidden = new Set();
+  if (!tools.some(t=>t.function.name==='execute_command')) return {hidden,rule:''};
+  const text = m => m.content?.map(p=>p.text).join('\n') ?? '';
+  const start = messages.findLastIndex(m=>m.role==='user');
+  const instructions = messages.filter((m,i)=>m.role==='system' || i===start).map(text).join('\n');
+  const selected = instructions.match(/(?:active (?:connection|session)|当前连接|当前会话)\s*[:：=]\s*(ssh|telnet|serial|串口)/i);
+  const ssh = selected ? selected[1].toLowerCase()==='ssh' :
+    /\bssh\b/i.test(instructions) && !/\b(telnet|serial)\b|串口/i.test(instructions);
+  if (ssh) hidden.add('terminal_send');
+  let blocked = false, seen = false;
+  for (const m of messages.slice(start+1)) {
+    if (m.role!=='tool') continue;
+    if (m.name==='terminal_send' && /only for a serial or telnet/i.test(text(m))) hidden.add('terminal_send');
+    if (m.name==='execute_command') {
+      blocked = /shell did not return to a clean prompt|(?:提示符|shell).{0,60}命令未发送/i.test(text(m));
+      seen = false;
+    }
+    if (read.has(m.name)) seen = true;
+  }
+  if (blocked) {
+    for (const t of tools) hidden.add(t.function.name);
+    return {hidden,rule:'The shell was not ready and the command was NOT sent. Stop calling tools. Explain this in the user’s language and ask them to check the prompt or reconnect. Do not claim success.'};
+  }
+  if (seen) for (const name of read) hidden.add(name);
+  const rule = 'Use execute_command for SSH shell commands, with a complete command and the exact selected session ID. '+
+    'Use terminal_send only on a supported serial or Telnet console. Never send control keys to recover a busy shell. '+
+    (seen?'Use the terminal output already returned. Do not read it again. ':
+      'Read the screen only when its contents are needed, never to poll command progress. ')+
+    'Use existing command results and answer as soon as sufficient.';
+  return {hidden,rule};
+}
+
 // 1214 的 remote 组只挂载云端 ToolSearch。用每轮独立的前缀区分客户端调用和普通正文。
-function clientToolTurn(body,tools) {
+function clientToolTurn(body,tools,messages) {
   const marker = 'CALL_'+randomBytes(6).toString('hex');
-  const definitions = tools.map(({function:fn})=>({
+  const {hidden,rule} = terminalPolicy(messages,tools);
+  const definitions = tools.filter(t=>!hidden.has(t.function.name)).map(({function:fn})=>({
     name:fn.name,description:fn.description,parameters:fn.parameters,
   }));
   const input = body.input.tool_results ?
@@ -74,14 +110,14 @@ function clientToolTurn(body,tools) {
       ({tool_call_id,tool_name,status,content})=>({tool_call_id,tool_name,status,content}))) :
     body.input.user_message.messages[0].text_content;
   if (body.run_context) delete body.run_context.capabilities;
-  const instruction = 'Client tools: '+JSON.stringify(definitions)+
-    '\nTo request one client tool, output only '+marker+' {"name":"<tool name>","arguments":{...}} as plain text.'+
-    ' Use the exact tool name and a JSON object. No code fences or ToolSearch. Wait for the result. Otherwise answer normally.';
+  const instruction = 'Client tools: '+JSON.stringify(definitions)+'\n'+rule+
+    (definitions.length?'\nTo request one client tool, output only '+marker+' {"name":"<tool name>","arguments":{...}} as plain text.'+
+    ' Use the exact tool name and a JSON object. No code fences or ToolSearch. Wait for the result. Otherwise answer normally.':'');
   const prompt = input+'\n'+instruction;
   body.input = {user_message:{messages:[{type:'text',text_content:prompt}]}};
   let buffer = '', plain = false;
   return {
-    instruction,
+    instruction,hidden,
     push(delta) {
       if (plain) return delta;
       buffer += delta;
@@ -257,9 +293,9 @@ export async function nativeChat(route,payload,base,signal) {
     const body = build(payload,headers,v3,cid,names);
     if (!v3) context = v5Context(payload,body);
     if (!v3 && payload.model==='deepseek-v4.1-flash-1214' && payload.tools?.length) {
-      clientTurn = clientToolTurn(context.body,payload.tools);
+      clientTurn = clientToolTurn(context.body,payload.tools,payload.messages);
       names.clear();
-      for (const {function:fn} of payload.tools) names.set(fn.name,fn.name);
+      for (const {function:fn} of payload.tools) if (!clientTurn.hidden.has(fn.name)) names.set(fn.name,fn.name);
     }
     const json = JSON.stringify(context?.body ?? body);
     return upstreamFetch(url,{method:'POST',headers,signal,body:v3?seal(json,headers):json});

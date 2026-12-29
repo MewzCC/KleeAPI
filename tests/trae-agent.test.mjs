@@ -206,6 +206,42 @@ test('1214 recovers a reasoning-only tool finish in the same context without inv
   assert.doesNotMatch(reply,/incomplete_tool_call|CALL_/);
 });
 
+test('1214 selects SSH tools from current turn results and resets on a new user request',async t=>{
+  const tools=['execute_command','terminal_send','terminal_read'].map(name=>({type:'function',function:{name}}));
+  const messages=[{role:'system',content:'Active connection: SSH. Also supports Telnet.'},{role:'user',content:'查看状态'}];
+  const prompts=[];
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    const body=JSON.parse(init.body);
+    prompts.push(body.input.user_message.messages[0].text_content);
+    return sse(event('output_text_delta',{delta:'ok'})+done);
+  });
+  async function offered() {
+    await run(v3,false,{messages,tools});
+    return JSON.parse(prompts.at(-1).split('Client tools: ').at(-1).split('\n')[0]).map(t=>t.name);
+  }
+  function result(name,content) {
+    const id='call'+messages.length;
+    messages.push({role:'assistant',tool_calls:[{id,type:'function',function:{name,arguments:'{"session":"2"}'}}]},
+      {role:'tool',tool_call_id:id,content});
+  }
+  assert.deepEqual(await offered(),['execute_command','terminal_read']);
+  result('terminal_read','old screen');
+  assert.deepEqual(await offered(),['execute_command']);
+  result('execute_command','ok');
+  assert.deepEqual(await offered(),['execute_command','terminal_read']);
+  result('execute_command','the shell did not return to a clean prompt; the command was not sent');
+  assert.deepEqual(await offered(),[]);
+  result('terminal_read','old screen');
+  assert.deepEqual(await offered(),[]);
+  messages.push({role:'user',content:'重新读取屏幕'});
+  assert.deepEqual(await offered(),['execute_command','terminal_read']);
+  messages[0].content='Active connection: Telnet';
+  assert.deepEqual(await offered(),['execute_command','terminal_send','terminal_read']);
+  messages[0].content='Terminal assistant';
+  result('terminal_send','terminal_send is only for a serial or Telnet device console');
+  assert.deepEqual(await offered(),['execute_command','terminal_read']);
+});
+
 test('1214 uses the remote v5 group with the requested model',async t=>{
   t.mock.method(globalThis,'fetch',async(url,init)=>{
     const agent=JSON.parse(init.body).run_context.agent;
