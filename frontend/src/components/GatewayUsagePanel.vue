@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onDeactivated, onUnmounted, ref, watch } from 'vue'
+import { computed, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { request } from '../api/client'
 import { kleeTheme } from '../modules/decoration'
@@ -10,8 +10,22 @@ import {
   filterConversationMessages, type ConversationRoleFilter,
   type GatewayCall, type GatewayUsage, type ConversationLog, type UsageSettings,
 } from '../modules/gateway-usage'
-import GatewayUsageChart from './GatewayUsageChart.vue'
 import ConsoleIcon from './ConsoleIcon.vue'
+
+// 部署后旧页面的图表资源可能已被替换。统计和明细独立显示。
+const GatewayUsageChart = shallowRef<typeof import('./GatewayUsageChart.vue')['default']>()
+const chartUnavailable = ref(false)
+let chartTimer: ReturnType<typeof setTimeout> | undefined
+onMounted(async () => {
+  chartTimer = setTimeout(() => { chartUnavailable.value = true }, 15000)
+  try {
+    GatewayUsageChart.value = (await import('./GatewayUsageChart.vue')).default
+  } catch {
+    chartUnavailable.value = true
+  } finally { clearTimeout(chartTimer) }
+})
+onUnmounted(() => clearTimeout(chartTimer))
+function reloadPage() { location.reload() }
 
 const props = defineProps<{ initialGroup?: string }>()
 const snapshot = ref<GatewayUsage>()
@@ -288,7 +302,7 @@ async function showDetail(row: GatewayCall) {
 
       <el-empty v-if="!filtered.length" :description="snapshot.records.length ? '当前筛选条件下没有记录。' : '暂无调用记录。通过统一网关发起调用后可在这里查看。'" />
       <template v-else>
-        <el-row class="usage-charts">
+        <el-row v-if="GatewayUsageChart" class="usage-charts">
           <el-card shadow="never" class="usage-chart-panel">
             <template #header>
               <el-row align="middle" justify="space-between" class="usage-heading">
@@ -316,6 +330,11 @@ async function showDetail(row: GatewayCall) {
             <GatewayUsageChart :option="models" title="模型调用量" label="按调用次数排名的前八个模型" :can-drill-down="isAutoUsageModel" @drill-down="openGroupUsage" @expand="expandedChart = 'models'" />
           </el-card>
         </el-row>
+
+        <el-alert v-else-if="chartUnavailable" type="warning" show-icon :closable="false" title="图表加载失败，统计和调用记录仍可查看。">
+          <el-button link type="primary" @click="reloadPage">重新加载页面</el-button>
+        </el-alert>
+        <p v-else class="muted" role="status">正在加载图表…</p>
 
         <section class="usage-records" aria-label="调用明细">
         <el-row align="middle" justify="space-between" class="usage-heading">
@@ -385,7 +404,7 @@ async function showDetail(row: GatewayCall) {
     </template>
   </el-card>
 
-  <el-dialog v-model="chartDialogOpen" :title="chartTitle" width="min(1280px, calc(100vw - 24px))" top="4vh" destroy-on-close class="usage-chart-dialog">
+  <el-dialog v-if="GatewayUsageChart" v-model="chartDialogOpen" :title="chartTitle" width="min(1280px, calc(100vw - 24px))" top="4vh" destroy-on-close class="usage-chart-dialog">
     <p class="muted usage-chart-help">筛选条件与页面统计同步。{{ expandedChart === 'trend' ? '点击图例可切换系列，底部滑块可调整日期范围。' : '点击自动模型组可查看实际模型用量。' }}<span class="usage-chart-mobile-tip">图表可左右滑动查看。</span></p>
     <div class="usage-expanded-filters">
       <el-select v-model="days" aria-label="放大时间范围"><el-option label="最近 7 天" :value="7" /><el-option label="最近 30 天" :value="30" /><el-option label="全部保留记录" :value="0" /></el-select>
