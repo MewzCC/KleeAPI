@@ -11,7 +11,6 @@ import {codexPlanName} from '../modules/codex-quota'
 import type {CodexState as State} from '../modules/codex'
 
 type Login=NonNullable<State['login']>
-const method=ref<'device'|'browser'>('device')
 const props=withDefaults(defineProps<{section?:'all'|'accounts'|'quota'|'image'|'none'}>(),{section:'all'})
 const state=ref<State>(),error=ref(''),busy=ref(''),reading=ref(false)
 let timer:ReturnType<typeof setTimeout>|undefined,disposed=false,active=true
@@ -66,14 +65,14 @@ async function action(kind:'login'|'cancel'|'logout'|'enable',uid?:string,enable
   busy.value=kind+(uid?':'+uid:'');error.value=''
   try{
     if(kind==='login'){
-      const result=await post<Login>('gateway','/api/codex/login',{uid,...(session.adminLogin?{method:method.value}:{})})
+      const result=await post<Login>('gateway','/api/codex/login',{uid})
       if(disposed)return
       const official=new URL(result.url)
       if(official.protocol!=='https:'||!['auth.openai.com','chatgpt.com'].includes(official.hostname)||official.username||official.password)throw new Error('官方网页登录地址无效。')
       login.value=result
       if(state.value)state.value={...state.value,login:result}
-      // 管理员可自行选择授权设备，拿到链接前不打开空白页。
-      if(!session.adminLogin&&result.status==='pending'){
+      // 先确认官方地址，再打开登录页。若浏览器拦截弹窗，页面内仍有同一链接。
+      if(result.status==='pending'){
         try{window.open(official.href,'_blank','noopener,noreferrer')}catch{ /* 页面内保留官方链接。 */ }
       }
     }else if(kind==='cancel')await request('gateway','/api/codex/login',{method:'DELETE'})
@@ -99,26 +98,15 @@ defineExpose({state,error,reading,refresh})
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <el-alert v-if="state?.error && safe(state.error.message) !== error" :title="safe(state.error.message)" type="warning" :closable="false" />
       <p class="muted codex-account-intro">每个账号独立保存授权、套餐和额度。文本对话{{ state?.concurrencyLimit ? '最多 ' + state.concurrencyLimit + ' 个并发' : '不设本地并发上限' }}；生图{{ state?.imageConcurrencyLimit === 0 ? '不设本地并发上限' : '最多 ' + (state?.imageConcurrencyLimit ?? 1000) + ' 个并发' }}，独立计算。</p>
-      <div v-if="session.adminLogin" class="codex-account-toolbar">
-        <el-radio-group v-model="method" aria-label="登录方式" :disabled="pending || !!busy">
-          <el-radio-button value="device">设备码登录</el-radio-button>
-          <el-radio-button value="browser">网页登录</el-radio-button>
-        </el-radio-group>
-        <span class="muted">{{ method==='device' ? '在官方页面确认后自动连接，无需粘贴回调。' : '远程设备可能需要手动提交回调地址。' }}</span>
-      </div>
       <div class="codex-account-toolbar"><el-button type="primary" :disabled="!access('gateway') || pending || !!busy" :loading="busy==='login'" @click="action('login')"><ConsoleIcon v-if="busy!=='login'" name="add" :size="16" />添加 ChatGPT 账号</el-button><span class="muted">已连接 {{ connected.length }} 个账号</span></div>
       <section v-if="preparingLogin || pending" class="codex-auth-status" role="status" aria-live="polite" aria-label="ChatGPT 网页授权状态">
         <div class="codex-auth-heading"><div class="codex-auth-title"><ConsoleIcon name="key" :size="20" /><h3>{{ pending ? '等待完成网页授权' : '正在准备网页登录' }}</h3></div><el-tag :type="pending ? 'warning' : 'info'" effect="plain">{{ pending ? '等待授权' : '准备中' }}</el-tag></div>
         <p v-if="loginAccount" class="muted">正在重新授权 {{ loginAccount }}</p>
         <template v-if="pending && login">
-          <template v-if="login.userCode">
-            <p>打开官方登录页，输入设备码 <strong>{{ login.userCode }}</strong> 并确认授权。服务器会自动接收结果。</p>
-            <p class="muted">只在官方页面输入自己申请的设备码，请勿分享。如未启用，请检查 ChatGPT 安全设置或工作区权限。</p>
-          </template>
-          <p v-else>点击“打开官方登录页”登录 ChatGPT。请保留当前管理页，以便查看授权结果。</p>
+          <p>请在 ChatGPT 官方页面登录，授权成功后账号列表会自动刷新。如果浏览器拦截了弹窗，请点击“打开官方登录页”。</p>
           <div class="codex-auth-actions"><el-button tag="a" type="primary" :href="login.url" target="_blank" rel="noopener noreferrer">打开官方登录页<ConsoleIcon name="arrow" :size="16" /></el-button><el-button v-if="canCopy" @click="copy(login!.url)">复制登录链接</el-button><el-button class="codex-auth-cancel" :loading="busy==='cancel'" :disabled="!!busy && busy!=='cancel'" @click="action('cancel')">取消登录</el-button></div>
           <p v-if="!canCopy" class="muted">如需在另一台设备授权，请右键或长按“打开官方登录页”复制链接。请勿将链接分享给他人。</p>
-          <LoginCallback v-if="session.adminLogin && !login.userCode" :key="login.id" platform="codex" :id="login.id" />
+          <LoginCallback v-if="session.adminLogin" :key="login.id" platform="codex" :id="login.id" :login-url="login.url" />
           <p class="muted codex-auth-note">有效期至 {{ date(login.expiresAt) }}。更换账号前请取消本次登录。</p>
         </template>
         <p v-else class="muted">正在获取官方授权信息，请稍候…</p>
