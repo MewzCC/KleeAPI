@@ -7,7 +7,7 @@ const props=defineProps<{connected:boolean;supported:boolean;pending:boolean;sco
 const emit=defineEmits<{busy:[value:boolean];generated:[]}>()
 const prompt=ref('一只橘猫坐在窗台上，温暖的午后阳光，水彩插画。')
 const generating=ref(false),error=ref(''),status=ref(''),preview=ref(''),filename=ref('')
-const unavailable=computed(()=>!session.keys.gateway?'请先保存网关 API Key。':!props.connected?'请先通过上方网页登录 ChatGPT。':!props.supported?'当前运行时尚未确认支持生图，请刷新状态。':props.pending?'请先完成当前登录操作。':'')
+const unavailable=computed(()=>!session.adminLogin && !session.keys.gateway?'请先保存网关 API Key。':!props.connected?'请先通过上方网页登录 ChatGPT。':!props.supported?'当前运行时尚未确认支持生图，请刷新状态。':props.pending?'请先完成当前登录操作。':'')
 let controller:AbortController|undefined,disposed=false
 function cancel(){controller?.abort()}
 function releasePreview(){if(preview.value)URL.revokeObjectURL(preview.value);preview.value=''}
@@ -17,7 +17,7 @@ async function generate(){
   generating.value=true;emit('busy',true);error.value='';status.value='正在生成图片，请稍候…'
   let next=''
   try{
-    const result=await generateCodexImage({baseURL:baseURL('gateway'),apiKey:session.keys.gateway,prompt:prompt.value,signal:current.signal,scope:props.scope})
+    const result=await generateCodexImage({baseURL:baseURL('gateway'),adminLogin:session.adminLogin,apiKey:session.keys.gateway,prompt:prompt.value,signal:current.signal,scope:props.scope})
     next=URL.createObjectURL(result.blob)
     const image=new Image();image.src=next
     await image.decode().catch(()=>{throw new Error('返回的图片无法解码，请重试。')})

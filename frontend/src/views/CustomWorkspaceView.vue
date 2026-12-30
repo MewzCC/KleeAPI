@@ -6,7 +6,7 @@ import WorkspaceSidebar from '../components/WorkspaceSidebar.vue'
 import KeyPanel from '../components/KeyPanel.vue'
 import ThemeToggle from '../components/ThemeToggle.vue'
 import { sidebarCollapsed } from '../modules/sidebar'
-import { baseURL, platformLink, safe, session } from '../modules/session'
+import { access, baseURL, platformLink, safe, session } from '../modules/session'
 import { channelModels, type Channel } from '../modules/custom-channels'
 import { request } from '../api/client'
 
@@ -45,7 +45,7 @@ async function load(payload?: object) {
     if (version === revision) busy.value = false
   }
 }
-watch(() => session.keys.gateway, key => {
+watch(() => access('gateway'), key => {
   revision++
   channels.value = []
   open.value = false
@@ -93,9 +93,9 @@ const summary = computed(() => channels.value.map(c => ({ c, models: channelMode
       <div class="page-content">
         <div class="page-heading">
           <div><p class="eyebrow">OpenAI 兼容接口</p><h1>自定义渠道</h1><p>按密钥获取模型，通过统一网关调用。相同名称的模型会自动合并。</p></div>
-          <el-button v-if="tab === 'accounts'" type="primary" :disabled="busy || !session.keys.gateway" @click="edit()">＋ 添加渠道</el-button>
+          <el-button v-if="tab === 'accounts'" type="primary" :disabled="busy || !access('gateway')" @click="edit()">＋ 添加渠道</el-button>
         </div>
-        <KeyPanel v-if="tab === 'settings' || !session.keys.gateway" platform="gateway" @saved="load()" />
+        <KeyPanel v-if="tab === 'settings' || !access('gateway')" platform="gateway" @saved="load()" />
         <template v-else>
           <section class="panel">
             <div class="section-heading">

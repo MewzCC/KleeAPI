@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { request } from '../api/client'
 import { newApiArchive } from '../modules/newapi-metadata'
 import { copy } from '../modules/workspace'
-import { date, names, safe, session } from '../modules/session'
+import { access, date, names, safe, session } from '../modules/session'
 import { modelTypeLabels, modelTypeLabel, type ModelType, canTestHealthModel, filteredHealthModels, healthCounts, healthLabels, matchingHealthModels, type HealthFilter, type HealthModel, type ModelHealthSnapshot } from '../modules/model-health'
 
 const props = defineProps<{ scope?: 'codex' }>()
@@ -13,7 +13,7 @@ const state = ref<ModelHealthSnapshot>({ models: [], job: null }), error = ref('
 const modelType = ref<ModelType | 'all'>('all')
 const query = ref(''), platform = ref('all'), filter = ref<HealthFilter>('all'), page = ref(1)
 const selectedIds = ref(new Set<string>())
-const connected = computed(() => !!session.keys.gateway)
+const connected = computed(() => !!access('gateway'))
 const running = computed(() => state.value.job?.status === 'running')
 const pendingModels = computed(() => new Set(running.value ? state.value.job?.pendingModelIds || [] : []))
 const scoped = computed(() => matchingHealthModels(state.value.models, '', props.scope || platform.value, modelType.value))
@@ -119,7 +119,7 @@ function activate() { active = true; void refresh() }
 function deactivate() { active = false; revision++; loading.value = false; clearTimeout(timer) }
 watch([query, platform, modelType, filter], () => { page.value = 1 })
 watch(() => filtered.value.length, total => { page.value = Math.min(page.value, Math.max(1, Math.ceil(total / 10))) })
-watch(() => session.keys.gateway, () => { revision++; state.value = { models: [], job: null }; selectedIds.value = new Set(); loading.value = false; void refresh() })
+watch(() => access('gateway'), () => { revision++; state.value = { models: [], job: null }; selectedIds.value = new Set(); loading.value = false; void refresh() })
 onMounted(activate); onActivated(activate); onDeactivated(deactivate); onUnmounted(deactivate)
 </script>
 

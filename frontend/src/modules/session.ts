@@ -57,7 +57,7 @@ export async function initialize() {
       "",
       location.pathname + location.search,
     );
-  for (const p of platforms) session.keys[p] = storedKey(p);
+
   try {
     const response = await fetch("/api/config", {
       signal: AbortSignal.timeout(15000),
@@ -80,19 +80,7 @@ export async function initialize() {
     if (!platforms.includes(config.platform))
       throw new Error("本地服务平台配置无效。");
     session.platform = config.platform;
-    if (session.adminLogin) {
-      // Load local keys into memory only after the server has verified the session.
-      await Promise.all(platforms.map(async p => {
-        session.keys[p] = "";
-        try {
-          const result = await fetch(baseURL(p) + "/api/key/local", {
-            method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
-            body: "{}", signal: AbortSignal.timeout(5000),
-          });
-          if (result.ok) session.keys[p] = (await result.json()).apiKey || "";
-        } catch { /* Other platforms can still be managed if one is offline. */ }
-      }));
-    }
+    for (const p of platforms) session.keys[p] = session.adminLogin ? "" : storedKey(p);
     session.gatewayLanAccess = config.gatewayLanAccess === true;
     session.gatewayLanBaseURLs = Array.isArray(config.gatewayLanBaseURLs)
       ? config.gatewayLanBaseURLs.filter(
@@ -139,6 +127,9 @@ export async function initialize() {
     session.error = safe(e);
   }
 }
+export function access(p: Platform) {
+  return session.adminLogin || session.keys[p];
+}
 export function baseURL(p: Platform) {
   return !import.meta.env.DEV && p === session.platform
     ? location.origin
@@ -156,6 +147,7 @@ export function portalLink() {
 }
 export function saveLocal(p: Platform, key: string, remember: boolean) {
   session.keys[p] = key;
+  if (session.adminLogin) return;
   try {
     sessionStorage.setItem(`klee.${p}`, key);
     if (remember) localStorage.setItem(`klee.${p}`, key);

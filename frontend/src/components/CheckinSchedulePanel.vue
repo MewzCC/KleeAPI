@@ -3,7 +3,7 @@ import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watc
 import { ElMessage, ElMessageBox } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { request } from '../api/client'
-import { names, platformLink, safe, session } from '../modules/session'
+import { access, names, platformLink, safe, session } from '../modules/session'
 import type { Platform, Snapshot } from '../types'
 import ConsoleIcon from './ConsoleIcon.vue'
 
@@ -25,7 +25,7 @@ const editorOpen = ref(false), editingId = ref(''), formError = ref('')
 const draft = ref<Draft>({ name: '每日签到', enabled: true, time: '03:00', platforms: [...platforms] })
 const immediate = ref<Snapshot>()
 const isGateway = computed(() => props.platform === 'gateway')
-const connected = computed(() => !!session.keys[props.platform])
+const connected = computed(() => !!access(props.platform))
 const locked = computed(() => !!busy.value || state.value.running)
 const path = '/api/checkin/schedules'
 const formatTime = (value: number | null | undefined) => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '—'
@@ -97,7 +97,7 @@ async function checkinAll() {
 }
 function start() { if (!timer) { void refresh(); timer = setInterval(() => { void refresh() }, 15000) } }
 function stop() { clearInterval(timer); timer = undefined; revision++; loading.value = false }
-watch(() => session.keys[props.platform], () => { stop(); state.value = { tasks: [], running: false }; editorOpen.value = false; start() })
+watch(() => access(props.platform), () => { stop(); state.value = { tasks: [], running: false }; editorOpen.value = false; start() })
 onMounted(start)
 onActivated(start)
 onDeactivated(stop)

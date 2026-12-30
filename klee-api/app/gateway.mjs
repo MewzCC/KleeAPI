@@ -1,3 +1,4 @@
+import { consoleProxy } from './console-proxy.mjs';
 import { capabilities, aggregateCapabilities, selectModels } from './model-capabilities.mjs';
 import {createConcurrencyLimiter} from './concurrency.mjs';
 import { serveFrontend } from "./web.mjs";
@@ -457,13 +458,7 @@ export async function createGateway({
   const requests = createConcurrencyLimiter({limit:config.chatConcurrency});
   const imageRequests = createConcurrencyLimiter({limit:config.codex.imageConcurrency,code:'image_concurrency_limit',message:`生图并发已达到配置上限 ${config.codex.imageConcurrency}，请稍后重试`});
 
-  async function call(platform, path, init = {}) {
-    if (init.signal?.aborted) throw abortError(init.signal);
-    if (bridge)
-      return abortable(
-        Promise.resolve().then(() => bridge(platform, path, init)),
-        init.signal,
-      );
+  function platformKey(platform) {
     let key;
     try {
       key = readFileSync(
@@ -489,6 +484,17 @@ export async function createGateway({
         503,
         "platform_key_unavailable",
       );
+    return key;
+  }
+
+  async function call(platform, path, init = {}) {
+    if (init.signal?.aborted) throw abortError(init.signal);
+    if (bridge)
+      return abortable(
+        Promise.resolve().then(() => bridge(platform, path, init)),
+        init.signal,
+      );
+    const key = platformKey(platform);
     return upstreamFetch("http://127.0.0.1:" + config.ports[platform] + path, {
       ...init,
       timeout: path === '/api/pool/chat/completions' ? null : 120000,
@@ -1236,7 +1242,10 @@ export async function createGateway({
         if (!memoryKey) atomicWrite(keyFile, value + '\n');
         apiKey = value;
       });
-      if (!authorized(token(req)))
+      const managed = admin?.hasSession(req);
+      if (managed && path.startsWith("/api/console/"))
+        return await consoleProxy(req,res,url,config.ports,p=>p==="gateway"?apiKey:platformKey(p));
+      if (!managed && !authorized(token(req)))
         throw new ApiError("Invalid API key", 401, "invalid_api_key");
       if(req.method==='POST'&&['/v1/chat/completions','/v1/responses','/codex/v1/chat/completions','/codex/v1/responses'].includes(path)){
         res.setHeader('X-Request-ID',randomUUID());
@@ -1256,7 +1265,7 @@ export async function createGateway({
           finally { controllers.delete(controller); res.off('close', cancel); }
         }
       }
-      if (await codex.handle(req,res,path)) return;
+      if (await codex.handle(req,res,path,managed)) return;
       if(path==='/api/gateway/model-health'&&req.method==='GET')return json(res,200,await modelTests.snapshot());
       if(path==='/api/gateway/model-health'&&req.method==='PATCH'){
         const body=await readBody(req,4096);
@@ -1269,7 +1278,7 @@ export async function createGateway({
       if(path==='/api/gateway/model-health/tests'&&req.method==='POST'){
         const body=await readBody(req,65536);
         if(!body||Array.isArray(body)||Object.keys(body).some(key=>key!=='modelIds'))throw new ApiError('检测参数无效',400,'invalid_model_test');
-        await modelTests.start(body.modelIds,token(req));return json(res,202,await modelTests.snapshot());
+        await modelTests.start(body.modelIds,managed ? apiKey : token(req));return json(res,202,await modelTests.snapshot());
       }
       if(path==='/api/gateway/model-health/tests'&&req.method==='DELETE'){modelTests.cancel();return json(res,200,await modelTests.snapshot());}
       const healthPath=path.match(/^\/api\/gateway\/model-health\/([^/]+)$/);
@@ -1344,7 +1353,7 @@ export async function createGateway({
             400,
             "invalid_api_key_format",
           );
-        if (!authorized(token(req)))
+        if (!managed && !authorized(token(req)))
           throw new ApiError("Invalid API key", 401, "invalid_api_key");
         if (!memoryKey) atomicWrite(keyFile, body.apiKey + "\n");
         apiKey = body.apiKey;

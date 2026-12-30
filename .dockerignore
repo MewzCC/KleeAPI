@@ -34,6 +34,8 @@
 !klee-api/Klee-codex-web/NOTICE.md
 !scripts/
 !scripts/manager.mjs
+!scripts/admin-edge.mjs
+!scripts/set-admin-password.mjs
 !scripts/preflight.mjs
 !scripts/resolve-node.sh
 !scripts/build-release.mjs

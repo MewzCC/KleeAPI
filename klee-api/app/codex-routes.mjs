@@ -1,3 +1,4 @@
+import {completeCodexCallback} from './login-callback.mjs';
 import { capabilities, selectModels } from './model-capabilities.mjs';
 import { clientModel, clientError, cleanMetadata } from './public-api.mjs';
 import {randomUUID} from 'node:crypto';
@@ -183,7 +184,7 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
   return {
     snapshot:async()=>publicModels(await provider.snapshot()),
     completion,
-    async handle(req,res,path){
+    async handle(req,res,path,managed=false){
       if(path==='/codex/v1/models'&&req.method==='GET'){
         const state=await provider.status();
         if(!state.available)throw new ApiError(state.error?.message||'Codex 运行时不可用',503,state.error?.code||'codex_runtime_unavailable');
@@ -201,6 +202,11 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
         finally{stop?.();}
       }
       if(path==='/api/codex/status'&&req.method==='GET'){json(res,200,await published(await provider.status()));return true;}
+      if(managed && path==='/api/codex/login/callback' && req.method==='POST'){
+        const body=await readBody(req,32768);
+        await completeCodexCallback((await provider.status()).login,body);
+        json(res,200,{ok:true});return true;
+      }
       if(path==='/api/codex/login'&&req.method==='POST'){
         const body=await readBody(req,4096);if(!body||Array.isArray(body)||Object.keys(body).some(key=>key!=='uid')||(body.uid!==undefined&&typeof body.uid!=='string'))throw new ApiError('登录参数仅支持账号 uid',400,'codex_invalid_request');
         json(res,200,await provider.login(body.uid));return true;

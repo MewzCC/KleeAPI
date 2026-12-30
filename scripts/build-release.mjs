@@ -67,7 +67,7 @@ export async function stageRelease({ source, destination, runtimeFiles = {}, pla
     ? ['Start-Manager.cmd', 'Stop-Manager.cmd', 'Start-Manager.ps1', 'Stop-Manager.ps1', 'scripts/resolve-node.ps1', 'scripts/setup-qoder-runtime.mjs']
     : ['Start-Manager.sh', 'Stop-Manager.sh', 'Status-Manager.sh', 'scripts/resolve-node.sh', 'deploy/linux/klee-api.service', 'deploy/nginx-api.conf'];
   for (const path of [...platformFiles, 'LICENSE', 'README.md', 'signin.sh',
-    'scripts/manager.mjs', 'scripts/preflight.mjs',
+    'scripts/manager.mjs', 'scripts/preflight.mjs', 'scripts/set-admin-password.mjs', 'scripts/admin-edge.mjs',
     'docs/TUTORIAL.md', 'docs/API-GUIDE.md', 'docs/NOTICE.md', 'docs/DOCKER.md', 'docs/LINUX.md', 'docs/AGENT-DEPLOY.md']) await copy(path);
   for (const directory of ['klee-api/app', 'klee-api/Klee-workbuddy-web', 'klee-api/Klee-trae-web', 'klee-api/Klee-qoder-web', 'klee-api/Klee-codex-web']) {
     for (const path of await filesUnder(source, directory)) {
@@ -109,7 +109,7 @@ export async function stageRelease({ source, destination, runtimeFiles = {}, pla
   if (platform === 'linux') await put('先看这里.txt', 'KleeAPI Linux ' + arch + ' ' + pkg.version + '\n\n'
     + (bundledLinuxNode ? '内置官方 Node.js ' + nodeVersion + ' 和管理页面，无需安装 Node、npm 或现场编译。需要匹配架构的现代 glibc Linux。\n' : '需要受支持的 glibc Linux 和 Node.js >=22.12.0；已包含管理页面，不需要 npm 或现场编译。\n')
     + '启动：bash ./Start-Manager.sh；状态：bash ./Status-Manager.sh；停止：bash ./Stop-Manager.sh。\n'
-    + '管理地址仅在服务器本机开放，远程管理请使用 SSH 隧道；常驻运行参考 docs/LINUX.md 和 deploy/linux/klee-api.service。\n'
+    + '管理地址默认仅在本机开放，内网 HTTPS 管理参考 docs/DOCKER.md；常驻运行参考 docs/LINUX.md 和 deploy/linux/klee-api.service。\n'
     + 'Codex、Qoder 原生组件按需从官方渠道独立安装，本包不含 Windows 运行时。\n'
     + '本包不含发布者账号、Key、聊天记录、设备身份或宠物文件。首次启动生成新的本地数据，请重新授权账号。\n'
     + '升级前停止服务并备份各 *-Chat/data 与 klee-config.json；不要用新包覆盖已有数据。\n');

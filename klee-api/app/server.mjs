@@ -1,3 +1,4 @@
+import { parseLoginCallback } from './login-callback.mjs';
 import { capabilities, selectModels } from "./model-capabilities.mjs";
 import { isAdminPage, serveFrontend } from "./web.mjs";
 import { localKey } from "./local-key.mjs";
@@ -784,20 +785,21 @@ export async function createService({
         : {}),
     };
   }
-  async function authorize(req, res) {
-    if (req.method !== "GET") {
+  async function authorize(req, res, manual) {
+    if (!manual && req.method !== "GET") {
       res.writeHead(405);
       res.end();
       return;
     }
-    const url = "http://127.0.0.1:18080" + req.url;
+    const url = manual?.url ?? "http://127.0.0.1:18080" + req.url;
     pruneLogins();
     const [id, entry] =
       [...pending].find(
-        ([, e]) =>
-          e.status === "pending" && adapter.matchesCallback?.(e.data, url),
+        ([key, e]) =>
+          (!manual || key === manual.id) && e.status === "pending" && adapter.matchesCallback?.(e.data, url),
       ) ?? [];
     if (!entry) {
+      if (manual) throw new ApiError("登录请求不匹配或已过期",400,"invalid_callback");
       res.writeHead(400, {
         "Content-Type": "text/plain; charset=utf-8",
         "Cache-Control": "no-store",
@@ -814,6 +816,7 @@ export async function createService({
           pending.get(id) === entry && Date.now() - entry.createdAt < 600000,
       );
       Object.assign(entry, imported, { status: "ready" });
+      if (manual) return json(res,200,{ok:true});
       res.writeHead(200, {
         "Content-Type": "text/plain; charset=utf-8",
         "Cache-Control": "no-store",
@@ -821,7 +824,8 @@ export async function createService({
       res.end("登录完成，请返回 KleeAPI 管理页面。");
     } catch {
       entry.status = "failed";
-      entry.message = "登录回调未能完成，请重新登录或手动导入 JSON。";
+      entry.message = "登录回调未能完成，请重新登录。";
+      if (manual) throw new ApiError(entry.message,400,"invalid_callback");
       res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
       res.end(entry.message);
     }
@@ -895,7 +899,8 @@ export async function createService({
           () => store.apiKey,
           (value) => store.replaceKey(value, store.apiKey),
         );
-      if (!store.authorized(token(req)))
+      const managed = admin?.hasSession(req);
+      if (!managed && !store.authorized(token(req)))
         throw new ApiError("API Key 无效", 401, "invalid_api_key");
       if (req.method === "POST" && path === "/api/onboarding")
         return json(
@@ -922,16 +927,18 @@ export async function createService({
         });
       if (req.method === "POST" && path === "/api/key") {
         const body = await readBody(req, 4096);
-        store.replaceKey(body.apiKey, token(req));
+        store.replaceKey(body.apiKey, managed ? store.apiKey : token(req));
         return json(res, 200, { ok: true });
       }
       if (req.method === "POST" && path === "/api/accounts/import") {
         const body = await readBody(req, 6 * 1024 * 1024);
-        return json(res, 200, await importAccount(body.json));
+        const imported = await importAccount(body.json);
+        return json(res, 200, managed ? {account:imported.account} : imported);
       }
       if (req.method === "POST" && path === "/api/accounts/desktop") {
         if (!adapter.desktop) throw new ApiError("此平台不支持读取桌面登录");
-        return json(res, 200, await importAccount(await adapter.desktop()));
+        const imported = await importAccount(await adapter.desktop());
+        return json(res, 200, managed ? {account:imported.account} : imported);
       }
       const match = path.match(
         /^\/api\/accounts\/([^/]+)(?:\/(export|refresh|device))?$/,
@@ -1000,7 +1007,7 @@ export async function createService({
           pool.invalidate(uid);
           return json(res, 200, {
             account: store.list().find((a) => a.uid === uid),
-            credential: next,
+            ...(!managed ? {credential:next} : {}),
             ...(next.refreshWarning ? { warning: next.refreshWarning } : {}),
           });
         }
@@ -1134,7 +1141,7 @@ export async function createService({
       }
       if (req.method === "POST" && path === "/api/login") {
         pruneLogins();
-        if (platform === "trae" && !callbackAvailable)
+        if (platform === "trae" && !callbackAvailable && !managed)
           throw new ApiError(
             "登录回调端口 18080 被占用，请先释放该端口或手动导入 JSON",
             503,
@@ -1178,9 +1185,18 @@ export async function createService({
           expiresAt: Date.now() + 600000,
         });
       }
+      const callbackPath = path.match(/^\/api\/login\/([a-f\d-]+)\/callback$/i);
+      if (platform === "trae" && managed && callbackPath && req.method === "POST") {
+        const body = await readBody(req,32768);
+        const url = parseLoginCallback(body?.url,"trae");
+        return await authorize(req,res,{id:callbackPath[1],url:url.href});
+      }
       const login = path.match(/^\/api\/login\/([a-f\d-]+)$/i);
-      if (login && req.method === "GET")
-        return json(res, 200, await pollLogin(login[1]));
+      if (login && req.method === "GET") {
+        const state = await pollLogin(login[1]);
+        if (managed) delete state.credential;
+        return json(res, 200, state);
+      }
       if (login && req.method === "DELETE") {
         pending.delete(login[1]);
         return json(res, 200, { ok: true });

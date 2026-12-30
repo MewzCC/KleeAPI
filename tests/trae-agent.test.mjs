@@ -10,6 +10,51 @@ const event = (name,data) => 'event: '+name+'\ndata: '+JSON.stringify(data)+'\n\
 const sse = (text,headers) => new Response(text,{headers:{'content-type':'text/event-stream',...headers}});
 const limited = event('error',{code:4011,message:'private-error'});
 const done = event('turn_completion',{task_completion:true});
+test('1214 uploads only the current image and keeps the same context on a text follow-up',async t=>{
+  const data=Buffer.from('image fixture').toString('base64');
+  const calls=[],requests=[];
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    const path=new URL(url).pathname;
+    calls.push(path);
+    if (path.endsWith('/get_resource_upload_url')) return Response.json({session_key:'s',
+      upload_hosts:['test.bytedancevod.com'],store_infos:[{auth:'temporary',store_uri:'img'}]});
+    if (path==='/img') {
+      assert.equal(init.headers.Authorization,'temporary');
+      assert.equal(init.headers['X-Ide-Token'],undefined);
+      assert.equal(init.body.toString('base64'),data);
+      return new Response('');
+    }
+    if (path.endsWith('/commit_resource_upload_result')) return Response.json({});
+    assert.ok(!init.body.includes(data));
+    requests.push(JSON.parse(init.body));
+    return sse(event('context_config',{context_id:'image-ctx'})+event('history',{history:{history_id:'h'}})+
+      event('output_text_delta',{delta:'ok'})+done);
+  });
+  const messages=[{role:'user',content:[{type:'text',text:'inspect'},{type:'image_url',image_url:{url:'data:image/png;base64,'+data}}]}];
+  const next=()=>run(v3,false,{messages,tools:[{type:'function',function:{name:'read'}}]});
+  messages.push((await next()).choices[0].message,{role:'user',content:'continue'});
+  await next();
+  assert.equal(calls.length,5);
+  assert.deepEqual(requests[0].input.user_message.messages[1],{type:'image',image_id:'img'});
+  assert.equal(requests[1].context_id,'image-ctx');
+  assert.equal(requests[1].input.user_message.messages.length,1);
+});
+
+test('1214 rebuilds old attachment history without fetching URLs or dropping text',async t=>{
+  let prompt;
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    assert.equal(new URL(url).pathname,'/api/agent/v5/generate');
+    prompt=init.body;
+    return sse(event('output_text_delta',{delta:'ok'})+done);
+  });
+  const messages=[{role:'user',content:[{type:'text',text:'before'},{type:'image_url',image_url:{url:'https://example.invalid/private'}},
+    {type:'file',file:{file_data:'data:application/pdf;base64,QUJD'}}]},
+    {role:'user',content:[{type:'input_text',text:'continue'},{type:'file',file:{file_data:'data:text/plain;base64,TVlDT0RF'}}]}];
+  assert.equal((await run(v3,false,{messages})).choices[0].message.content,'ok');
+  assert.match(prompt,/before.*continue.*MYCODE/);
+  assert.doesNotMatch(prompt,/example.invalid|base64|QUJD/);
+});
+
 test('Trae combines per-field object deltas without losing command prefixes or sibling fields',async t=>{
   const chunks=[
     [0,{command:'ps aux --sort=-pm'}],

@@ -2,7 +2,7 @@
 import { computed, nextTick, onActivated, onDeactivated, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { request } from '../api/client'
-import { safe, session } from '../modules/session'
+import { access, safe, session } from '../modules/session'
 import { copy } from '../modules/workspace'
 import { editableGroup, modelPlatformName, newAutoGroup, validateAutoGroup, type AutoGroup, type AutoSnapshot, type AutoTarget } from '../modules/auto-models'
 import ConsoleIcon from './ConsoleIcon.vue'
@@ -24,7 +24,7 @@ let revision = 0
 const path = '/api/gateway/auto-models'
 const dirty = computed(() => !!draft.value && JSON.stringify(editableGroup(draft.value)) !== baseline.value)
 const groups = computed(() => snapshot.value?.groups || [])
-const connected = computed(() => !!session.keys.gateway)
+const connected = computed(() => !!access('gateway'))
 const blocked = computed(() => changing.value || loading.value || !connected.value || !snapshot.value || !!snapshot.value.warning)
 const catalog = computed(() => (snapshot.value?.models || []).filter(model => !model.id.startsWith('auto/') && model.availableAccounts > 0))
 const platforms = computed(() => [...new Set(catalog.value.flatMap(model => model.platforms || []))])
@@ -80,7 +80,7 @@ async function refresh() {
   } catch (failure) { if (version === revision) error.value = safe(failure) }
   finally { if (version === revision) loading.value = false }
 }
-watch(() => session.keys.gateway, () => {
+watch(() => access('gateway'), () => {
   revision++; snapshot.value = undefined; draft.value = undefined; editingId.value = ''; baseline.value = ''
   editorOpen.value = false
   loading.value = false; changing.value = false; error.value = ''; formError.value = ''

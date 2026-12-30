@@ -9,7 +9,7 @@ import ApiGuide from '../components/ApiGuide.vue'
 import ModelHealthPanel from '../components/ModelHealthPanel.vue'
 import KeyPanel from '../components/KeyPanel.vue'
 import {sidebarCollapsed} from '../modules/sidebar'
-import {codexBaseURL,safe,session} from '../modules/session'
+import { access,codexBaseURL,safe,session} from '../modules/session'
 import {copy} from '../modules/workspace'
 
 const route=useRoute(),router=useRouter()
@@ -28,7 +28,7 @@ const descriptions:Record<string,string>={overview:'独立管理 ChatGPT 授权�
 watch(tab,value=>{if(route.path==='/admin/codex')void router.replace({path:route.path,query:{...route.query,tab:value==='overview'?undefined:value}})})
 watch(()=>route.query.tab,value=>{if(route.path==='/admin/codex')tab.value=validTab(value)})
 watch(models,value=>{if(!value.some(model=>model.id===selected.value))selected.value=value[0]?.id||''},{immediate:true})
-watch([selected,()=>accounts.value.map(row=>row.uid+':'+row.enabled).join(','),()=>state.value?.login?.id,()=>session.keys.gateway],()=>{revision.value++;tested.value=false;confirmed.value=false})
+watch([selected,()=>accounts.value.map(row=>row.uid+':'+row.enabled).join(','),()=>state.value?.login?.id,()=>access('gateway')],()=>{revision.value++;tested.value=false;confirmed.value=false})
 onDeactivated(()=>guide.value?.closeChat())
 async function testModel(id=selected.value){
   if(!id||!online.value)return
@@ -48,7 +48,7 @@ function report(model:string,current:number,success:boolean){
     <main id="workspace-content" class="workspace-main" tabindex="-1">
       <header class="workspace-top"><div class="breadcrumbs">ChatGPT / Codex<span>/</span><strong>{{ title }}</strong></div><div class="theme-header-actions"><span class="local-label"><i /> 本地运行</span><ThemeToggle /></div></header>
       <div class="page-content">
-        <div class="page-heading"><div><p class="eyebrow">ChatGPT / Codex 独立工作空间</p><h1>{{ title }}</h1><p>{{ descriptions[tab] }}</p></div><el-button v-if="tab!=='accounts'" :loading="connection?.reading" :disabled="!session.keys.gateway" @click="connection?.refresh()">刷新状态</el-button></div>
+        <div class="page-heading"><div><p class="eyebrow">ChatGPT / Codex 独立工作空间</p><h1>{{ title }}</h1><p>{{ descriptions[tab] }}</p></div><el-button v-if="tab!=='accounts'" :loading="connection?.reading" :disabled="!access('gateway')" @click="connection?.refresh()">刷新状态</el-button></div>
         <el-alert v-if="tab!=='accounts'&&(connection?.error||state?.error)" :title="connection?.error||safe(state?.error?.message)" type="warning" :closable="false" />
         <CodexPanel ref="connection" v-show="section!=='none'" :section="section" />
 

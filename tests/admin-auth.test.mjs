@@ -58,7 +58,13 @@ test('management login protects gateway and platform, leaving model authorizatio
   assert.match(cookie, /HttpOnly; SameSite=Strict/);
   const auth = {Cookie:cookie.split(';')[0]};
   assert.equal(JSON.parse((await send('/api/config', auth)).data).adminLogin, true);
-  assert.equal((await send('/api/gateway/status', auth)).status, 401);
+  assert.equal((await send('/api/gateway/status', auth)).status, 200);
+  assert.equal((await send('/api/accounts', auth, undefined, trae)).status, 200);
+  assert.equal((await send('/api/accounts', {'X-Klee-Internal':'invalid'}, undefined, trae)).status, 401);
+  assert.equal((await send('/v1/models', auth)).status, 401);
+  assert.equal((await send('/v1/models', auth, undefined, trae)).status, 401);
+  assert.equal((await send('/api/console/trae/api/pool/chat/completions', auth, {})).status, 404);
+  assert.equal((await send('/api/console/trae/api/login', {...auth,Origin:'https://foreign.invalid'}, {})).status, 403);
   assert.equal((await send('/api/gateway/status', {...bearer,...auth})).status, 200);
   assert.equal((await send('/api/key/local', auth, {}, trae)).status, 200);
   assert.equal((await send('/api/admin/logout', auth, {})).status, 200);

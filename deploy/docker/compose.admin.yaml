@@ -1,0 +1,21 @@
+services:
+  admin-edge:
+    image: ${KLEE_IMAGE:-klee-api:local}
+    network_mode: host
+    entrypoint: ["node", "/opt/klee-api/scripts/admin-edge.mjs"]
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      KLEE_GATEWAY_PORT: ${KLEE_GATEWAY_PORT:-18897}
+      KLEE_ADMIN_ORIGIN: ${KLEE_ADMIN_ORIGIN:?请设置内网管理入口}
+      KLEE_ADMIN_CERT: /tls/cert.pem
+      KLEE_ADMIN_KEY: /tls/key.pem
+    volumes:
+      - ${KLEE_ADMIN_TLS_DIR:?请配置证书目录}:/tls:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    healthcheck:
+      disable: true

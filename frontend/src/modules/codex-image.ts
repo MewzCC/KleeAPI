@@ -15,10 +15,10 @@ export function decodeCodexImage(payload:unknown):{blob:Blob;extension:string}{
   return {blob:new Blob([bytes],{type:extension==='jpg'?'image/jpeg':`image/${extension}`}),extension}
 }
 
-export async function generateCodexImage(options:{baseURL:string;apiKey:string;prompt:string;signal?:AbortSignal;timeoutMs?:number;scope?:'codex'}){
+export async function generateCodexImage(options:{baseURL:string;adminLogin?:boolean;apiKey:string;prompt:string;signal?:AbortSignal;timeoutMs?:number;scope?:'codex'}){
   const prompt=options.prompt.trim()
   if(!prompt||prompt.length>64000)throw new Error('请输入 1 至 64000 字符的提示词。')
-  if(!options.apiKey)throw new Error('请先保存网关 API Key。')
+  if(!options.adminLogin && !options.apiKey)throw new Error('请先保存网关 API Key。')
   const controller=new AbortController()
   let timedOut=false
   const cancel=()=>controller.abort()
@@ -27,8 +27,8 @@ export async function generateCodexImage(options:{baseURL:string;apiKey:string;p
   const timer=setTimeout(()=>{timedOut=true;controller.abort()},options.timeoutMs??300000)
   try{
     if(controller.signal.aborted)throw new Error('已取消本次出图请求。')
-    const response=await fetch(options.baseURL+(options.scope==='codex'?'/codex':'')+'/v1/images/generations',{
-      method:'POST',headers:{Authorization:`Bearer ${options.apiKey}`,'Content-Type':'application/json'},
+    const response=await fetch((options.adminLogin?'/api/console/gateway':options.baseURL)+(options.scope==='codex'?'/codex':'')+'/v1/images/generations',{
+      method:'POST',headers:{...(options.adminLogin?{}:{Authorization:`Bearer ${options.apiKey}`}),'Content-Type':'application/json'},
       body:JSON.stringify({model:'Klee/image-generation',prompt,n:1,response_format:'b64_json'}),signal:controller.signal,
     })
     const payload=await response.json().catch(()=>null)

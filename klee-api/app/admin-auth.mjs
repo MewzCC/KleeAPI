@@ -43,6 +43,7 @@ export function createAdminAuth(base, gateway = false) {
   const file = join(dir, 'sessions.json');
   const sessions = new Map();
   const limits = new Map();
+  const authenticated = new WeakSet();
   const save = () => atomicWrite(file, JSON.stringify([...sessions]));
   if (gateway) save();
   const cookie = 'klee_admin';
@@ -81,6 +82,7 @@ export function createAdminAuth(base, gateway = false) {
   }
   return {
     bridge: config.bridge,
+    hasSession: req => authenticated.has(req),
     async handle(req, res, path, origins) {
       if (!path.startsWith('/api/') && path !== '/status') return false;
       res.setHeader('Cache-Control', 'no-store');
@@ -102,6 +104,8 @@ export function createAdminAuth(base, gateway = false) {
       const id = sessionId(req);
       const expiry = id && (gateway ? sessions : new Map(JSON.parse(await readFile(file, 'utf8')))).get(id);
       if (!(expiry > Date.now())) throw new ApiError('请登录管理控制台', 401, 'admin_login_required');
+      if (!['GET','HEAD'].includes(req.method) && !origins.has(req.headers.origin))
+        throw new ApiError('请从管理控制台发起操作',403,'invalid_origin');
       // Per-session bucket allows dashboard bursts without throttling model traffic.
       const now = Date.now();
       const last = limits.get(id);
@@ -112,6 +116,7 @@ export function createAdminAuth(base, gateway = false) {
       }
       if (!last && limits.size >= 32) limits.delete(limits.keys().next().value);
       limits.set(id, { time: now, remaining: remaining - 1 });
+      authenticated.add(req);
       return false;
     },
   };

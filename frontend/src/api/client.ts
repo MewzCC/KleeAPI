@@ -1,13 +1,14 @@
 import { baseURL, saveLocal, session } from '../modules/session'
 import type { Platform } from '../types'
 export class ApiError extends Error { constructor(message: string, public status = 0, public code = '') { super(message) } }
-/** 所有业务请求只读取已保存的密钥；轮换流程可显式提供旧密钥。 */
+/** 管理会话只走同源入口，旧版密钥模式保留平台直连。 */
 export async function request<T>(platform: Platform, path: string, options: RequestInit = {}, key = session.keys[platform]): Promise<T> {
-  if (!key && path !== '/api/key/local') throw new Error('请先填写并保存此服务的 API Key。')
+  if (!session.adminLogin && !key && path !== '/api/key/local') throw new Error('请先填写并保存此服务的 API Key。')
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), /monitor|checkin|gateway/.test(path) ? 120000 : 30000)
   try {
-    const response = await fetch(baseURL(platform) + path, { ...options, credentials: 'include', signal: controller.signal, headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}), ...options.headers } })
+    const url = session.adminLogin ? (platform === "gateway" && path.startsWith("/api/") ? path : "/api/console/" + platform + path) : baseURL(platform) + path
+    const response = await fetch(url, { ...options, credentials: 'include', signal: controller.signal, headers: { 'Content-Type': 'application/json', ...(!session.adminLogin && key ? { Authorization: `Bearer ${key}` } : {}), ...options.headers } })
     let data
     try { const text = await response.text(); data = text ? JSON.parse(text) : {} } catch { throw new Error('服务返回了无效 JSON。') }
     if (!response.ok) {

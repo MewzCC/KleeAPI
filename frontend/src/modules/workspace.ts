@@ -2,7 +2,7 @@ import { computed, onActivated, onDeactivated, onUnmounted, reactive, ref, watch
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, post, request } from '../api/client'
-import { safe, session, storedKey } from './session'
+import { access, safe, session, storedKey } from './session'
 import type { Account, Catalog, Login, Platform, Snapshot } from '../types'
 import { mergeCheckins } from './checkin'
 type WorkspaceLogin = Login & { target?: Account }
@@ -44,7 +44,7 @@ export function useWorkspace(p: Platform) {
       if (!Array.isArray(data.accounts) || !Array.isArray(data.models) || !Array.isArray(data.platforms)) throw new Error('网关快照格式无效。')
       pool.value = data
     })
-    if (version !== connectionVersion && active && session.keys[p]) void refreshPool()
+    if (version !== connectionVersion && active && access(p)) void refreshPool()
   }
   async function refreshAccounts() {
     const version = connectionVersion
@@ -59,7 +59,7 @@ export function useWorkspace(p: Platform) {
       if (p === 'qoder' && (accounts.value.length || tab.value === 'checkin')) void refreshCheckins()
       if (accounts.value.some(a => a.enabled !== false)) void refreshQuota()
     })
-    if (version !== connectionVersion && active && session.keys[p]) void refreshAccounts()
+    if (version !== connectionVersion && active && access(p)) void refreshAccounts()
   }
   async function refreshModels() {
     const version = connectionVersion
@@ -69,7 +69,7 @@ export function useWorkspace(p: Platform) {
       if (version === connectionVersion && uid === accounts.value.find(a => a.active)?.uid) catalog.value = data
     })
     const contextChanged = version !== connectionVersion || uid !== accounts.value.find(a => a.active)?.uid
-    if (contextChanged && active && session.keys[p] && ['models', 'guide'].includes(tab.value)) void refreshModels()
+    if (contextChanged && active && access(p) && ['models', 'guide'].includes(tab.value)) void refreshModels()
   }
   async function query(kind: 'quota' | 'checkins', target?: boolean | Account, platform?: Platform) {
     if (busy.claim || (target !== undefined && (busy.checkins || busy.quota))) return
@@ -78,14 +78,14 @@ export function useWorkspace(p: Platform) {
       const targetPlatform = typeof target === 'object' ? target.platform : platform
       if (targetPlatform === 'custom') throw new Error('自定义渠道不支持签到。')
       if (targetPlatform === 'codex') throw new Error('ChatGPT / Codex 不提供平台签到，请到对应入口查看额度。')
-      const key = session.keys[p]
+      const key = access(p)
       const body = typeof target === 'object'
         ? { uid: target.uid, ...(p === 'gateway' ? { platform: targetPlatform } : {}) }
         : { all: target, ...(platform ? { platform } : {}) }
       const data = target === undefined
         ? await request<Snapshot>(p, kind === 'quota' ? '/api/monitor' : '/api/checkin')
         : await post<Snapshot>(p, '/api/checkin', body)
-      if (key !== session.keys[p] || version !== connectionVersion) return
+      if (key !== access(p) || version !== connectionVersion) return
       if (!Array.isArray(data.accounts)) throw new Error('服务返回的账号数据无效。')
       data.fetchedAt ||= new Date().toISOString()
       if (kind === 'quota') {
@@ -108,7 +108,7 @@ export function useWorkspace(p: Platform) {
       }
       errors[kind] = ''
     })
-    if (kind === 'quota' && version !== connectionVersion && active && session.keys[p]) void refreshQuota()
+    if (kind === 'quota' && version !== connectionVersion && active && access(p)) void refreshQuota()
     if (target !== undefined && errors.claim) errors.checkins = errors.claim
   }
   const refreshQuota = () => query('quota'), refreshCheckins = () => query('checkins')
@@ -127,7 +127,7 @@ export function useWorkspace(p: Platform) {
     else if (action === 'refresh') {
       try {
         const data = await post<{ credential?: unknown; warning?: string }>(p, path + '/refresh', {})
-        if (data.credential) credential.value = JSON.stringify(data.credential, null, 2)
+        if (!session.adminLogin && data.credential) credential.value = JSON.stringify(data.credential, null, 2)
         if (data.warning) ElMessage.warning(safe(data.warning))
       } catch (error) {
         if (error instanceof ApiError && error.code === 'workbuddy_reauth_required') await refreshAccounts()
@@ -144,7 +144,8 @@ export function useWorkspace(p: Platform) {
     const text = credential.value.trim()
     const json = desktop ? undefined : /^[\[{]/.test(text) ? JSON.parse(text) : text
     const data = await post<{ credential?: unknown }>(p, desktop ? '/api/accounts/desktop' : '/api/accounts/import', desktop ? {} : { json })
-    if (data.credential) credential.value = JSON.stringify(data.credential, null, 2)
+    if (session.adminLogin) credential.value = ''
+    else if (data.credential) credential.value = JSON.stringify(data.credential, null, 2)
     await refreshAccounts(); ElMessage.success('账号已导入。')
   }) }
   async function readFile(event: Event) { const input = event.target as HTMLInputElement; try {
@@ -178,7 +179,7 @@ export function useWorkspace(p: Platform) {
           }
           return
         }
-        if (data.credential) credential.value = JSON.stringify(data.credential, null, 2)
+        if (!session.adminLogin && data.credential) credential.value = JSON.stringify(data.credential, null, 2)
         const existing = data.account && accounts.value.some(a => a.uid === data.account?.uid)
         const label = data.account?.nickname || data.account?.uid
         await refreshAccounts()
@@ -189,13 +190,13 @@ export function useWorkspace(p: Platform) {
   }
   async function startLogin(target?: Account) {
     if (login.value || busy.login) return
-    const key = session.keys[loginPlatform]
+    const key = access(loginPlatform)
     let popup: Window | null = null
     try { popup = window.open('about:blank', '_blank'); if (popup) popup.opener = null } catch { /* 使用页面内的授权链接。 */ }
     await load('login', async () => { try {
       const body = target ? { uid: target.uid, region: target.region } : { region: p === 'trae' ? 'cn' : region.value }
       const data = await post<Login>(loginPlatform, '/api/login', body)
-      if (key !== session.keys[loginPlatform]) { popup?.close(); return }
+      if (key !== access(loginPlatform)) { popup?.close(); return }
       const url = new URL(data.url); if (!['https:', 'http:'].includes(url.protocol)) throw new Error('官方登录地址无效。')
       login.value = { ...data, url: url.href, target }
       try { if (popup && !popup.closed) popup.location.href = url.href } catch { popup?.close() }
@@ -203,7 +204,7 @@ export function useWorkspace(p: Platform) {
     } catch (e) { popup?.close(); throw e } })
   }
   function resetLogin() { clearTimeout(loginTimer); login.value = undefined }
-  watch(() => session.keys[loginPlatform], resetLogin, { flush: 'sync' })
+  watch(() => access(loginPlatform), resetLogin, { flush: 'sync' })
   async function cancelLogin() {
     const current = login.value
     if (!current) return
@@ -214,8 +215,8 @@ export function useWorkspace(p: Platform) {
       ElMessage.success('本次登录已取消。')
     })
   }
-  function refresh() { if (!session.keys[p]) return; if (p === 'gateway') void refreshPool(); else void refreshAccounts(); if (['overview', 'checkin'].includes(tab.value)) void refreshCheckins() }
-  watch(() => session.keys[p], () => {
+  function refresh() { if (!access(p)) return; if (p === 'gateway') void refreshPool(); else void refreshAccounts(); if (['overview', 'checkin'].includes(tab.value)) void refreshCheckins() }
+  watch(() => access(p), () => {
     connectionVersion++
     pool.value = undefined
     accounts.value = []
@@ -227,7 +228,7 @@ export function useWorkspace(p: Platform) {
   watch(tab, value => {
     if (route.params.platform !== p) return
     if (route.query.tab !== value) void router.replace({ query: { ...route.query, tab: value } })
-    if (!session.keys[p]) return
+    if (!access(p)) return
     if (['models', 'guide'].includes(value) && p !== 'gateway' && !catalog.value && !busy.accounts) void refreshModels()
     if (value === 'pool') void refreshPool()
     if (value === 'quota') void refreshQuota()
@@ -239,8 +240,8 @@ export function useWorkspace(p: Platform) {
       if (!recent) void refreshCheckins()
     }
   })
-  const timer = setInterval(() => { if (active && auto.value && !document.hidden && tab.value === 'quota' && session.keys[p]) void refreshQuota() }, 60000)
-  const pageShow = () => { if (!active) return; const key = storedKey(p); if (key) session.keys[p] = key; refresh() }
+  const timer = setInterval(() => { if (active && auto.value && !document.hidden && tab.value === 'quota' && access(p)) void refreshQuota() }, 60000)
+  const pageShow = () => { if (!active) return; const key = !session.adminLogin && storedKey(p); if (key) session.keys[p] = key; refresh() }
   window.addEventListener('pageshow', pageShow)
   let visited = false
   onActivated(() => { active = true; if (visited) refresh(); visited = true; if (login.value) void poll(login.value) })

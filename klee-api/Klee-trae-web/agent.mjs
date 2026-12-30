@@ -3,6 +3,7 @@ import {ApiError, upstreamFetch, upstreamErrorDetail} from '../app/http.mjs';
 import {parseEvents} from '../app/stream.mjs';
 import {isTraeLimit} from '../app/trae-rate-limit.mjs';
 import {completionGuard, invalidTool, mergeArguments} from '../app/completion-guard.mjs';
+import {prepareAttachments,uploadImage} from './attachments.mjs';
 
 export {nativeRoute} from './routes.mjs';
 
@@ -280,6 +281,7 @@ export async function nativeChat(route,payload,base,signal) {
   const session = payload.session_id;
   const code = v3?'20261124':'20261216';
   const names = new Map();
+  const images = !v3 && payload.model==='deepseek-v4.1-flash-1214' ? prepareAttachments(payload.messages) : null;
   let context,clientTurn;
   async function send(cid,continuation) {
     signal?.throwIfAborted();
@@ -296,6 +298,11 @@ export async function nativeChat(route,payload,base,signal) {
       clientTurn = clientToolTurn(context.body,payload.tools,payload.messages);
       names.clear();
       for (const {function:fn} of payload.tools) if (!clientTurn.hidden.has(fn.name)) names.set(fn.name,fn.name);
+    }
+    if (images?.size) {
+      for (const image of images.values()) {
+        context.body.input.user_message.messages.push(await uploadImage(image,url,headers,signal));
+      }
     }
     const json = JSON.stringify(context?.body ?? body);
     return upstreamFetch(url,{method:'POST',headers,signal,body:v3?seal(json,headers):json});

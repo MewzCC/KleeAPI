@@ -27,7 +27,7 @@ docker compose ps
 | Trae | 17874 |
 | Qoder | 17875 |
 
-这些端口与 Windows 原生部署的默认端口不同，可以同时运行。默认只发布到宿主机 `127.0.0.1`，专用桥接网络禁用容器间通信，阻止同网络其他容器访问管理入口；远程管理请使用 SSH 隧道。保持 Compose 的桥接隔离和本机绑定，不要改成 host 网络、加入共享网络或把管理端口发布到 `0.0.0.0`。公网 API 使用仅开放模型路由的 HTTPS 代理，参照 [Linux 指南](LINUX.md)，上游 Host 和端口改成实际网关端口。
+这些端口与 Windows 原生部署的默认端口不同，可以同时运行。默认只发布到宿主机 `127.0.0.1`，专用桥接网络禁用容器间通信，阻止同网络其他容器访问管理入口；远程管理可以使用 SSH 隧道或下方的内网 HTTPS 入口。保持 Compose 的桥接隔离和本机绑定，不要改成 host 网络、加入共享网络或把管理端口发布到 `0.0.0.0`。公网 API 使用仅开放模型路由的 HTTPS 代理，参照 [Linux 指南](LINUX.md)，上游 Host 和端口改成实际网关端口。
 
 需要修改端口时，将 `deploy/docker/example.env` 复制为根目录 `.env`，修改对应数字后重新运行 `docker compose up -d`。Compose 会让发布端口与服务配置同步，保持浏览器 Host/Origin 校验及各平台跳转正常。端口须为 1024–65535 的不同整数，不能使用回调端口 1455、18080。网关别名、签到时间等其他配置保存在 `config` 卷中。
 
@@ -35,7 +35,39 @@ docker compose ps
 
 容器生成自己的 API Key，账号需要在容器中重新授权。不要把 Windows 的 `*-Chat/data` 绑定或复制到容器；Windows DPAPI 账号不能在 Linux 解密。容器数据与当前 Windows 实例独立。可通过管理页面的本机 Key 恢复/设置流程接入。
 
-Trae 网页授权通常需要回调 18080；Codex 官方网页登录默认回调 1455。需要这些流程时启用额外的本机回调端口：
+### 内网多电脑管理（Linux Docker）
+
+主应用仍只发布回环端口。可选的 `admin-edge` 服务使用宿主机网络，仅绑定指定内网 IPv4 地址。它只转发控制台、静态资源和管理 API，不转发公网模型接口。管理员登录后可以添加、启停、删除账号，管理配置和密钥。所有使用同一管理员账号的人都拥有完整权限，包括导出凭据。请限制防火墙来源为可信管理网段。
+
+1. 使用包含新版脚本的应用镜像。已有管理员密码时沿用原配置。首次启用时在运行中的容器设置密码，再重启主服务以加载它。
+
+   ```sh
+   docker compose exec app node scripts/set-admin-password.mjs
+   docker compose restart app
+   ```
+
+2. 在 Compose 项目的 `.env` 中填写管理入口与证书目录。证书的 IP SAN 要包含实际地址，各电脑应信任签发机构。目录中仅放 `cert.pem` 和 `key.pem`，让容器用户 UID 1000 可读取。示例使用非特权端口。
+
+   ```dotenv
+   KLEE_ADMIN_ORIGIN=https://192.168.31.192:19443
+   KLEE_ADMIN_TLS_DIR=/etc/klee-admin/tls
+   ```
+
+3. 使用同一套 Compose 文件启动和更新。源码构建时先执行 `docker compose build app`，确保主应用和边缘服务使用同一镜像。如果已有 `compose.override.yaml`，将 `-f compose.override.yaml` 放在下面两个文件之间。自动部署也需保留这个文件列表。网关端口由 `KLEE_GATEWAY_PORT` 读取，须与主服务实际端口一致。
+
+   ```sh
+   docker compose -f compose.yaml -f deploy/docker/compose.admin.yaml up -d
+   ```
+
+4. 各电脑访问 `https://192.168.31.192:19443/admin`，用 `admin` 登录。会话有效期 8 小时，同时保留最近 16 个登录会话。控制台通过同源路径访问平台，不需要在浏览器填写平台 API Key。外部应用仍使用单独的模型地址和 API Key。
+
+Trae 和 Codex 先在官方网页授权。远程电脑如跳转至无法打开的本机地址，将地址栏完整网址粘贴到原管理页的“完整回调地址”，点击“提交回调”。仅接受本次待处理登录对应的 Trae `127.0.0.1:18080/authorize` 或 Codex `127.0.0.1:1455/auth/callback`（部分版本为 `localhost`）回调。无需向网段开放这两个端口。回调含一次性授权码，请勿转发或记录。JSON 导入用于迁移和备份。
+
+已有 HTTPS 代理时也可仅向本机网关转发管理页面和 `/api/`，保留管理员 Cookie，先校验外部 Host 和 Origin，再转换为网关的回环地址。平台路径为 `/api/console/{trae,workbuddy,qoder}/api/…`，回调仅使用 POST `/api/console/trae/api/login/{id}/callback` 和 `/api/codex/login/callback`。请勿透传客户端内部信任头或开放任意端口代理。未配置管理员密码时禁止开放管理入口。
+
+### 同机自动回调
+
+Trae 本机网页授权通常需要回调 18080；Codex 官方网页登录默认回调 1455。需要这些流程时启用额外的本机回调端口：
 
 ```powershell
 docker compose -f compose.yaml -f deploy/docker/compose.login.yaml up -d

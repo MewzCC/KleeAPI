@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import {computed,onActivated,onDeactivated,onMounted,onUnmounted,ref,watch} from 'vue'
 import {request,post} from '../api/client'
-import {codexBaseURL,date,safe,session} from '../modules/session'
+import { access,codexBaseURL,date,safe,session} from '../modules/session'
 import {copy} from '../modules/workspace'
+import LoginCallback from './LoginCallback.vue'
 import CodexImageTest from './CodexImageTest.vue'
 import CodexQuotaSummary from './CodexQuotaSummary.vue'
 import ConsoleIcon from './ConsoleIcon.vue'
@@ -33,11 +34,11 @@ const example=computed(()=>[
 ].join('\n'))
 async function refresh(){
   clearTimeout(timer)
-  if(reading.value||!session.keys.gateway)return
-  const key=session.keys.gateway
+  if(reading.value||!access('gateway'))return
+  const key=access('gateway')
   reading.value=true
-  try{const result=await request<State>('gateway','/api/codex/status');if(!disposed&&key===session.keys.gateway){state.value=result;error.value=''}}catch(e){if(!disposed&&key===session.keys.gateway)error.value=safe(e)}
-  finally{reading.value=false;if(!disposed&&active){if(key!==session.keys.gateway)void refresh();else if(pending.value||(state.value?.inFlight||0)>0)timer=setTimeout(()=>void refresh(),2500)}}
+  try{const result=await request<State>('gateway','/api/codex/status');if(!disposed&&key===access('gateway')){state.value=result;error.value=''}}catch(e){if(!disposed&&key===access('gateway'))error.value=safe(e)}
+  finally{reading.value=false;if(!disposed&&active){if(key!==access('gateway'))void refresh();else if(pending.value||(state.value?.inFlight||0)>0)timer=setTimeout(()=>void refresh(),2500)}}
 }
 async function action(kind:'login'|'cancel'|'logout'|'enable',uid?:string,enabled?:boolean){
   if(busy.value)return
@@ -59,7 +60,7 @@ async function action(kind:'login'|'cancel'|'logout'|'enable',uid?:string,enable
     await refresh()
   }catch(e){popup?.close();if(!disposed)error.value=safe(e)}finally{busy.value=''}
 }
-watch(()=>session.keys.gateway,()=>{state.value=undefined;void refresh()})
+watch(()=>access('gateway'),()=>{state.value=undefined;void refresh()})
 onMounted(()=>void refresh())
 onActivated(()=>{active=true;void refresh()})
 onDeactivated(()=>{active=false;clearTimeout(timer)})
@@ -70,18 +71,19 @@ defineExpose({state,error,reading,refresh})
 <template>
   <div class="codex-panel">
     <section v-if="props.section==='all'||props.section==='accounts'" class="panel">
-      <div class="section-heading"><div><h2>ChatGPT / Codex</h2><p class="muted">使用自己的 ChatGPT 账号，通过本地 Codex 运行时接入。</p></div><el-button :disabled="!session.keys.gateway || !!busy" :loading="reading" @click="refresh">刷新状态</el-button></div>
-      <el-alert v-if="!session.keys.gateway" title="先在连接设置中保存网关 API Key，再登录 ChatGPT。" type="info" :closable="false" />
+      <div class="section-heading"><div><h2>ChatGPT / Codex</h2><p class="muted">使用自己的 ChatGPT 账号，通过本地 Codex 运行时接入。</p></div><el-button :disabled="!access('gateway') || !!busy" :loading="reading" @click="refresh">刷新状态</el-button></div>
+      <el-alert v-if="!access('gateway')" title="先在连接设置中保存网关 API Key，再登录 ChatGPT。" type="info" :closable="false" />
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <el-alert v-if="state?.error && safe(state.error.message) !== error" :title="safe(state.error.message)" type="warning" :closable="false" />
       <p class="muted codex-account-intro">每个账号独立保存授权、套餐和额度。文本对话{{ state?.concurrencyLimit ? '最多 ' + state.concurrencyLimit + ' 个并发' : '不设本地并发上限' }}；生图{{ state?.imageConcurrencyLimit === 0 ? '不设本地并发上限' : '最多 ' + (state?.imageConcurrencyLimit ?? 1000) + ' 个并发' }}，独立计算。</p>
-      <div class="codex-account-toolbar"><el-button type="primary" :disabled="!session.keys.gateway || pending || !!busy" :loading="busy==='login'" @click="action('login')"><ConsoleIcon v-if="busy!=='login'" name="add" :size="16" />添加 ChatGPT 账号</el-button><span class="muted">已连接 {{ connected.length }} 个账号</span></div>
+      <div class="codex-account-toolbar"><el-button type="primary" :disabled="!access('gateway') || pending || !!busy" :loading="busy==='login'" @click="action('login')"><ConsoleIcon v-if="busy!=='login'" name="add" :size="16" />添加 ChatGPT 账号</el-button><span class="muted">已连接 {{ connected.length }} 个账号</span></div>
       <section v-if="preparingLogin || pending" class="codex-auth-status" role="status" aria-live="polite" aria-label="ChatGPT 网页授权状态">
         <div class="codex-auth-heading"><div class="codex-auth-title"><ConsoleIcon name="key" :size="20" /><h3>{{ pending ? '等待完成网页授权' : '正在准备网页登录' }}</h3></div><el-tag :type="pending ? 'warning' : 'info'" effect="plain">{{ pending ? '等待授权' : '准备中' }}</el-tag></div>
         <p v-if="loginAccount" class="muted">正在重新授权 {{ loginAccount }}</p>
         <template v-if="pending && state?.login">
           <p>请在已打开的 ChatGPT 官方网页完成登录，此处会自动更新授权结果。</p>
           <div class="codex-auth-actions"><el-button tag="a" type="primary" :href="state.login.url" target="_blank" rel="noopener noreferrer">打开官方登录页<ConsoleIcon name="arrow" :size="16" /></el-button><el-button @click="copy(state!.login!.url)">复制登录链接</el-button><el-button class="codex-auth-cancel" :loading="busy==='cancel'" :disabled="!!busy && busy!=='cancel'" @click="action('cancel')">取消登录</el-button></div>
+          <LoginCallback v-if="session.adminLogin" :key="state.login.id" platform="codex" :id="state.login.id" />
           <p class="muted codex-auth-note">有效期至 {{ date(state.login.expiresAt) }}。新窗口未打开时，可使用上方入口继续授权。</p>
         </template>
         <p v-else class="muted">正在获取官方授权链接，准备完成后会打开登录窗口。</p>

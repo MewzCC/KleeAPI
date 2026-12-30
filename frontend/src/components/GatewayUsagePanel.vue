@@ -3,7 +3,7 @@ import { computed, onDeactivated, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { request } from '../api/client'
 import { kleeTheme } from '../modules/decoration'
-import { date, names, safe, session } from '../modules/session'
+import { access, date, names, safe, session } from '../modules/session'
 import {
   callStatuses, creditGroup, creditText, hasCreditEstimate, formatUsage, platformName, regionName, summarizeUsage,
   rankUsageModels, usageModels, usageTrend, isAutoUsageModel, summarizeAutoModelUsage,
@@ -87,7 +87,7 @@ function showSnapshot(data: GatewayUsage) {
 /** 刷新保留上次成功结果，切换 Key 后隔离旧请求和记录。 */
 async function refresh() {
   const version = ++requestVersion
-  if (!session.keys.gateway) return
+  if (!access('gateway')) return
   busy.value = true
   error.value = ''
   try {
@@ -101,7 +101,7 @@ async function refresh() {
   }
 }
 
-watch(() => session.keys.gateway, () => {
+watch(() => access('gateway'), () => {
   snapshot.value = undefined
   expandedChart.value = null
   selectedGroup.value = ''
@@ -110,22 +110,22 @@ watch(() => session.keys.gateway, () => {
   busy.value = false
   void refresh()
 }, { immediate: true, flush: 'sync' })
-watch(() => props.initialGroup, model => { if (model && session.keys.gateway) openGroupUsage(model) }, { immediate: true })
+watch(() => props.initialGroup, model => { if (model && access('gateway')) openGroupUsage(model) }, { immediate: true })
 onDeactivated(() => { closeDetail(); expandedChart.value = null; selectedGroup.value = '' })
 onUnmounted(() => { requestVersion++; detailVersion++ })
 watch([days, platform, status, search], () => { page.value = 1 })
 
 async function changeUsage(path: string, options: RequestInit, success: string, confirmation?: { title: string; message: string; button: string }) {
-  if (changing.value || busy.value || !session.keys.gateway) return
+  if (changing.value || busy.value || !access('gateway')) return
   const version = ++requestVersion
-  const key = session.keys.gateway
+  const key = access('gateway')
   changing.value = true
   try {
     if (confirmation) await ElMessageBox.confirm(confirmation.message, confirmation.title, {
       type: 'warning', confirmButtonText: confirmation.button, cancelButtonText: '取消', distinguishCancelAndClose: true,
     })
-    if (version !== requestVersion || key !== session.keys.gateway) return
-    const data = await request<GatewayUsage>('gateway', path, options, key)
+    if (version !== requestVersion || key !== access('gateway')) return
+    const data = await request<GatewayUsage>('gateway', path, options)
     if (version !== requestVersion) return
     showSnapshot(data)
     error.value = ''
@@ -134,7 +134,7 @@ async function changeUsage(path: string, options: RequestInit, success: string, 
     if (version === requestVersion && failure !== 'cancel' && failure !== 'close') {
       const message = safe(failure)
       await refresh()
-      if (session.keys.gateway === key) ElMessage.error(message)
+      if (access('gateway') === key) ElMessage.error(message)
     }
   } finally { changing.value = false }
 }
@@ -235,11 +235,11 @@ async function showDetail(row: GatewayCall) {
   <el-card shadow="never" class="usage-panel" v-loading="busy">
     <el-row align="middle" justify="space-between" class="usage-heading">
       <div class="usage-title"><span class="usage-title-icon"><ConsoleIcon name="usage" :size="20" /></span><div><h2>网关用量</h2><p class="muted">{{ snapshot ? '数据更新于 ' + date(fetchedAt) : '汇总各平台的调用表现与消耗' }}</p></div></div>
-      <el-button :loading="busy" :disabled="!session.keys.gateway || changing" @click="refresh"><ConsoleIcon v-if="!busy" name="refresh" :size="14" />刷新记录</el-button>
+      <el-button :loading="busy" :disabled="!access('gateway') || changing" @click="refresh"><ConsoleIcon v-if="!busy" name="refresh" :size="14" />刷新记录</el-button>
     </el-row>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <el-alert v-if="snapshot?.warning" :title="snapshot.warning" type="warning" :closable="false" show-icon />
-    <el-empty v-if="!session.keys.gateway" description="请先保存网关 API Key。" />
+    <el-empty v-if="!access('gateway')" description="请先保存网关 API Key。" />
     <template v-else-if="snapshot">
       <el-row class="usage-filters">
         <el-select v-model="days" aria-label="时间范围">

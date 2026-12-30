@@ -51,7 +51,7 @@ async function copyConfig(includeStream = false) {
     <p v-else-if="!canConfirm" class="muted">请从模型目录选择模型，并在测试聊天中收到回复。</p>
   </section>
   <el-dialog v-model="open" title="API 测试聊天" width="min(760px, 94vw)" :close-on-click-modal="false" destroy-on-close @closed="emit('chatClosed')">
-    <p class="muted">{{ base }} · {{ model || '未选择模型' }} · Key {{ session.keys[platform] ? '已保存（隐藏）' : '未保存' }}</p>
+    <p class="muted">{{ base }} · {{ model || '未选择模型' }} · {{ session.adminLogin ? '控制台测试使用管理员会话' : session.keys[platform] ? 'Key 已保存（隐藏）' : 'Key 未保存' }}</p>
     <div ref="log" class="chat-log" role="log" aria-label="测试对话记录" aria-live="polite"><p v-if="!bubbles.length" class="empty">从一条消息开始测试你的配置。</p><article v-for="(bubble, index) in bubbles" :key="index" class="bubble" :class="{ user: bubble.role === '你' }"><strong>{{ bubble.role }}</strong><div>{{ bubble.content }}</div></article></div>
     <p role="status" class="muted">{{ message }}</p>
     <el-form @submit.prevent="send">

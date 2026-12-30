@@ -20,6 +20,6 @@ async function recover() { if (busy.value || recovering.value) return; recoverin
     <el-form-item label="API Key"><el-input v-model="candidate" :type="plaintext ? 'text' : 'password'" :show-password="!plaintext" autocomplete="off" :spellcheck="false" aria-label="API Key" placeholder="klee-自定义Key" /></el-form-item>
     <p class="muted">首次使用也可直接填写自定义 Key 并保存，无需使用默认值或提供旧 Key。</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
-    <div class="key-actions"><el-checkbox v-model="remember">在此浏览器记住</el-checkbox><div class="actions"><el-button v-if="error" :loading="recovering" :disabled="busy" @click="recover">一键补填</el-button><el-button :disabled="!session.keys[platform]" @click="copy(session.keys[platform])">复制已保存 Key</el-button><el-button type="primary" native-type="submit" :loading="busy" :disabled="recovering">保存并连接</el-button></div></div>
+    <div class="key-actions"><el-checkbox v-if="!session.adminLogin" v-model="remember">在此浏览器记住</el-checkbox><div class="actions"><el-button v-if="error || session.adminLogin" :loading="recovering" :disabled="busy" @click="recover">{{ session.adminLogin ? '读取当前密钥' : '一键补填' }}</el-button><el-button :disabled="!session.keys[platform]" @click="copy(session.keys[platform])">复制已保存 Key</el-button><el-button type="primary" native-type="submit" :loading="busy" :disabled="recovering">保存并连接</el-button></div></div>
   </el-form>
 </template>

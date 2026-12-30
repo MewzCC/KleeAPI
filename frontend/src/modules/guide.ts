@@ -25,7 +25,7 @@ watch([model, base, () => session.keys[props.platform], () => props.testRevision
 watch(open, value => { if (!value) controller?.abort(); else if (!input.value) input.value = prompt.value })
 async function send() {
   if (loading.value) return
-  if (!session.keys[props.platform]) { ElMessage.error('请先保存 API Key。'); return }
+  if (!session.adminLogin && !session.keys[props.platform]) { ElMessage.error('请先保存 API Key。'); return }
   if (!model.value.trim() || model.value === 'YOUR_MODEL_ID') { ElMessage.error('请填写实际模型 ID。'); return }
   const text = input.value.trim(); if (!text) return
   const requestModel = model.value.trim(), revision = props.testRevision
@@ -55,7 +55,8 @@ async function send() {
   }
   message.value = '正在请求 ' + model.value + '…'
   try {
-    const response = await fetch(base.value + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.keys[props.platform]}` }, body: JSON.stringify({ ...body.value, messages }), signal })
+    const target = session.adminLogin ? '/api/console/' + props.platform + (props.scope === 'codex' ? '/codex/v1' : '/v1') : base.value
+    const response = await fetch(target + '/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(session.adminLogin ? {} : { Authorization: `Bearer ${session.keys[props.platform]}` }) }, body: JSON.stringify({ ...body.value, messages }), signal })
     if (!response.ok) { let data; try { data = await response.json() } catch {} throw new Error(`HTTP ${response.status}：${data?.error?.message || '请求失败，请检查账号与模型。'}`) }
     if (stream.value) await readStream(response, signal, delta => { void update(delta) })
     else { const data = await response.json(); if (data.error) throw new Error(data.error.message || '模型返回错误。'); if (!data.choices?.[0]?.message) throw new Error('响应不是有效的 Chat Completions 格式。'); await update(data.choices[0].message) }
