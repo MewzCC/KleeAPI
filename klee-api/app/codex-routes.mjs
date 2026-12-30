@@ -202,14 +202,26 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
         finally{stop?.();}
       }
       if(path==='/api/codex/status'&&req.method==='GET'){json(res,200,await published(await provider.status()));return true;}
+      if(managed && path==='/api/codex/login' && req.method==='GET'){
+        const login=provider.currentLogin?provider.currentLogin():(await provider.status()).login;
+        if(login?.status==='pending'&&login.expiresAt<=Date.now()){
+          json(res,200,{login:null});return true;
+        }
+        json(res,200,{login});return true;
+      }
       if(managed && path==='/api/codex/login/callback' && req.method==='POST'){
         const body=await readBody(req,32768);
-        await completeCodexCallback((await provider.status()).login,body);
+        const login=provider.currentLogin?provider.currentLogin():(await provider.status()).login;
+        await completeCodexCallback(login,body);
         json(res,200,{ok:true});return true;
       }
       if(path==='/api/codex/login'&&req.method==='POST'){
-        const body=await readBody(req,4096);if(!body||Array.isArray(body)||Object.keys(body).some(key=>key!=='uid')||(body.uid!==undefined&&typeof body.uid!=='string'))throw new ApiError('登录参数仅支持账号 uid',400,'codex_invalid_request');
-        json(res,200,await provider.login(body.uid));return true;
+        const body=await readBody(req,4096);
+        if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(key=>key!=='uid'&&key!=='method')||
+            (body.uid!==undefined&&typeof body.uid!=='string')||
+            (body.method!==undefined&&(!managed||!['device','browser'].includes(body.method))))
+          throw new ApiError('登录参数仅支持账号 uid 和管理员登录方式',400,'codex_invalid_request');
+        json(res,200,await provider.login(body.uid,body.method));return true;
       }
       if(path==='/api/codex/login'&&req.method==='DELETE'){json(res,200,await provider.cancelLogin());return true;}
       if(path==='/api/codex/logout'&&req.method==='POST'){

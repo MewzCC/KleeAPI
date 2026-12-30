@@ -46,6 +46,22 @@ test('legacy login is adopted in place and new browser login does not replace an
  added.data.email='new@example.com';added.data.connected=true;added.runtime.emit('account/login/completed',{loginId:login.id,success:true});
  assert.equal((await f.pool.status()).accounts.filter(row=>row.connected).length,2);assert.equal(f.profiles.get('legacy').data.connected,true);
 });
+test('Codex login and callback status do not wait for other accounts or echo runtime errors',async t=>{
+ const f=await setup(t);
+ const other=f.profiles.get(b).provider;
+ const refresh=t.mock.method(other,'status',async()=>{throw Error('unrelated quota fetch');});
+ const login=await f.pool.login(a);
+ assert.deepEqual(f.pool.currentLogin(),login);
+ await assert.rejects(f.pool.login(b),{code:'codex_login_pending'});
+ f.profiles.get(a).runtime.emit('account/login/completed',{loginId:login.id,success:false,error:'Token exchange failed: 403 Forbidden private-value'});
+ const result=f.pool.currentLogin();
+ assert.equal(result.status,'failed');
+ assert.match(result.message,/403/);
+ assert.doesNotMatch(JSON.stringify(result),/private-value/);
+ assert.equal(refresh.mock.callCount(),0);
+ refresh.mock.restore();
+ assert.equal((await f.pool.status()).login.message,result.message);
+});
 test('duplicate identity cannot inflate pool capacity and account metadata persists without secrets',async t=>{
  const f=await setup(t);f.profiles.get(b).data.email='A@example.com';const state=await f.pool.status();assert.equal(state.accounts.find(row=>row.uid===b).duplicateOf,a);
  assert.equal((await f.pool.snapshot()).models.find(m=>m.id==='codex/gpt-test').availableAccounts,1);
@@ -75,6 +91,7 @@ test('multi-account gateway management is authenticated and usage attributes the
   const req=httpRequest({host:'127.0.0.1',port:gateway.server.address().port,path,method,headers:{Host:'127.0.0.1:18887',Authorization:authorization,'Content-Type':'application/json'}},res=>{let text='';res.on('data',chunk=>text+=chunk);res.on('end',()=>resolve({status:res.statusCode,data:JSON.parse(text)}));});req.on('error',reject);req.end(payload?JSON.stringify(payload):undefined);
  });
  assert.equal((await send('/api/codex/login',{},'POST','')).status,401);
+ assert.equal((await send('/api/codex/login',{method:'device'})).status,400);
  assert.equal((await send('/api/codex/accounts/'+b,{enabled:'yes'},'PATCH')).status,400);
  assert.equal((await send('/api/codex/accounts/'+b,{enabled:false},'PATCH')).status,200);
  assert.equal((await send('/api/codex/status')).data.accounts.find(row=>row.uid===b).enabled,false);

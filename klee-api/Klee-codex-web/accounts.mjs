@@ -92,13 +92,17 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
     }
     return [...models.values()];
   }
+  // 授权仅存在于启动它的运行时。回调不等待其他账号刷新额度和模型目录。
+  function currentLogin(){
+    const login=providers.get(pendingUid)?.currentLogin?.();
+    return login?{...login,uid:pendingUid}:null;
+  }
   async function status(){
     const accounts=await collect(true),models=modelsOf(accounts);
-    const pending=accounts.find(row=>row.login?.status==='pending');pendingUid=pending?.uid||null;
-    const last=pending||accounts.findLast(row=>row.login);
+    const last=accounts.findLast(row=>row.login);
     const connected=accounts.some(row=>row.connected&&!row.duplicateOf),available=!accounts.length||accounts.some(row=>row.available);
     return {available,connected,account:null,rateLimits:null,quotaWindows:null,accounts,models,imageGeneration:models.some(model=>model.id==='codex/image-generation'),
-      login:last?{...last.login,uid:last.uid}:null,inFlight:slots.active+images.active,concurrencyLimit:chatConcurrency,textInFlight:slots.active,imageInFlight:images.active,imageConcurrencyLimit:imageConcurrency,
+      login:currentLogin()??(last?{...last.login,uid:last.uid}:null),inFlight:slots.active+images.active,concurrencyLimit:chatConcurrency,textInFlight:slots.active,imageInFlight:images.active,imageConcurrencyLimit:imageConcurrency,
       ...(!available?{error:accounts.find(row=>row.error)?.error}:{}),
       ...(connected&&!models.length&&accounts.some(row=>row.modelsError)?{modelsError:'已连接账号的模型目录暂时无法读取'}:{})};
   }
@@ -108,18 +112,35 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
     if(managing)throw new ApiError('账号管理操作正在进行，请稍后重试',409,'codex_busy');
     managing=true;try{return await operation();}finally{managing=false;}
   }
-  async function login(uid){return manage(async()=>{
-    await status();if(pendingUid)throw new ApiError('请先完成或取消当前网页登录，再添加其他账号',409,'codex_login_pending');
+  async function login(uid,method){return manage(async()=>{
+    const current=currentLogin();
+    if(current?.status==='pending'){
+      if(current.expiresAt>clock())throw new ApiError('请先完成或取消当前网页登录，再添加其他账号',409,'codex_login_pending');
+      await provider(entry(current.uid)).cancelLogin();
+      invalidate(current.uid);
+    }
     let row;if(uid!==undefined)row=entry(uid);else{
       if(entries.length>=64)throw new ApiError('GPT 号池最多保留 64 个账号',429,'codex_account_limit');
-      row={uid:randomUUID(),enabled:true};persist([...entries,row]);
+      row={uid:randomUUID(),enabled:true};
     }
     if(busy.get(row.uid))throw busyError();changing.add(row.uid);invalidate(row.uid);
-    try{const result=await provider(row).login();pendingUid=row.uid;return {...result,uid:row.uid};}
+    try{
+      const result=await provider(row).login(method);
+      if(uid===undefined)persist([...entries,row]);
+      pendingUid=row.uid;
+      return {...result,uid:row.uid};
+    }catch(error){
+      if(uid===undefined){
+        const unused=providers.get(row.uid);
+        providers.delete(row.uid);
+        await unused?.close();
+      }
+      throw error;
+    }
     finally{changing.delete(row.uid);invalidate(row.uid);restricted.delete(row.uid);}
   });}
   async function cancelLogin(){return manage(async()=>{
-    if(!pendingUid)await status();if(!pendingUid)return {ok:true};
+    if(currentLogin()?.status!=='pending')return {ok:true};
     const uid=pendingUid;await provider(entry(uid)).cancelLogin();invalidate(uid);pendingUid=null;return {ok:true};
   });}
   async function logout(uid){return manage(async()=>{
@@ -191,7 +212,7 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
       }
     }finally{release();}
   }
-  return {status,snapshot,login,cancelLogin,logout,setEnabled,chat:options=>run('chat',options),responses:options=>run('responses',options),image:options=>run('image',options),
+  return {status,snapshot,login,currentLogin,cancelLogin,logout,setEnabled,chat:options=>run('chat',options),responses:options=>run('responses',options),image:options=>run('image',options),
     async close(){closed=true;await Promise.all([imageCleanup.close(),...[...providers.values()].map(value=>value.close())]);},
   };
 }

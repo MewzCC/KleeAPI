@@ -48,7 +48,10 @@ test('single-origin edge manages all platforms, forwards Trae login and revokes 
     services.push(service);
     await new Promise(resolve=>service.server.listen(config[platform].port,'127.0.0.1',resolve));
   }
-  const gateway=await createGateway({base,codexProvider:disconnectedCodex()});
+  const codexLogin={id:'attempt',status:'pending',expiresAt:Date.now()+60000,
+    url:'https://auth.openai.com/authorize?state=fixture&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback'};
+  const gateway=await createGateway({base,codexProvider:{...disconnectedCodex(),currentLogin:()=>codexLogin,
+    login:async(uid,method)=>({uid,method})}});
   services.push(gateway);
   await gateway.listen();
   const handler=adminEdge(origin,config.gateway.port);
@@ -69,6 +72,7 @@ test('single-origin edge manages all platforms, forwards Trae login and revokes 
     req.end(body&&JSON.stringify(body));
   });
   const path='/api/console/trae/api/';
+  assert.equal((await send('/api/codex/login')).status,401);
   assert.equal((await send(path+'accounts')).status,401);
   assert.equal((await send('/api/admin/login','POST',{username:'admin',password},{origin:'https://foreign.invalid'})).status,403);
   const login=await send('/api/admin/login','POST',{username:'admin',password});
@@ -76,6 +80,11 @@ test('single-origin edge manages all platforms, forwards Trae login and revokes 
   assert.match(login.headers['set-cookie'][0],/Secure; HttpOnly; SameSite=Strict/);
   cookie=login.headers['set-cookie'][0].split(';')[0];
   assert.equal((await send('/api/config')).data.adminLogin,true);
+  assert.deepEqual((await send('/api/codex/login')).data.login,codexLogin);
+  assert.equal((await send('/api/codex/login','POST',{method:'device'})).data.method,'device');
+  assert.equal((await send('/api/codex/login','POST',{method:'invalid'})).status,400);
+  const wrong={id:'attempt',url:'http://localhost:1455/auth/callback?code=fixture&state=other'};
+  assert.equal((await send('/api/codex/login/callback','POST',wrong)).data.error.code,'invalid_callback');
   for (const platform of ['trae','workbuddy','qoder']) {
     const prefix='/api/console/'+platform+'/api/';
     assert.equal((await send(prefix+'accounts')).status,200);
@@ -106,12 +115,21 @@ test('Codex forwards only the active state and code to the fixed runtime callbac
   const login={id:'id',status:'pending',expiresAt:Date.now()+60000,url:'https://auth.openai.com/oauth/authorize?state=test&redirect_uri='+encodeURIComponent(callback)};
   const send=url=>completeCodexCallback(login,{id:'id',url});
   const calls=[];
-  t.mock.method(globalThis,'fetch',async (url,init)=>{calls.push([url.href,init.redirect]);return new Response(null,{status:302});});
+  let redirect='http://localhost:1455/success?token=private';
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    calls.push([url.href,init.redirect]);
+    return url.pathname==='/success'?new Response('ok'):new Response(null,{status:302,headers:{location:redirect}});
+  });
   for (const url of [callback+'?state=wrong&code=test',callback+'?state=test&code=x&code=y',callback.replace('1455','8888')+'?state=test&code=x'])
     await assert.rejects(send(url),{code:'invalid_callback'});
   assert.throws(()=>parseLoginCallback('http://other:18080/authorize?code=x','trae'));
   await send(callback+'?code=fixture&state=test&next=untrusted');
-  assert.deepEqual(calls,[['http://127.0.0.1:1455/auth/callback?state=test&code=fixture','manual']]);
+  assert.deepEqual(calls,[['http://127.0.0.1:1455/auth/callback?state=test&code=fixture','manual'],['http://127.0.0.1:1455/success','manual']]);
+  for(redirect of ['https://example.org/success','/cancel','http://localhost:1456/success','http://guest@localhost:1455/success','']){
+    const count=calls.length;
+    await assert.rejects(send(callback+'?code=fixture&state=test'),{code:'codex_callback_failed'});
+    assert.equal(calls.length,count+1);
+  }
   login.status='completed';
-  await assert.rejects(send(callback+'?code=x&state=test'),{code:'invalid_callback'});
+  await assert.rejects(send(callback+'?code=x&state=test'),{code:'codex_login_expired'});
 });

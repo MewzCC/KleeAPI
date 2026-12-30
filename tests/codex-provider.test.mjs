@@ -4,6 +4,24 @@ import {createCodexProvider} from '../klee-api/Klee-codex-web/provider.mjs';
 import {fakeRuntime,png} from './fixtures/codex-provider.mjs';
 async function setup(t,options={}){const base=await mkdtemp(join(tmpdir(),'klee-codex-provider-'));const runtime=fakeRuntime(base,options);const provider=createCodexProvider({textTransport:'app-server',base,runtime,timeoutMs:1000});t.after(async()=>{await provider.close();await rm(base,{recursive:true,force:true});});return {base,runtime,provider};}
 const chat={model:'codex/gpt-test',messages:[{role:'system',content:'Be brief'},{role:'user',content:'Hi'},{role:'assistant',content:'Hello'},{role:'user',content:'Again'}]};
+test('Codex device authorization finishes without a browser callback and clears the displayed code',async t=>{
+ const {provider,runtime}=await setup(t);
+ const original=runtime.request.bind(runtime);
+ runtime.request=async(method,params,...rest)=>{
+   if(method!=='account/login/start')return original(method,params,...rest);
+   assert.deepEqual(params,{type:'chatgptDeviceCode'});
+   return {type:'chatgptDeviceCode',loginId:'device-1',verificationUrl:'https://auth.openai.com/codex/device',userCode:'TEST-1234'};
+ };
+ const login=await provider.login('device');
+ assert.equal(login.userCode,'TEST-1234');
+ assert.equal(login.url,'https://auth.openai.com/codex/device');
+ runtime.emit('account/login/completed',{loginId:login.id,success:true});
+ assert.equal(provider.currentLogin().status,'completed');
+ assert.equal(provider.currentLogin().userCode,undefined);
+ await provider.login('device');
+ await provider.cancelLogin();
+ assert.equal(provider.currentLogin().userCode,undefined);
+});
 test('Codex status shows account, limits and real model IDs without credentials',async t=>{
  const {provider}=await setup(t);const status=await provider.status();assert.equal(status.connected,true);assert.deepEqual(status.account,{email:'test@example.com',plan:'plus'});assert.equal(status.rateLimits.primary.usedPercent,25);assert.equal(JSON.stringify(status).includes('do-not-display'),false);assert.ok(status.models.some(m=>m.id==='codex/image-generation'));assert.ok(status.models.some(m=>m.id==='codex/gpt-test'));
 });

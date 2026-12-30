@@ -47,7 +47,7 @@ export function createCodexRpc({executable,args=['app-server','--stdio'],env,cwd
       const finish=(callback,value)=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);pending.delete(id);callback(value);};
       const abort=()=>finish(reject,canceled());
       const timer=setTimeout(()=>finish(reject,error('Codex 运行时响应超时','codex_rpc_timeout')),timeout);
-      pending.set(id,{resolve:value=>finish(resolve,value),reject:reason=>finish(reject,reason)});
+      pending.set(id,{deviceLogin:method==='account/login/start'&&params.type==='chatgptDeviceCode',resolve:value=>finish(resolve,value),reject:reason=>finish(reject,reason)});
       signal?.addEventListener('abort',abort,{once:true});
       try{send({id,method,params});}catch(reason){pending.get(id)?.reject(reason);}
     });
@@ -76,7 +76,10 @@ export function createCodexRpc({executable,args=['app-server','--stdio'],env,cwd
             void serverRequest(message,process);
           }else if(message.id!==undefined) {
             const entry=pending.get(message.id);
-            if(message.error)entry?.reject(error('Codex 请求失败，请检查登录、权限及运行时版本','codex_rpc_error'));
+            if(message.error&&entry?.deviceLogin){
+              const denied=/\b403\b|forbidden/i.test(message.error.message);
+              entry.reject(error(denied?'OpenAI 拒绝了服务器的设备码请求（403）。请检查服务器网络和服务访问权限。':'无法申请设备码，请检查 Codex 版本和账号的设备码登录权限，或选择网页登录。',denied?'codex_device_forbidden':'codex_device_unavailable'));
+            }else if(message.error)entry?.reject(error('Codex 请求失败，请检查登录、权限及运行时版本','codex_rpc_error'));
             else entry?.resolve(message.result);
           }else if(typeof message.method==='string')notify(message);
         }

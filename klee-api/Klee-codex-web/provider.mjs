@@ -46,10 +46,18 @@ export function createCodexProvider({base,executable,home,chatConcurrency=defaul
   const activity=()=>({inFlight:slots.active+images.active,concurrencyLimit:chatConcurrency,textInFlight:slots.active,imageInFlight:images.active,imageConcurrencyLimit:imageConcurrency});
   const earlyLogins=new Map();
   const controllers=new Set();
+  function finishLogin({success,error}){
+    // 运行时错误可能包含授权信息，只按已知原因选择固定提示。
+    let message='授权未完成，请重新发起登录';
+    if(success)message='官方授权已完成';
+    else if(/\b403\b|forbidden/i.test(error))message='OpenAI 拒绝了服务器的授权请求（403）。请检查服务器的网络和服务访问权限，再重新登录。';
+    else if(/token exchange|oauth\/token/i.test(error))message='服务器未能向 OpenAI 换取令牌。请检查服务器网络后重新登录，不要重复提交旧回调。';
+    loginState={...loginState,userCode:undefined,status:success?'completed':'failed',message};
+  }
   const unsubscribe=runtime.subscribe(message=>{
     if(message.method==='account/login/completed'&&startingLogin&&earlyLogins.size<16)earlyLogins.set(message.params?.loginId,message.params);
     if(message.method==='account/login/completed'&&loginState?.status==='pending'&&message.params?.loginId===loginState.id){
-      loginState={...loginState,status:message.params.success?'completed':'failed',message:message.params.success?'官方授权已完成':'授权未完成，请重新发起登录'};
+      finishLogin(message.params);
     }
   });
   const rpc=(method,params,signal)=>waitFor(runtime.request(method,params,{signal}),signal);
@@ -87,19 +95,22 @@ export function createCodexProvider({base,executable,home,chatConcurrency=defaul
     if(slots.active||images.active||authChanging)throw new ApiError('Codex 请求正在执行，请完成或取消后再更改登录',409,'codex_busy');
     authChanging=true;try{return await operation();}finally{authChanging=false;}
   }
-  async function login(){return changeAuth(async()=>{
+  async function login(method='browser'){return changeAuth(async()=>{
     if(loginState?.status==='pending')return loginState;
     await runtime.reset?.({catalog:true});
     runtime.enable();earlyLogins.clear();startingLogin=true;
-    let result;try{result=await runtime.request('account/login/start',{type:'chatgpt'});}finally{startingLogin=false;}
-    let url;try{url=new URL(result.authUrl);}catch{throw new ApiError('Codex 未返回有效登录地址',502,'codex_login_error');}
+    const device=method==='device';
+    let result;try{result=await runtime.request('account/login/start',{type:device?'chatgptDeviceCode':'chatgpt'});}finally{startingLogin=false;}
+    let url;try{url=new URL(device?result.verificationUrl:result.authUrl);}catch{throw new ApiError('Codex 未返回有效登录地址',502,'codex_login_error');}
     if(url.protocol!=='https:'||!['auth.openai.com','chatgpt.com'].includes(url.hostname)||url.username||url.password)throw new ApiError('Codex 返回了不允许的登录地址',502,'codex_login_error');
-    loginState={id:result.loginId,url:url.href,status:'pending',expiresAt:Date.now()+600000};
+    if(device&&(result.type!=='chatgptDeviceCode'||typeof result.userCode!=='string'||!/^[A-Za-z0-9-]{4,32}$/.test(result.userCode)))
+      throw new ApiError('Codex 未返回有效设备码，请重新登录。',502,'codex_login_error');
+    loginState={id:result.loginId,url:url.href,status:'pending',expiresAt:Date.now()+600000,...(device?{userCode:result.userCode}:{})};
     const early=earlyLogins.get(result.loginId);earlyLogins.clear();
-    if(early)loginState={...loginState,status:early.success?'completed':'failed',message:early.success?'官方授权已完成':'授权未完成，请重新发起登录'};
+    if(early)finishLogin(early);
     return loginState;
   });}
-  async function cancelLogin(){return changeAuth(async()=>{if(loginState?.status==='pending'){await runtime.request('account/login/cancel',{loginId:loginState.id});loginState={...loginState,status:'canceled'};}return {ok:true};});}
+  async function cancelLogin(){return changeAuth(async()=>{if(loginState?.status==='pending'){await runtime.request('account/login/cancel',{loginId:loginState.id});loginState={...loginState,userCode:undefined,status:'canceled'};}return {ok:true};});}
   async function logout(){return changeAuth(async()=>{if(loginState?.status==='pending')await runtime.request('account/login/cancel',{loginId:loginState.id});await runtime.request('account/logout',{});await runtime.reset?.({catalog:true});loginState=null;return {ok:true};});}
 
   async function initialize(signal){
@@ -254,7 +265,7 @@ export function createCodexProvider({base,executable,home,chatConcurrency=defaul
     const available=account?.status==='ready'&&!account.quotaError&&!account.modelsError;
     return {accounts:account?[account]:[],models:account?state.models.map(model=>({...model,availableAccounts:available?1:0})):[],error:state.error?.message||null};
   }
-  return {status,login,cancelLogin,logout,image,snapshot,
+  return {status,login,currentLogin:()=>loginState,cancelLogin,logout,image,snapshot,
     ...(textTransport==='app-server'?{chat}:{
       chat:options=>native(options,chatRequest),
       responses:options=>native(options,responsesRequest),
