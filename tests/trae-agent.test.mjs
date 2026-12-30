@@ -251,6 +251,106 @@ test('1214 recovers a reasoning-only tool finish in the same context without inv
   assert.doesNotMatch(reply,/incomplete_tool_call|CALL_/);
 });
 
+for (const resume of [false,true]) test('1214 emits one preamble and one split call, resume='+resume,async t=>{
+  const bodies=[];
+  const intro='我先做只读检查。';
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    const body=JSON.parse(init.body);
+    bodies.push(body);
+    const marker=body.input.user_message.messages[0].text_content.match(/CALL_[a-f0-9]+/)[0];
+    const needHop=resume && bodies.length===1;
+    return sse(event('context_config',{context_id:'mixed'})+event('history',{history:{history_id:'h1'}})+
+      event('output_text_delta',{delta:intro})+(needHop?'':[
+        '\nCA',marker.slice(2)+' {"name":"run","arguments":{"command":"up','time"}}',
+      ].map(delta=>event('output_text_delta',{delta})).join(''))+
+      event('request_completion',{finish_reason:'tool_calls'}));
+  });
+  const reply=await run(v3,true,{tools:[{type:'function',function:{name:'run'}}]});
+  assert.equal(bodies.length,resume?2:1);
+  assert.deepEqual(bodies.at(-1).turn,bodies[0].turn);
+  assert.equal(reply.split(intro).length,2);
+  assert.equal(reply.split('uptime').length,2);
+  assert.doesNotMatch(reply,/CALL_|incomplete_tool_call/);
+  assert.match(reply,/\[DONE\]/);
+});
+
+test('1214 rejects a stale marker after text without disclosing the command',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>sse(event('output_text_delta',{delta:'checking CALL_0123'})+
+    event('output_text_delta',{delta:'456789ab {"name":"run","arguments":{"command":"uptime"}}'})+done));
+  const out=await run(v3,true,{tools:[{type:'function',function:{name:'run'}}]});
+  assert.match(out,/incomplete_tool_call/);
+  assert.doesNotMatch(out,/CALL_|uptime|\[DONE\]/);
+});
+
+for (const model of [v3,v5]) test(model+' caps missing-call recovery and never replays the preamble',async t=>{
+  let count=0;
+  t.mock.method(globalThis,'fetch',async()=>sse(event('context_config',{context_id:'limit'})+
+    event('history',{history:{history_id:'h'+(++count)}})+event('output_text_delta',{delta:'checking now'})+
+    event('request_completion',{finish_reason:'tool_calls'})));
+  const out=await run(model,true,{tools:[{type:'function',function:{name:'run'}}]});
+  assert.equal(count,3);
+  assert.equal(out.split('checking now').length,2);
+  assert.match(out,/incomplete_tool_call/);
+  assert.doesNotMatch(out,/\[DONE\]/);
+});
+
+test('v5 cancellation after preamble prevents a missing-call continuation',async t=>{
+  const controller=new AbortController();
+  let requests=0;
+  t.mock.method(globalThis,'fetch',async()=>{
+    requests++;
+    return sse(event('context_config',{context_id:'cancel'})+event('history',{history:{history_id:'h'}})+
+      event('output_text_delta',{delta:'checking'})+event('request_completion',{finish_reason:'tool_calls'}));
+  });
+  const response=await trae.chat(account,{model:v5,messages:[{role:'user',content:'check'}],
+    tools:[{type:'function',function:{name:'run'}}]},{signal:controller.signal});
+  const reader=response.body.getReader();
+  assert.match(Buffer.from((await reader.read()).value).toString(),/checking/);
+  controller.abort();
+  await assert.rejects(reader.read(),{name:'AbortError'});
+  assert.equal(requests,1);
+});
+
+const nativeModels=[
+  'Doubao-Seed-2.1-Turbo','doubao-seed-2.2-turbo','deepseek-v4.1-flash','DeepSeek-V4-Pro-Official',
+  'glm-5.4','glm-5.3','glm-5.3-flash','glm-5.3-flashx','kimi-k3','kimi-k3.2-flash',
+  'kimi-k3.1-pro','kimi-k3.1-pro-highspeed','minimax-m4','minimax-m4-highspeed',
+  'minimax-m3','minimax-m3.1-flash','mimo-v2.6-flash','mimo-v2.6-pro','step-5-preview',
+  'qwen4-max','qwen3.8-max',
+];
+for (const model of nativeModels) test('v5 resumes missing native call after text: '+model,async t=>{
+  const bodies=[];
+  const tools=[{type:'function',function:{name:'run'}}];
+  const messages=[{role:'user',content:'check '+model}];
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    const body=JSON.parse(init.body);
+    const n=bodies.push(body);
+    if (n===3) return sse(event('output_text_delta',{delta:'finished'})+done);
+    return sse(event('context_config',{context_id:'ctx'})+event('history',{history:{history_id:'h'+n}})+
+      event('output_text_delta',{delta:'checking'})+
+      (n===1?'':event('tool_call_delta',{index:0,tool_call_id:'cmd',tool_name:'mcp_client_run',arguments_delta:'{"command":"up"}'})+
+        event('tool_call_delta',{index:0,arguments_delta:'{"command":"time"}'}))+
+      event('request_completion',{finish_reason:'tool_calls'}));
+  });
+  const first=await run(model,false,{messages,tools});
+  const reply=first.choices[0].message;
+  assert.equal(reply.content,'checking');
+  assert.equal(reply.tool_calls.length,1);
+  assert.deepEqual(reply.tool_calls[0].function,{name:'run',arguments:'{"command":"uptime"}'});
+  assert.equal(bodies[0].run_context.agent.config_name,model);
+  assert.deepEqual(bodies[1].turn,bodies[0].turn);
+  assert.equal(bodies[1].context_id,'ctx');
+  assert.deepEqual(bodies[1].history_id_list,['h1']);
+  assert.ok(bodies[1].input.user_message);
+  messages.push(reply,{role:'tool',tool_call_id:'cmd',content:'up 2 days'});
+  const last=await run(model,true,{messages,tools});
+  assert.equal(bodies.length,3);
+  assert.deepEqual(bodies[2].history_id_list,['h1','h2']);
+  assert.equal(bodies[2].input.tool_results.results[0].tool_call_id,'cmd');
+  assert.match(last,/finished/);
+  assert.match(last,/\[DONE\]/);
+});
+
 test('1214 selects SSH tools from current turn results and resets on a new user request',async t=>{
   const tools=['execute_command','terminal_send','terminal_read'].map(name=>({type:'function',function:{name}}));
   const messages=[{role:'system',content:'Active connection: SSH. Also supports Telnet.'},{role:'user',content:'查看状态'}];

@@ -116,26 +116,36 @@ function clientToolTurn(body,tools,messages) {
     ' Use the exact tool name and a JSON object. No code fences or ToolSearch. Wait for the result. Otherwise answer normally.':'');
   const prompt = input+'\n'+instruction;
   body.input = {user_message:{messages:[{type:'text',text_content:prompt}]}};
-  let buffer = '', plain = false;
+  let buffer = '', marked = false;
   return {
     instruction,hidden,
     push(delta) {
-      if (plain) return delta;
       buffer += delta;
       if (buffer.length > 4*1024*1024) throw invalidTool('limit');
-      const start = buffer.trimStart();
-      if (marker.startsWith(start) || start.startsWith('CALL_')) return '';
-      plain = true;
-      const result = buffer;
-      buffer = '';
+      if (marked) return '';
+      // 正文和调用可以出现在同一帧，随机标记也可能跨帧。仅暂存可能属于标记的尾部。
+      let end = buffer.search(/CALL_[a-f0-9]{12}/);
+      if (end>=0) {
+        if (!buffer.startsWith(marker,end)) throw invalidTool();
+        marked = true;
+      }
+      else {
+        const suffix = buffer.match(/(?:CALL_[a-f0-9]{0,11}|CALL|CAL|CA|C)$/);
+        end = suffix?.index ?? buffer.length;
+      }
+      const result = buffer.slice(0,end);
+      buffer = buffer.slice(end);
       return result;
     },
     finish(guard) {
-      if (plain || !buffer) return;
-      if (!buffer.trimStart().startsWith('CALL_')) return buffer;
-      if (!buffer.trimStart().startsWith(marker)) throw invalidTool();
+      if (!marked) {
+        const tail = buffer;
+        buffer = '';
+        if (tail.startsWith('CALL_')) throw invalidTool();
+        return tail;
+      }
       let call;
-      try { call = JSON.parse(buffer.trimStart().slice(marker.length)); }
+      try { call = JSON.parse(buffer.slice(marker.length)); }
       catch { throw invalidTool(); }
       const args = call?.arguments;
       if (guard.pending || !definitions.some(t=>t.name===call?.name) ||
@@ -177,6 +187,7 @@ function v5Context(payload,body) {
   return {
     body,state,
     get hasOutput() { return output.length>0; },
+    get output() { return output; },
     append(value) { output += value; },
     save(raw=[],calls=[]) {
       if (!state.context_id || !history_id_list.length) return;
@@ -340,6 +351,8 @@ export async function nativeChat(route,payload,base,signal) {
       const guard = completionGuard({});
       const tools = traeToolStream(guard);
       let retryData,continuation;
+      const resumingCall = hops>0 && context?.hasOutput;
+      let resumedText = '';
       for await (const {event,data} of parseEvents(response.body,{signal})) {
         let item;
         try { item = data === '[DONE]' ? {} : JSON.parse(data); }
@@ -394,17 +407,22 @@ export async function nativeChat(route,payload,base,signal) {
             continuation = {...state,input:{tool_results:{results}}};
             break;
           }
-          const tail = clientTurn?.finish(guard);
+          let tail = clientTurn?.finish(guard);
+          if (resumingCall) {
+            const answer = resumedText+(tail || '');
+            tail = guard.pending || ['tool_calls','tool_use'].includes(reason) ? '' :
+              answer.startsWith(context.output) ? answer.slice(context.output.length) : answer;
+          }
           if (tail) {
             context.append(tail);
             yield frame('output',{response:tail});
           }
-          // 部分 v5 响应仅返回推理和 tool_calls 结束标志。没有调用 ID 时不能伪造工具结果。
-          if (context && names.size && !context.hasOutput && !guard.pending &&
+          // v5 有时先发说明再以空 tool_calls 结束。只续接缺失的调用，不重放原请求。
+          if (context && names.size && !guard.pending &&
               ['tool_calls','tool_use'].includes(reason) && hops<2 &&
               context.state.context_id && context.state.history_id_list.length) {
             const text_content = 'No client tool call was received or executed. Continue the original task. '+
-              'Send the complete call directly without searching for tools. '+
+              'Do not repeat the preamble. Send the complete call directly without searching for tools. '+
               (clientTurn?.instruction ?? 'Use the declared client tools.');
             continuation = {...context.state,input:{user_message:{messages:[{type:'text',text_content}]}}};
             break;
@@ -424,6 +442,11 @@ export async function nativeChat(route,payload,base,signal) {
         } else if (['thought','output','message','reasoning_delta','output_text_delta'].includes(event)) {
           let text = event==='output_text_delta'?item.delta:item.thought || item.response || item.content;
           if (text && clientTurn) text = clientTurn.push(text);
+          if (resumingCall && text) {
+            if (resumedText.length+text.length>4*1024*1024) throw invalidTool('limit');
+            resumedText += text;
+            text = '';
+          }
           const reasoning = event==='reasoning_delta'?item.delta:item.reasoning_content;
           if (text || reasoning) {
             if (text) context?.append(text);
