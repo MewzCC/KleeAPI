@@ -184,7 +184,25 @@ export function createCodexRoutes({base,executable,chatConcurrency,imageConcurre
   return {
     snapshot:async()=>publicModels(await provider.snapshot()),
     completion,
-    async handle(req,res,path,managed=false){
+    async handle(req,res,path,managed=false,confirmPassword){
+      const exportPath=path.match(/^\/api\/codex\/accounts\/([a-f0-9-]+|legacy)\/export$/);
+      if(req.method==='POST'&&(path==='/api/codex/accounts/import'||exportPath)){
+        res.setHeader('Cache-Control','no-store');
+        const local=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress)&&
+          /^http:\/\/(?:localhost|127\.0\.0\.1):\d+$/.test(req.headers.origin||'')&&
+          ['same-origin','same-site'].includes(req.headers['sec-fetch-site']);
+        if((!managed&&!local)||!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']||''))
+          throw new ApiError('请在管理控制台操作登录文件。',403,'local_console_required');
+        if(!exportPath){
+          json(res,200,await provider.importAuth(await readBody(req,1024*1024)));
+          return true;
+        }
+        const body=await readBody(req,2048);
+        const preview=body?.reveal!==true;
+        if(!preview&&managed)await confirmPassword(res,body.password);
+        json(res,200,provider.exportAuth(exportPath[1],preview));
+        return true;
+      }
       if(path==='/codex/v1/models'&&req.method==='GET'){
         const state=await provider.status();
         if(!state.available)throw new ApiError(state.error?.message||'Codex 运行时不可用',503,state.error?.code||'codex_runtime_unavailable');

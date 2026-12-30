@@ -67,6 +67,8 @@ docker compose ps
 
 管理员会话通过同源 `GET /api/codex/login` 查询当前授权进度。提交回调后，服务器上的 Codex 仍需连接 OpenAI 交换令牌。若提示换取令牌被拒绝（403），检查部署服务器的网络和服务访问权限，恢复后重新发起授权。请勿重复使用旧回调。
 
+已有官方 ChatGPT 登录文件时，可在账号管理页面直接导入单个 `auth.json`，也可在对应账号卡片导出备份。远程导出完整文件需再次验证管理员密码。账号和续期结果保存在网关数据卷中，启用的账号会定期检查授权。迁移时请避免多个实例使用同一份登录文件同时续期。详见 [ChatGPT / Codex](API-GUIDE.md#chatgpt--codex)。
+
 已有 HTTPS 代理时也可仅向本机网关转发管理页面和 `/api/`，保留管理员 Cookie，先校验外部 Host 和 Origin，再转换为网关的回环地址。平台路径为 `/api/console/{trae,workbuddy,qoder}/api/…`，回调仅使用 POST `/api/console/trae/api/login/{id}/callback` 和 `/api/codex/login/callback`。请勿透传客户端内部信任头或开放任意端口代理。未配置管理员密码时禁止开放管理入口。
 
 ### 同机自动回调

@@ -5,7 +5,7 @@ export class ApiError extends Error { constructor(message: string, public status
 export async function request<T>(platform: Platform, path: string, options: RequestInit = {}, key = session.keys[platform]): Promise<T> {
   if (!session.adminLogin && !key && path !== '/api/key/local') throw new Error('请先填写并保存此服务的 API Key。')
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), /monitor|checkin|gateway/.test(path) ? 120000 : 30000)
+  const timeout = setTimeout(() => controller.abort(), /monitor|checkin|gateway/.test(path) || path === '/api/codex/accounts/import' ? 120000 : 30000)
   try {
     const url = session.adminLogin ? (platform === "gateway" && path.startsWith("/api/") ? path : "/api/console/" + platform + path) : baseURL(platform) + path
     const response = await fetch(url, { ...options, credentials: 'include', signal: controller.signal, headers: { 'Content-Type': 'application/json', ...(!session.adminLogin && key ? { Authorization: `Bearer ${key}` } : {}), ...options.headers } })

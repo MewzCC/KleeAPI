@@ -1,7 +1,8 @@
-import {randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,readFileSync,statSync} from 'node:fs';
+import {createHash,randomUUID} from 'node:crypto';
+import {existsSync,mkdirSync,readFileSync,rmSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {createCodexProvider} from './provider.mjs';
+import {authExpiry,codexAuthFile,readCodexAuth} from './auth-file.mjs';
 import {codexPoolAccount} from './quota.mjs';
 import {ApiError} from '../app/http.mjs';
 import {atomicWrite} from '../app/store.mjs';
@@ -26,6 +27,8 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
   const slots=createConcurrencyLimiter({limit:chatConcurrency,code:'codex_concurrency_limit'});
   const images=createConcurrencyLimiter({limit:imageConcurrency,code:'codex_image_concurrency_limit',message:`GPT 生图并发已达到配置上限 ${imageConcurrency}，请稍后重试`});
   const textBusy=new Map();
+  const renewal=new Map();
+  let renewing;
   function persist(next){mkdirSync(home,{recursive:true,mode:0o700});atomicWrite(file,JSON.stringify({version:1,accounts:next},null,2));entries=next;}
   if(existsSync(file)){
     try{
@@ -36,11 +39,59 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
   }else if(existsSync(join(home,'integration.json'))||existsSync(join(home,'auth.json')))persist([{uid:'legacy',enabled:true}]);
   const imageCleanup=startImageCleanup(base);
   function entry(uid){const row=entries.find(row=>row.uid===uid);if(!row)throw new ApiError('GPT 账号不存在',404,'codex_account_not_found');return row;}
+  const accountHome=row=>row.uid==='legacy'?home:join(home,'accounts',row.uid);
   function provider(row){
-    if(!providers.has(row.uid))providers.set(row.uid,providerFactory({base,executable,chatConcurrency,imageConcurrency,uid:row.uid,home:row.uid==='legacy'?home:join(home,'accounts',row.uid)}));
+    if(!providers.has(row.uid))providers.set(row.uid,providerFactory({base,executable,chatConcurrency,imageConcurrency,uid:row.uid,home:accountHome(row)}));
     return providers.get(row.uid);
   }
   function invalidate(uid){versions.set(uid,(versions.get(uid)||0)+1);cache.delete(uid);}
+  // 只唤醒即将过期的空闲账号，续期与登录、退出及请求调度互斥。
+  async function renewOne(row){
+    const {uid}=row;
+    if(closed||!row.enabled||busy.get(uid)||changing.has(uid)||loading.has(uid)||
+       (currentLogin()?.uid===uid&&currentLogin()?.status==='pending'))return;
+    const last=renewal.get(uid);
+    let expires;
+    try{expires=authExpiry(readCodexAuth(accountHome(row),false));}catch{return;}
+    if(!expires||expires>clock()+15*60000){
+      renewal.delete(uid);
+      return;
+    }
+    if(last?.expires===expires&&last.next>clock())return;
+    changing.add(uid);
+    invalidate(uid);
+    try{
+      await provider(row).renewAuth();
+      const updated=authExpiry(readCodexAuth(accountHome(row),false));
+      if(!updated||updated<=expires)throw Error('expiry unchanged');
+      renewal.delete(uid);
+      restricted.delete(uid);
+    }catch(error){
+      const failures=(last?.failures||0)+1;
+      const required=error.code==='codex_login_required';
+      const delay=Math.min(60,5*2**(failures-1));
+      renewal.set(uid,{failures,next:required?Infinity:clock()+delay*60000,expires,required,
+        message:required?'登录授权已失效，请重新登录。':expires<=clock()?'授权已过期，自动续期失败，请检查网络或重新登录。':'自动续期暂未成功，将稍后重试。'});
+    }finally{
+      changing.delete(uid);
+      invalidate(uid);
+    }
+  }
+  function renewDue(){
+    if(!renewing)renewing=(async()=>{
+      for(const {uid} of [...entries]){
+        if(closed)break;
+        const row=entries.find(item=>item.uid===uid);
+        if(row)await renewOne(row);
+      }
+    })().finally(()=>{renewing=null;});
+    return renewing;
+  }
+  const runRenewal=()=>{void renewDue().catch(()=>{});};
+  const initialRenewal=setTimeout(runRenewal,10000);
+  const renewalTimer=setInterval(runRenewal,5*60000);
+  initialRenewal.unref();
+  renewalTimer.unref();
   async function read(row,force){
     while(!closed&&entries.some(item=>item.uid===row.uid)){
       const version=versions.get(row.uid)||0,saved=cache.get(row.uid);
@@ -75,6 +126,11 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
       }
       const restriction=restricted.get(row.uid);
       if(restriction&&restriction.until>clock())row.quotaError=restriction.message;else restricted.delete(row.uid);
+      const failure=renewal.get(row.uid);
+      if(failure&&row.enabled){
+        row.renewalError=failure.message;
+        if(failure.required||failure.expires<=clock())row.quotaError=failure.message;
+      }
     }
     if(rows.some(row=>row[quotaVersion]!== (versions.get(row.uid)||0)))return collect();
     return rows;
@@ -112,6 +168,36 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
     if(managing)throw new ApiError('账号管理操作正在进行，请稍后重试',409,'codex_busy');
     managing=true;try{return await operation();}finally{managing=false;}
   }
+  async function importAuth(input){return manage(async()=>{
+    const auth=codexAuthFile(input);
+    if(currentLogin()?.status==='pending')throw new ApiError('请先完成或取消网页登录。',409,'codex_login_pending');
+    const identity=createHash('sha256').update(auth.tokens.account_id).digest('hex');
+    if(entries.some(row=>provider(row).identity?.()===identity))
+      throw new ApiError('该 ChatGPT 账号已存在，未覆盖原授权。',409,'codex_duplicate_account');
+    if(entries.length>=64)throw new ApiError('GPT 号池最多保留 64 个账号',429,'codex_account_limit');
+    const row={uid:randomUUID(),enabled:true};
+    const dir=accountHome(row);
+    mkdirSync(join(home,'accounts'),{recursive:true,mode:0o700});
+    mkdirSync(dir,{mode:0o700});
+    try{
+      atomicWrite(join(dir,'auth.json'),JSON.stringify(auth,null,2)+'\n');
+      await provider(row).loadAuthFile();
+      persist([...entries,row]);
+    }catch(error){
+      const unused=providers.get(row.uid);
+      providers.delete(row.uid);
+      try{await unused?.close();}finally{rmSync(dir,{recursive:true,force:true});}
+      if(error instanceof ApiError)throw error;
+      throw new ApiError('无法加载 auth.json，未添加账号。',400,'codex_auth_import_failed');
+    }
+    await renewOne(row);
+    return {uid:row.uid};
+  });}
+  function exportAuth(uid,preview){
+    const row=entry(uid);
+    if(busy.get(uid)||changing.has(uid)||(currentLogin()?.uid===uid&&currentLogin()?.status==='pending'))throw busyError();
+    return readCodexAuth(accountHome(row),preview);
+  }
   async function login(uid,method){return manage(async()=>{
     const current=currentLogin();
     if(current?.status==='pending'){
@@ -123,10 +209,11 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
       if(entries.length>=64)throw new ApiError('GPT 号池最多保留 64 个账号',429,'codex_account_limit');
       row={uid:randomUUID(),enabled:true};
     }
-    if(busy.get(row.uid))throw busyError();changing.add(row.uid);invalidate(row.uid);
+    if(busy.get(row.uid)||changing.has(row.uid))throw busyError();changing.add(row.uid);invalidate(row.uid);
     try{
       const result=await provider(row).login(method);
       if(uid===undefined)persist([...entries,row]);
+      renewal.delete(row.uid);
       pendingUid=row.uid;
       return {...result,uid:row.uid};
     }catch(error){
@@ -145,14 +232,15 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
   });}
   async function logout(uid){return manage(async()=>{
     if(uid===undefined){if(entries.length!==1)throw new ApiError('请指定要退出的 GPT 账号',400,'codex_account_required');uid=entries[0].uid;}
-    const row=entry(uid);if(busy.get(uid))throw busyError();changing.add(uid);invalidate(uid);
+    const row=entry(uid);if(busy.get(uid)||changing.has(uid))throw busyError();changing.add(uid);invalidate(uid);
     try{
       await provider(row).logout();persist(entries.filter(item=>item.uid!==uid));invalidate(uid);restricted.delete(uid);turns.delete(uid);if(pendingUid===uid)pendingUid=null;
-      await provider(row).close();providers.delete(uid);return {ok:true};
+      await provider(row).close();providers.delete(uid);renewal.delete(uid);return {ok:true};
     }finally{changing.delete(uid);}
   });}
   async function setEnabled(uid,enabled){return manage(async()=>{
-    entry(uid);if(typeof enabled!=='boolean')throw new ApiError('enabled 必须为布尔值',400,'codex_invalid_request');
+    entry(uid);if(changing.has(uid))throw busyError();
+    if(typeof enabled!=='boolean')throw new ApiError('enabled 必须为布尔值',400,'codex_invalid_request');
     persist(entries.map(row=>row.uid===uid?{...row,enabled}:row));return {ok:true};
   });}
   function decrement(map,uid){
@@ -212,7 +300,11 @@ export function createCodexPool({base,executable,chatConcurrency=defaultChatConc
       }
     }finally{release();}
   }
-  return {status,snapshot,login,currentLogin,cancelLogin,logout,setEnabled,chat:options=>run('chat',options),responses:options=>run('responses',options),image:options=>run('image',options),
-    async close(){closed=true;await Promise.all([imageCleanup.close(),...[...providers.values()].map(value=>value.close())]);},
+  return {status,snapshot,login,currentLogin,cancelLogin,logout,setEnabled,importAuth,exportAuth,chat:options=>run('chat',options),responses:options=>run('responses',options),image:options=>run('image',options),
+    renewDue,
+    async close(){
+      closed=true;clearTimeout(initialRenewal);clearInterval(renewalTimer);
+      await Promise.all([imageCleanup.close(),renewing,...[...providers.values()].map(value=>value.close())]);
+    },
   };
 }

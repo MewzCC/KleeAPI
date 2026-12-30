@@ -54,34 +54,37 @@ export function createAdminAuth(base, gateway = false) {
   const setCookie = (res, token, age) => res.setHeader('Set-Cookie',
     `${cookie}=${token}; Path=/api; HttpOnly; SameSite=Strict; Max-Age=${age}`);
   let checking = false, failures = 0, blockedUntil = 0;
-  async function login(req, res) {
-    const body = await readBody(req, 2048);
+  async function verifyPassword(res, password, username) {
     if (blockedUntil > Date.now() || checking) {
       res.setHeader('Retry-After', Math.max(1, Math.ceil((blockedUntil - Date.now()) / 1000)));
       throw new ApiError('登录尝试过于频繁，请稍后再试', 429, 'admin_login_limited');
     }
     checking = true;
     try {
-      const password = body?.password;
       const valid = typeof password === 'string' && Buffer.byteLength(password) <= 256 &&
         timingSafeEqual(await hash(password, config.salt), Buffer.from(config.verifier, 'hex'));
-      if (!valid || body.username !== 'admin') {
+      if (!valid || username !== 'admin') {
         if (++failures >= 5) { failures = 0; blockedUntil = Date.now() + 60000; }
         throw new ApiError('账号或密码错误', 401, 'invalid_admin_credentials');
       }
       failures = 0;
-      const token = randomBytes(32).toString('hex');
-      sessions.delete(sessionId(req));
-      for (const [id, expiry] of sessions) if (expiry <= Date.now()) sessions.delete(id);
-      if (sessions.size >= 16) sessions.delete(sessions.keys().next().value);
-      sessions.set(digest(token), Date.now() + lifetime * 1000);
-      save();
-      setCookie(res, token, lifetime);
-      json(res, 200, { ok: true });
     } finally { checking = false; }
+  }
+  async function login(req, res) {
+    const body = await readBody(req, 2048);
+    await verifyPassword(res, body?.password, body?.username);
+    const token = randomBytes(32).toString('hex');
+    sessions.delete(sessionId(req));
+    for (const [id, expiry] of sessions) if (expiry <= Date.now()) sessions.delete(id);
+    if (sessions.size >= 16) sessions.delete(sessions.keys().next().value);
+    sessions.set(digest(token), Date.now() + lifetime * 1000);
+    save();
+    setCookie(res, token, lifetime);
+    json(res, 200, { ok: true });
   }
   return {
     bridge: config.bridge,
+    confirmPassword: (res, password) => verifyPassword(res, password, 'admin'),
     hasSession: req => authenticated.has(req),
     async handle(req, res, path, origins) {
       if (!path.startsWith('/api/') && path !== '/status') return false;

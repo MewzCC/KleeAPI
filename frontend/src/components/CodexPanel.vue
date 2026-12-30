@@ -4,6 +4,7 @@ import {request,post} from '../api/client'
 import { access,codexBaseURL,date,safe,session} from '../modules/session'
 import {copy} from '../modules/workspace'
 import LoginCallback from './LoginCallback.vue'
+import CodexAuthFile from './CodexAuthFile.vue'
 import CodexImageTest from './CodexImageTest.vue'
 import CodexQuotaSummary from './CodexQuotaSummary.vue'
 import ConsoleIcon from './ConsoleIcon.vue'
@@ -16,6 +17,7 @@ const state=ref<State>(),error=ref(''),busy=ref(''),reading=ref(false)
 let timer:ReturnType<typeof setTimeout>|undefined,disposed=false,active=true
 const canCopy=!!navigator.clipboard?.writeText
 const login=ref<Login|null>(null)
+const authFile=ref<InstanceType<typeof CodexAuthFile>>()
 const pending=computed(()=>login.value?.status==='pending')
 let revision=0
 const preparingLogin=computed(()=>busy.value==='login'||busy.value.startsWith('login:'))
@@ -83,6 +85,7 @@ async function action(kind:'login'|'cancel'|'logout'|'enable',uid?:string,enable
   }catch(e){if(!disposed)error.value=safe(e)}finally{busy.value=''}
 }
 watch(()=>access('gateway'),()=>{revision++;state.value=undefined;login.value=null;void refresh()})
+watch(()=>props.section,()=>authFile.value?.close())
 onMounted(()=>void refresh())
 onActivated(()=>{active=true;void refresh()})
 onDeactivated(()=>{active=false;clearTimeout(timer)})
@@ -98,7 +101,12 @@ defineExpose({state,error,reading,refresh})
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <el-alert v-if="state?.error && safe(state.error.message) !== error" :title="safe(state.error.message)" type="warning" :closable="false" />
       <p class="muted codex-account-intro">每个账号独立保存授权、套餐和额度。文本对话{{ state?.concurrencyLimit ? '最多 ' + state.concurrencyLimit + ' 个并发' : '不设本地并发上限' }}；生图{{ state?.imageConcurrencyLimit === 0 ? '不设本地并发上限' : '最多 ' + (state?.imageConcurrencyLimit ?? 1000) + ' 个并发' }}，独立计算。</p>
-      <div class="codex-account-toolbar"><el-button type="primary" :disabled="!access('gateway') || pending || !!busy" :loading="busy==='login'" @click="action('login')"><ConsoleIcon v-if="busy!=='login'" name="add" :size="16" />添加 ChatGPT 账号</el-button><span class="muted">已连接 {{ connected.length }} 个账号</span></div>
+      <div class="codex-account-toolbar">
+        <el-button type="primary" :disabled="!access('gateway') || pending || !!busy" :loading="busy==='login'" @click="action('login')"><ConsoleIcon v-if="busy!=='login'" name="add" :size="16" />添加 ChatGPT 账号</el-button>
+        <el-button :disabled="!access('gateway') || pending || !!busy" @click="authFile?.open()">导入 JSON</el-button>
+        <span class="muted">已连接 {{ connected.length }} 个账号</span>
+      </div>
+      <CodexAuthFile ref="authFile" @imported="revision++; refresh()" />
       <section v-if="preparingLogin || pending" class="codex-auth-status" role="status" aria-live="polite" aria-label="ChatGPT 网页授权状态">
         <div class="codex-auth-heading"><div class="codex-auth-title"><ConsoleIcon name="key" :size="20" /><h3>{{ pending ? '等待完成网页授权' : '正在准备网页登录' }}</h3></div><el-tag :type="pending ? 'warning' : 'info'" effect="plain">{{ pending ? '等待授权' : '准备中' }}</el-tag></div>
         <p v-if="loginAccount" class="muted">正在重新授权 {{ loginAccount }}</p>
@@ -116,8 +124,10 @@ defineExpose({state,error,reading,refresh})
         <article v-for="account in accounts" :key="account.uid" class="codex-account-card">
           <div class="codex-account-heading"><div><h3>{{ account.account?.email || '等待登录的账号' }}</h3><p class="muted">处理中 {{ account.inFlight || 0 }} 个请求</p></div><div class="codex-account-badges"><el-tag effect="plain" aria-label="ChatGPT 套餐">{{ codexPlanName(account.account?.plan) }}</el-tag><el-tag :type="account.connected && account.enabled && !account.duplicateOf ? 'success' : 'info'">{{ account.duplicateOf ? '重复账号' : !account.enabled ? '已暂停调度' : account.connected ? '已连接' : '尚未连接' }}</el-tag></div></div>
           <CodexQuotaSummary v-if="account.connected" :show-plan="false" :windows="account.quotaWindows || undefined" />
+          <el-alert v-if="account.renewalError && account.renewalError !== account.quotaError" :title="account.renewalError" type="warning" :closable="false" />
           <el-alert v-if="account.error || account.quotaError || account.modelsError || account.duplicateOf" :title="account.duplicateOf ? '此身份已在号池中，重复登录不会增加额度。' : safe(account.error?.message || account.quotaError || account.modelsError)" type="warning" :closable="false" />
           <div class="codex-account-actions">
+            <el-button :disabled="!account.connected || !!busy || !!account.inFlight || pending" @click="authFile?.open(account)">导出 JSON</el-button>
             <el-button :disabled="pending || !!busy || !!account.inFlight" :loading="busy==='login:'+account.uid" @click="action('login',account.uid)">{{ account.connected ? '重新登录此账号' : '网页登录' }}</el-button>
             <el-button :disabled="!!busy || !!account.duplicateOf" @click="action('enable',account.uid,!account.enabled)">{{ account.enabled ? '暂停调度' : '启用调度' }}</el-button>
             <el-popconfirm title="退出此账号并移出号池？其他账号不受影响。" confirm-button-text="退出" cancel-button-text="取消" @confirm="action('logout',account.uid)"><template #reference><el-button class="codex-account-remove" type="danger" plain :disabled="!!busy || !!account.inFlight">退出并移出号池</el-button></template></el-popconfirm>

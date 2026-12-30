@@ -1265,7 +1265,7 @@ export async function createGateway({
           finally { controllers.delete(controller); res.off('close', cancel); }
         }
       }
-      if (await codex.handle(req,res,path,managed)) return;
+      if (await codex.handle(req,res,path,managed,admin?.confirmPassword)) return;
       if(path==='/api/gateway/model-health'&&req.method==='GET')return json(res,200,await modelTests.snapshot());
       if(path==='/api/gateway/model-health'&&req.method==='PATCH'){
         const body=await readBody(req,4096);

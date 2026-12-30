@@ -327,6 +327,8 @@ curl 'http://127.0.0.1:18887/v1/chat/completions' \
 | `DELETE /api/codex/login` | 取消当前待完成授权 |
 | `POST /api/codex/logout`，请求体 `{"uid":"账号ID"}` | 退出指定账号并移出号池，保留其他账号与本地图片 |
 | `PATCH /api/codex/accounts/:uid`，请求体 `{"enabled":true}` | 启用或暂停指定账号调度，不中断已开始的请求 |
+| `POST /api/codex/accounts/import` | 直接提交单个官方 ChatGPT 登录文件 `auth.json` 的内容，最大 1 MiB。成功仅返回新账号的 `uid` |
+| `POST /api/codex/accounts/:uid/export` | 默认返回脱敏预览。完整导出需显式传入 `reveal: true`，远程管理员还需在请求体中提供 `password` 重新验证 |
 | `GET /codex/v1/models` | 各已启用 ChatGPT 账号的模型合集，`availableAccounts` 为具备权限和可用额度的账号数 |
 | `POST /codex/v1/chat/completions` | 使用显式 `Klee/` 文本模型，支持流式与非流式 |
 | `POST /codex/v1/responses` | Codex 原生无状态 Responses 接口，支持流式与非流式 |
@@ -398,6 +400,12 @@ GPT 文本直连请求与生图线程可并行。`/v1` 和 `/codex/v1` 的文本
 
 
 多账号号池：每个账号使用独立的原生授权目录。升级会原地接管原先的单账号登录（`legacy`），无需再次登录；新账号在 `codex/accounts/<uid>/` 下保存，索引 `codex/accounts.json` 只含 ID 与启停状态。索引损坏不会被自动覆盖。退出多账号时必须指定 uid，不支持无目标批量退出。
+
+**迁移登录文件**。在「ChatGPT / Codex → 账号管理」选择「导入 JSON」，选取官方 Codex 的 `auth.json` 或粘贴完整 JSON。只支持 ChatGPT 登录凭据，不接受纯 API Key、脱敏预览或账号数组。重复账号不会覆盖原文件。导入后按现有规则检查模型权限和可用额度，通过后参与统一网关和 ChatGPT 专属入口调度。
+
+在对应账号卡片点击「导出 JSON」。复制和下载均使用完整文件，明文预览在 30 秒后隐藏。导入导出仅供受保护的控制台使用，响应禁止缓存。文件包含可用于登录的令牌，请勿提交到 Git、发送给他人或在多台服务器同时使用同一份备份。
+
+**自动续期**。服务启动约 10 秒后执行首次检查，此后每 5 分钟检查一次。已启用的空闲账号在访问令牌到期前 15 分钟内，由官方 Codex 运行时负责续期并写回该账号的独立目录。导入时也会检查。临时故障按 5、10、20、40、60 分钟逐步延长重试间隔。已过期且无法续期的账号暂时退出调度，确认授权失效后需在账号卡片重新登录。
 
 `GET /api/codex/status` 的 `accounts` 数组逐账号返回安全状态；顶层 `account`、`rateLimits`、`quotaWindows` 保持 null，避免将多个账号混成一个余额。账号行中的 `account.plan`、`quotaWindows.fiveHour`、`quotaWindows.weekly` 与重置时间均属于该账号；重复身份标记 `duplicateOf` 并排除调度。未知额度不会当作满额。
 

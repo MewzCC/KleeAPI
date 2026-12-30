@@ -266,6 +266,15 @@ export function createCodexProvider({base,executable,home,chatConcurrency=defaul
     return {accounts:account?[account]:[],models:account?state.models.map(model=>({...model,availableAccounts:available?1:0})):[],error:state.error?.message||null};
   }
   return {status,login,currentLogin:()=>loginState,cancelLogin,logout,image,snapshot,
+    async loadAuthFile(){
+      runtime.enable();
+      const auth=await runtime.request('getAuthStatus',{includeToken:true,refreshToken:false});
+      if(auth.authMethod!=='chatgpt'||!auth.authToken)throw new ApiError('Codex 未识别此 ChatGPT 登录文件，请重新导出。',400,'codex_invalid_auth_file');
+    },
+    renewAuth:()=>changeAuth(async()=>{
+      const result=await runtime.request('account/read',{refreshToken:true});
+      if(result?.account?.type!=='chatgpt')throw new ApiError('授权已失效，请重新登录。',401,'codex_login_required');
+    }),
     ...(textTransport==='app-server'?{chat}:{
       chat:options=>native(options,chatRequest),
       responses:options=>native(options,responsesRequest),
