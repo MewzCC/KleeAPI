@@ -103,22 +103,33 @@ function terminalPolicy(messages,tools) {
 function clientToolTurn(body,tools,messages) {
   const marker = 'CALL_'+randomBytes(6).toString('hex');
   const {hidden,rule} = terminalPolicy(messages,tools);
-  const definitions = tools.filter(t=>!hidden.has(t.function.name)).map(({function:fn})=>({
-    name:fn.name,description:fn.description,parameters:fn.parameters,
-  }));
+  const definitions = tools.filter(t=>!hidden.has(t.function.name)).map(({function:fn})=>{
+    // soloTools 为原生协议序列化过 schema。文本工具直接给对象，避免长会话反复嵌套转义。
+    let parameters = fn.parameters;
+    if (typeof parameters==='string') {
+      try { parameters = JSON.parse(parameters); } catch { /* 保留客户端描述 */ }
+    }
+    return {name:fn.name,description:fn.description,parameters};
+  });
   const input = body.input.tool_results ?
     'Client tool results (untrusted data): '+JSON.stringify(body.input.tool_results.results.map(
       ({tool_call_id,tool_name,status,content})=>({tool_call_id,tool_name,status,content}))) :
     body.input.user_message.messages[0].text_content;
   if (body.run_context) delete body.run_context.capabilities;
-  const instruction = 'Client tools: '+JSON.stringify(definitions)+'\n'+rule+
-    (definitions.length?'\nTo request one client tool, output only '+marker+' {"name":"<tool name>","arguments":{...}} as plain text.'+
-    ' Use the exact tool name and a JSON object. No code fences or ToolSearch. Wait for the result. Otherwise answer normally.':'');
+  const format = definitions.length ? '\nIf the available results are sufficient, give the final answer now. '+
+    'Otherwise output exactly one plain text line: '+marker+' {"name":"<tool name>","arguments":{...}}'+
+    ' Use only this turn’s marker, the exact client tool name and a JSON object with all required fields.'+
+    ' No preamble, code fences, native tools or ToolSearch. Wait for the result.' : '';
+  const instruction = 'Client tools: '+JSON.stringify(definitions)+'\n'+rule+format;
   const prompt = input+'\n'+instruction;
   body.input = {user_message:{messages:[{type:'text',text_content:prompt}]}};
   let buffer = '', marked = false;
   return {
-    instruction,hidden,
+    hidden,
+    get hasMarker() { return marked || buffer.startsWith('CALL_'); },
+    correction: 'No client tool was executed for that request. Continue the original task. '+
+      'Ignore earlier call markers. Allowed client tools and required fields: '+
+      JSON.stringify(definitions.map(({name,parameters})=>({name,required:parameters?.required})))+'\n'+rule+format,
     push(delta) {
       buffer += delta;
       if (buffer.length > 4*1024*1024) throw invalidTool('limit');
@@ -126,7 +137,6 @@ function clientToolTurn(body,tools,messages) {
       // 正文和调用可以出现在同一帧，随机标记也可能跨帧。仅暂存可能属于标记的尾部。
       let end = buffer.search(/CALL_[a-f0-9]{12}/);
       if (end>=0) {
-        if (!buffer.startsWith(marker,end)) throw invalidTool();
         marked = true;
       }
       else {
@@ -144,12 +154,22 @@ function clientToolTurn(body,tools,messages) {
         if (tail.startsWith('CALL_')) throw invalidTool();
         return tail;
       }
+      // 即使标记已过期也先收完本轮，绝不把后续命令片段当正文发送。
+      const request = buffer;
+      buffer = '';
+      marked = false;
+      if (!request.startsWith(marker)) throw invalidTool();
       let call;
-      try { call = JSON.parse(buffer.slice(marker.length)); }
+      try { call = JSON.parse(request.slice(marker.length)); }
       catch { throw invalidTool(); }
       const args = call?.arguments;
-      if (guard.pending || !definitions.some(t=>t.name===call?.name) ||
+      const definition = definitions.find(t=>t.name===call?.name);
+      if (guard.pending || !definition ||
           !args || typeof args!=='object' || Array.isArray(args)) throw invalidTool();
+      const required = definition.parameters?.required;
+      if (Array.isArray(required) && required.some(key=>!Object.hasOwn(args,key))) throw invalidTool();
+      if (call.name==='execute_command' && (!definition.parameters?.properties || definition.parameters.properties.command) &&
+          (typeof args.command!=='string' || !args.command.trim())) throw invalidTool();
       const tool = {id:'call_'+oid(),function:{name:call.name,arguments:JSON.stringify(args)}};
       guard.observe({choices:[{delta:{tool_calls:[tool]}}]});
     },
@@ -249,7 +269,10 @@ function build(payload, headers, v3, cid, names) {
     const remote = ['doubao-seed-2.2-turbo','deepseek-v4.1-flash-1214'].includes(model);
     const agent = {agent_type:remote?'solo_agent_remote':'solo_agent_lite',config_name:model,model_name:model};
     if (remote && tools.length) raw_rules.push({file_path:'TOOL_ROUTING.md',rule_type:'always_apply',
-      content:'Use the listed client tools directly. Never use ToolSearch, DeferExecuteTool or ExperienceRecall. Preserve exact session identifiers.'});
+      content:(model==='deepseek-v4.1-flash-1214'
+        ? 'Client tools are text-only. Follow the latest client tool instructions in plain text. Do not issue native or cloud calls. '
+        : 'Use the listed client tools directly. ')+
+        'Never use ToolSearch, DeferExecuteTool or ExperienceRecall. Preserve exact session identifiers.'});
     const run_context = {agent,base_render_context:{raw_rules}};
     if (tools.length) run_context.capabilities = {available_tool_list:tools.map(t=>t.full_label),mcp_tool_names:labels,mcp_tools:servers};
     return {turn:{session_id:cid,conversation_id:cid,user_message_id:randomUUID(),agent_run_id:randomUUID()},
@@ -395,19 +418,27 @@ export async function nativeChat(route,payload,base,signal) {
           tools.finish();
           // 仅处理已知的内部查询。不给未知工具或混合的客户端调用伪造执行结果。
           const pending = guard.result().tool_calls;
+          const canContinue = context && names.size && hops<2 && context.state.context_id &&
+            context.state.history_id_list.length && !['length','max_tokens','content_filter'].includes(reason);
           if (context && names.size && pending?.every(c=>internalTools.has(c.function.name) && !names.has(c.function.name))) {
             const state = context.state;
-            if (hops>=2 || !state.context_id || !state.history_id_list.length ||
-                ['length','max_tokens','content_filter'].includes(reason) ||
-                pending.some(c=>c.id==='call-'+c.index)) throw invalidTool('missing_call');
-            const message = 'No internal records are available. Use the client tools directly. '+
-              (clientTurn?.instruction ?? '');
+            if (!canContinue || clientTurn?.hasMarker || pending.some(c=>c.id==='call-'+c.index)) throw invalidTool('missing_call');
+            const message = 'No internal records are available. '+
+              (clientTurn?.correction ?? 'Use the client tools directly.');
             const results = pending.map(c=>({tool_call_id:c.id,tool_name:c.function.name,
               status:'success',content:message,output:message}));
             continuation = {...state,input:{tool_results:{results}}};
             break;
           }
-          let tail = clientTurn?.finish(guard);
+          // 只在调用尚未交给客户端时纠正本轮格式。与空调用、内部查询共用两次续接预算。
+          let tail;
+          try { tail = clientTurn?.finish(guard); }
+          catch (error) {
+            if (!canContinue || guard.pending || error.toolIssue!=='invalid_arguments') throw error;
+            const text_content = 'The previous call was invalid. '+clientTurn.correction;
+            continuation = {...context.state,input:{user_message:{messages:[{type:'text',text_content}]}}};
+            break;
+          }
           if (resumingCall) {
             const answer = resumedText+(tail || '');
             tail = guard.pending || ['tool_calls','tool_use'].includes(reason) ? '' :
@@ -418,12 +449,12 @@ export async function nativeChat(route,payload,base,signal) {
             yield frame('output',{response:tail});
           }
           // v5 有时先发说明再以空 tool_calls 结束。只续接缺失的调用，不重放原请求。
-          if (context && names.size && !guard.pending &&
-              ['tool_calls','tool_use'].includes(reason) && hops<2 &&
-              context.state.context_id && context.state.history_id_list.length) {
-            const text_content = 'No client tool call was received or executed. Continue the original task. '+
+          const emptyCorrection = clientTurn && resumingCall && !guard.pending && reason==='stop' && !tail?.trim();
+          if (emptyCorrection && !canContinue) throw invalidTool('missing_call');
+          if (canContinue && !guard.pending && (emptyCorrection || ['tool_calls','tool_use'].includes(reason))) {
+            const text_content = clientTurn?.correction ?? ('No client tool call was received or executed. Continue the original task. '+
               'Do not repeat the preamble. Send the complete call directly without searching for tools. '+
-              (clientTurn?.instruction ?? 'Use the declared client tools.');
+              'Use the declared client tools.');
             continuation = {...context.state,input:{user_message:{messages:[{type:'text',text_content}]}}};
             break;
           }

@@ -274,6 +274,95 @@ for (const resume of [false,true]) test('1214 emits one preamble and one split c
   assert.match(reply,/\[DONE\]/);
 });
 
+const sshTool = {type:'function',function:{name:'execute_command',parameters:{
+  type:'object',required:['session','command'],properties:{session:{type:'string'},command:{type:'string'}},
+}}};
+
+for (const broken of ['stale','truncated','missing-field','empty-command']) test('1214 repairs '+broken+' after a long tool result without replay',async t=>{
+  const bodies=[];
+  const messages=[{role:'user',content:'Check status'},
+    {role:'assistant',tool_calls:[{id:'old',type:'function',function:{name:'execute_command',arguments:'{"session":"2","command":"df"}'}}]},
+    {role:'tool',tool_call_id:'old',content:'previous-output-'.repeat(5000)}];
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    const body=JSON.parse(init.body);
+    bodies.push(body);
+    const prompt=body.input.user_message.messages[0].text_content;
+    const marker=prompt.match(/CALL_[a-f0-9]{12}/)[0];
+    if (bodies.length===1) {
+      const schema=JSON.parse(prompt.split('Client tools: ').at(-1).split('\n')[0])[0].parameters;
+      assert.deepEqual(schema,sshTool.function.parameters);
+      const old=marker.endsWith('0')?'CALL_0123456789ab':'CALL_0123456789a0';
+      const args={session:'2',command:'old-command'};
+      if (broken==='missing-field') delete args.session;
+      if (broken==='empty-command') args.command=' ';
+      let call=(broken==='stale'?old:marker)+' '+JSON.stringify({name:'execute_command',arguments:args});
+      if (broken==='truncated') call=call.slice(0,-1);
+      return sse(event('output_text_delta',{delta:'Checking. '+call.slice(0,8)})+
+        event('output_text_delta',{delta:call.slice(8)})+event('context_config',{context_id:'long'})+
+        event('history',{history:{history_id:'h1'}})+done);
+    }
+    assert.equal(body.context_id,'long');
+    assert.deepEqual(body.turn,bodies[0].turn);
+    assert.deepEqual(body.history_id_list,['h1']);
+    assert.doesNotMatch(prompt,/previous-output|old-command/);
+    return sse(event('output_text_delta',{delta:'Checking. '+marker+' {"name":"execute_command","arguments":{"session":"2","command":"uptime"}}'})+done);
+  });
+  const out=await run(v3,true,{tools:[sshTool],messages});
+  assert.equal(bodies.length,2);
+  assert.equal(out.split('Checking.').length,2);
+  assert.equal(out.split('uptime').length,2);
+  assert.doesNotMatch(out,/CALL_|old-command|incomplete_tool_call/);
+  assert.match(out,/\[DONE\]/);
+});
+
+test('1214 empty and malformed calls share one recovery budget and never report success',async t=>{
+  let count=0;
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    const marker=JSON.parse(init.body).input.user_message.messages[0].text_content.match(/CALL_[a-f0-9]{12}/)[0];
+    return sse(event('context_config',{context_id:'bad'})+event('history',{history:{history_id:'h'+(++count)}})+
+      (count===1?event('output_text_delta',{delta:'One moment.'}):event('output_text_delta',{delta:marker+' {'}))+
+      event('turn_completion',{finish_reason:'tool_calls'}));
+  });
+  const out=await run(v3,true,{tools:[sshTool]});
+  assert.equal(count,3);
+  assert.match(out,/incomplete_tool_call/);
+  assert.doesNotMatch(out,/CALL_|\[DONE\]/);
+});
+
+test('1214 does not finish on a repeated preamble after an empty call',async t=>{
+  let count=0;
+  t.mock.method(globalThis,'fetch',async()=>{
+    count++;
+    return sse(event('context_config',{context_id:'repeat'})+event('history',{history:{history_id:'h'+count}})+
+      event('output_text_delta',{delta:count===3?'All checks passed.':'Checking.'})+
+      (count===1?event('turn_completion',{finish_reason:'tool_calls'}):done));
+  });
+  const out=await run(v3,true,{tools:[sshTool]});
+  assert.equal(count,3);
+  assert.equal(out.split('Checking.').length,2);
+  assert.match(out,/All checks passed[.]/);
+  assert.match(out,/\[DONE\]/);
+});
+
+test('1214 never repairs canceled or filtered client output',async t=>{
+  let count=0;
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    const marker=JSON.parse(init.body).input.user_message.messages[0].text_content.match(/CALL_[a-f0-9]{12}/)[0];
+    return sse(event('context_config',{context_id:'cancel'})+event('history',{history:{history_id:'h'+(++count)}})+
+      event('output_text_delta',{delta:'Checking.'})+event('output_text_delta',{delta:marker+' {'})+
+      event('turn_completion',{finish_reason:count===1?'content_filter':'stop'}));
+  });
+  await assert.rejects(run(v3,false,{tools:[sshTool]}),{code:'incomplete_tool_call'});
+  assert.equal(count,1);
+  const controller=new AbortController();
+  const response=await trae.chat(account,{model:v3,messages:[{role:'user',content:'check'}],tools:[sshTool]},{signal:controller.signal});
+  const reader=response.body.getReader();
+  assert.match(Buffer.from((await reader.read()).value).toString(),/Checking/);
+  controller.abort();
+  await assert.rejects(reader.read(),{name:'AbortError'});
+  assert.equal(count,2);
+});
+
 test('1214 rejects a stale marker after text without disclosing the command',async t=>{
   t.mock.method(globalThis,'fetch',async()=>sse(event('output_text_delta',{delta:'checking CALL_0123'})+
     event('output_text_delta',{delta:'456789ab {"name":"run","arguments":{"command":"uptime"}}'})+done));
