@@ -25,7 +25,11 @@ export function createPool({platform,store,adapter,fresh,chatLimitFile,chatConcu
     const remaining=(chatLimits.get(uid,protocolFor(model))??0)-clock();
     if(remaining>0)throw traeLimitError(remaining);
   }
-  const intervalMs=poolRefreshIntervalSeconds*1000,leadMs=Math.min(intervalMs,15000);
+  // WorkBuddy 空闲账号降低后台探测频率，前台快照和实际调度仍使用原来的有效期。
+  const quiet=platform==='workbuddy';
+  const intervalMs=poolRefreshIntervalSeconds && Math.max(quiet?60000:0,poolRefreshIntervalSeconds*1000);
+  const leadMs=Math.min(intervalMs,15000);
+  const warmQuotaMs=quiet?5*60000:quotaCacheMs, warmModelsMs=quiet?30*60000:modelCacheMs;
   const shutdown=new AbortController();
   let timer,refreshing;
   const unit=region=>platform==='qoder'?(region==='cn'?'Qoder CN Credits':'Qoder Global Credits'):platform+' credits';
@@ -96,15 +100,23 @@ export function createPool({platform,store,adapter,fresh,chatLimitFile,chatConcu
       if(current.background&&!force&&cached?.status==='ready'&&summary.status==='ready'&&
         !due(cached.quotaAt,now,quotaCacheMs)&&!due(cached.modelsAt,now,modelCacheMs))
         return {...cached,inFlight:busy.get(uid)?.size||0};
+      // 后台可能只查了余额。前台不能沿用后台较长的目录有效期。
+      if(quiet&&current.background&&!background){
+        const row=await current.task;
+        if(!current.invalidated&&(force||(!row.quotaError&&!row.modelsError&&
+            (due(row.quotaAt,clock(),quotaCacheMs)||due(row.modelsAt,clock(),modelCacheMs)))))
+          return metadata(uid,force);
+        return row;
+      }
       return current.task;
     }
     const version=versions.get(uid)||0;
     const pending={invalidated:false,background};
     pending.task=(async()=>{
       let row={...empty(summary),...cache.get(uid),inFlight:busy.get(uid)?.size||0},account;
-      const lead=background?leadMs:0;
-      const needsQuota=force||due(row.quotaAt,now,quotaCacheMs,lead);
-      const needsModels=force||due(row.modelsAt,now,modelCacheMs,lead);
+      const lead=background&&!quiet?leadMs:0;
+      const needsQuota=force||due(row.quotaAt,now,background?warmQuotaMs:quotaCacheMs,lead);
+      const needsModels=force||due(row.modelsAt,now,background?warmModelsMs:modelCacheMs,lead);
       try{
         if(!needsQuota&&!needsModels)account=await fresh(store.get(uid));
         else account=await query(summary,()=>{
@@ -144,7 +156,7 @@ export function createPool({platform,store,adapter,fresh,chatLimitFile,chatConcu
     try{
       const row=await pending.task;
       if(!pending.invalidated){
-        if(row.quotaError||row.modelsError)backgroundRetry.set(uid,clock()+60000);
+        if(row.quotaError||row.modelsError)backgroundRetry.set(uid,clock()+warmQuotaMs);
         else backgroundRetry.delete(uid);
       }
       return row;
@@ -177,7 +189,9 @@ export function createPool({platform,store,adapter,fresh,chatLimitFile,chatConcu
     const {uid,region,status}=account,now=clock(),row=cache.get(uid);
     if(shutdown.signal.aborted||account.enabled===false||status==='reauth'||status==='expired'||
       cooling(region)||busy.has(uid)||loading.has(uid)||(backgroundRetry.get(uid)||0)>now)return false;
-    return due(row?.quotaAt,now,quotaCacheMs,leadMs)||due(row?.modelsAt,now,modelCacheMs,leadMs);
+    if(quiet && account.expiresAt>now && account.expiresAt-now<=300000)return true;
+    const lead=quiet?0:leadMs;
+    return due(row?.quotaAt,now,warmQuotaMs,lead)||due(row?.modelsAt,now,warmModelsMs,lead);
   }
 
   async function warm(){

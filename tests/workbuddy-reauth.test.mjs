@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request as httpRequest } from 'node:http';
 import { createService } from '../klee-api/app/server.mjs';
+import workbuddy from '../klee-api/Klee-workbuddy-web/provider.mjs';
 import { ApiError, requestJSON, sessionRevoked, upstreamErrorDetail } from '../klee-api/app/http.mjs';
 
 const day = 24 * 60 * 60 * 1000;
@@ -27,7 +28,9 @@ async function fixture(t, upstream) {
     normalize: async a => a,
     quota: async a => upstream.quota(a),
     checkin: async a => upstream.checkin(a),
-    models: async a => [{id:'demo'}],
+    models: upstream.models ?? (async () => [{id:'demo'}]),
+    chat: upstream.chat,
+    claim: upstream.claim,
     refresh: async a => upstream.refresh(a),
     startLogin: async ({region}) => ({region, url:'https://login.test/' + region}),
     pollLogin: async data => ({status:'ready', account:await upstream.login(data)}),
@@ -142,7 +145,141 @@ test('upstream revocation reason is read locally without being echoed to clients
   });
 });
 
-test('workbuddy 401 marks the account and reports an actionable message', async t => {
+const unauthorized = () => new ApiError('401',401,'upstream_http_error','token expired');
+const saved = {uid:'u',region:'cn',accessToken:'old',refreshToken:'refresh',expiresAt:Date.now()+28*day};
+const rotate = a => ({...a,accessToken:'new',refreshToken:'rotated'});
+
+test('WorkBuddy pool coalesces quota and catalog 401s, persists rotation and retries only failed reads',async t=>{
+  let refreshes=0;
+  const seen=[];
+  const read=(name,value)=>async a=>{
+    seen.push([name,a.accessToken]);
+    if (a.accessToken==='old') throw unauthorized();
+    return value;
+  };
+  const service=await fixture(t,{
+    quota:read('quota',{remaining:7}),models:read('models',[{id:'demo'}]),
+    refresh:async a=>{refreshes++;return rotate(a);},
+  });
+  await service.store.save(saved);
+  const row=(await service.pool.snapshot()).accounts[0];
+  assert.equal(refreshes,1);
+  assert.equal(row.status,'ready');
+  assert.equal(row.remaining,7);
+  assert.deepEqual(seen.sort(),[['models','new'],['models','old'],['quota','new'],['quota','old']]);
+  assert.equal(service.store.get('u').refreshToken,'rotated');
+});
+
+test('WorkBuddy retry rejection and transient renewal failures do not revoke accounts or loop',async t=>{
+  let attempts=0;
+  const service=await fixture(t,{
+    quota:async()=>{throw unauthorized();},checkin:async()=>({checkedIn:true}),
+    refresh:async a=>{
+      attempts++;
+      if(a.uid==='network') throw new ApiError('timeout',502,'upstream_timeout');
+      return rotate(a);
+    },
+  });
+  await service.store.save(saved);
+  await service.store.save({...saved,uid:'network'});
+  for(let i=0;i<2;i++){
+    const result=await call(service,'/api/monitor');
+    assert.ok(result.data.accounts.every(a=>a.quotaError && a.status!=='reauth'));
+  }
+  assert.equal(attempts,2);
+  assert.equal(service.store.get('network').accessToken,'old');
+  assert.equal(service.store.get('u').accessToken,'new');
+});
+
+test('WorkBuddy explicit revocation does not auto-renew, rejected renewal requires login',async t=>{
+  const attempts=[];
+  const service=await fixture(t,{
+    quota:async a=>{throw a.uid==='u'?revoked():unauthorized();},
+    refresh:async a=>{attempts.push(a.uid);throw unauthorized();},
+  });
+  await service.store.save(saved);
+  await service.store.save({...saved,uid:'denied'});
+  await service.store.save({...saved,uid:'missing',refreshToken:''});
+  const rows=(await service.pool.snapshot()).accounts;
+  assert.deepEqual(attempts,['denied']);
+  assert.deepEqual(rows.map(a=>a.status),['reauth','reauth','reauth']);
+  assert.ok(service.store.list().every(a=>a.status==='reauth'));
+});
+
+test('WorkBuddy chat retries an ordinary HTTP 401 before streaming, never a revoked session',async t=>{
+  const seen=[];
+  const service=await fixture(t,{
+    quota:async()=>({remaining:10}),refresh:async a=>rotate(a),
+    chat:async a=>{
+      seen.push(a.accessToken);
+      if (a.accessToken==='old') return Response.json({msg:'expired'},{status:401});
+      if (a.accessToken==='blocked') return new Response(null,{status:401,headers:{'www-authenticate':'Bearer error_description="Session has been revoked"'}});
+      return new Response('one answer');
+    },
+  });
+  await service.store.save(saved);
+  await service.store.save({...saved,uid:'blocked',accessToken:'blocked'});
+  const reply=await service.pool.chat('u',{model:'demo'});
+  assert.equal(await reply.response.text(),'one answer');
+  reply.release();
+  await assert.rejects(service.pool.chat('blocked',{model:'demo'}),{code:'workbuddy_reauth_required'});
+  assert.deepEqual(seen,['old','new','blocked']);
+  assert.equal(service.store.get('blocked').accessToken,'blocked');
+});
+
+test('WorkBuddy pool HTTP endpoint handles JSON 401 before business parsing, then relays the recovered stream',async t=>{
+  const tokens=[];
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    assert.equal(new URL(url).pathname,'/v2/chat/completions');
+    tokens.push(new Headers(init.headers).get('authorization'));
+    if(tokens.length===1) return Response.json({code:401,msg:'expired'},{status:401});
+    return new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      {headers:{'Content-Type':'text/event-stream'}});
+  });
+  const service=await fixture(t,{
+    quota:async()=>({remaining:10}),refresh:async a=>rotate(a),chat:workbuddy.chat,
+  });
+  await service.store.save(saved);
+  const response=await call(service,'/api/pool/chat/completions','POST',{
+    uid:'u',request:{model:'demo',messages:[{role:'user',content:'hello'}]},
+  });
+  assert.equal(response.status,200);
+  assert.equal(response.data.choices[0].message.content,'ok');
+  assert.deepEqual(tokens,['Bearer old','Bearer new']);
+});
+
+test('WorkBuddy cancels a chat retry if the user replaces the session while the first call is in flight',async t=>{
+  const started=Promise.withResolvers(), finish=Promise.withResolvers();
+  let requests=0;
+  const service=await fixture(t,{
+    quota:async()=>({remaining:10}),
+    chat:async()=>{requests++;started.resolve();await finish.promise;throw unauthorized();},
+  });
+  await service.store.save(saved);
+  const chat=service.pool.chat('u',{model:'demo'});
+  await started.promise;
+  await service.store.save({...saved,accessToken:'new-login'});
+  finish.resolve();
+  await assert.rejects(chat,{code:'account_changed'});
+  assert.equal(requests,1);
+  assert.equal(service.store.list()[0].status,'ready');
+});
+
+test('WorkBuddy claim 401 renews then verifies status without submitting the action twice',async t=>{
+  let claims=0;
+  const service=await fixture(t,{
+    quota:async()=>({remaining:10}),refresh:async a=>rotate(a),
+    checkin:async a=>({enabled:true,checkedIn:a.accessToken==='new'}),
+    claim:async()=>{claims++;throw unauthorized();},
+  });
+  await service.store.save(saved);
+  const response=await call(service,'/api/checkin','POST',{uid:'u'});
+  assert.equal(response.data.accounts[0].status,'already');
+  assert.equal(claims,1);
+  assert.equal(service.store.get('u').accessToken,'new');
+});
+
+test('workbuddy revoked session marks the account and reports an actionable message', async t => {
   const service = await fixture(t, {
     quota: async () => { throw revoked(); },
     checkin: async () => { throw revoked(); },

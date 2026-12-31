@@ -29,6 +29,7 @@ import { mapAccounts } from "./concurrency.mjs";
 import { isUpstreamModelId } from "./gateway-models.mjs";
 import { checkinTarget, checkinFailure } from "./checkin.mjs";
 import workbuddy from "../Klee-workbuddy-web/provider.mjs";
+import { authEvent, withRecovery } from "../Klee-workbuddy-web/recovery.mjs";
 import trae from "../Klee-trae-web/provider.mjs";
 import qoder from "../Klee-qoder-web/provider.mjs";
 
@@ -91,6 +92,12 @@ export async function createService({
     modelCache = null,
     callbackAvailable = false;
   const renewedShortTokens = new Map();
+  if (platform === "workbuddy") {
+    adapter = withRecovery(adapter, {
+      store, refreshing, refresh: refreshAccount, reject: rejectUnauthorized,
+      stamp: account => credentialStamp(account),
+    });
+  }
   const pool = createPool({
     platform,
     chatLimitFile: join(dir, 'chat-cooldowns.json'),
@@ -182,7 +189,7 @@ export async function createService({
           try {
             changes = await adapter.refresh(account, options);
           } catch (error) {
-            throw await rejectUnauthorized(error, account);
+            throw await rejectUnauthorized(error, original, "refresh");
           }
           const next = { ...account, ...changes };
           // 令牌刷新未修改的设备字段交给当前存储，避免覆盖刷新期间刚同步的绑定。
@@ -229,10 +236,12 @@ export async function createService({
       401,
       "qoder_device_reauth_required",
     );
-  /** 上游拒绝授权后只记录状态并换成可操作提示；不自动重试，也不清空令牌。 */
-  async function rejectUnauthorized(error, account) {
+  /** 仅在明确吊销、没有续期凭据或续期本身被拒绝时标记，保留原凭据。 */
+  async function rejectUnauthorized(error, account, operation = "request") {
     if (platform !== "workbuddy" || !upstreamUnauthorized(error)) return error;
-    await store.requireReauth(account.uid, account.accessToken).catch(() => {});
+    const marked = await store.requireReauth(account.uid, account.accessToken).catch(() => false);
+    if (marked) authEvent(account, operation, sessionRevoked(error) ? "revoked" :
+      operation === "refresh" ? "refresh_rejected" : "no_refresh_token");
     const message = sessionRevoked(error)
       ? "WorkBuddy 登录会话已被上游吊销，请重新登录该账号"
       : "WorkBuddy 登录凭证已被上游拒绝，请重新登录该账号";

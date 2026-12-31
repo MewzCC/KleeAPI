@@ -61,7 +61,7 @@ for (const limit of [10,3]) test('quota, catalog, foreground and background shar
   assert.equal(new Set(calls).size,46);
 });
 
-test('warm-up skips disabled or revoked accounts, refreshes before expiry and stops on close', async t => {
+test('WorkBuddy idle warm-up skips disabled or revoked accounts and probes every 5/30 minutes', async t => {
   const rows = accounts(4);
   rows[1].enabled = false;
   rows[2].status = 'reauth';
@@ -74,15 +74,51 @@ test('warm-up skips disabled or revoked accounts, refreshes before expiry and st
   pool.start();pool.start();
   await advance(1000);
   assert.deepEqual(reads,['q0','m0']);
-  await advance(30000);
-  assert.equal(reads.length,2);
-  await advance(15000);
-  assert.deepEqual(reads,['q0','m0','q0']);
   await advance(240000);
-  assert.deepEqual(reads.slice(3),['q0','m0']);
+  assert.equal(reads.length,2);
+  await advance(60000);
+  assert.deepEqual(reads,['q0','m0','q0']);
+  for (let i=0;i<5;i++) await advance(300000);
+  assert.deepEqual(reads.slice(3),['q0','q0','q0','q0','q0','m0']);
   await pool.close();
   await advance(600000);
-  assert.equal(reads.length,5);
+  assert.equal(reads.length,9);
+});
+
+test('WorkBuddy quiet polling preserves on-demand expiry, forced probes and early renewal', async t => {
+  const rows = accounts(1);
+  let quotas=0, models=0, fresh=0;
+  const {pool,advance}=setup(t,rows,{
+    quota:async()=>({remaining:++quotas}),models:async()=>[{id:'v'+(++models)}],
+  },{fresh:async a=>{fresh++;return a;}});
+  pool.start();
+  await advance(1000);
+  await advance(60000);
+  assert.deepEqual([quotas,models],[1,1]);
+  assert.equal((await pool.snapshot()).accounts[0].remaining,2);
+  await pool.snapshot({force:true});
+  assert.deepEqual([quotas,models],[3,2]);
+  rows[0].expiresAt=250000;
+  await advance(60000);
+  assert.equal(fresh,4);
+  assert.deepEqual([quotas,models],[3,2]);
+});
+
+test('WorkBuddy foreground joins the idle quota probe and fetches the expired model list',async t=>{
+  const gate=Promise.withResolvers();
+  let quotas=0, models=0;
+  const {pool,advance}=setup(t,accounts(1),{
+    quota:async()=>{if(++quotas===2)await gate.promise;return {remaining:5};},
+    models:async()=>[{id:'v'+(++models)}],
+  });
+  pool.start();
+  await advance(1000);
+  await advance(300000);
+  assert.deepEqual([quotas,models],[2,1]);
+  const read=pool.snapshot();
+  gate.resolve();
+  assert.equal((await read).accounts[0].models[0].id,'v2');
+  assert.deepEqual([quotas,models],[2,2]);
 });
 
 test('setting zero disables background reads and leaves on-demand refresh working', async t => {
@@ -141,6 +177,8 @@ test('background reads skip accounts that are serving chat and resume after rele
   assert.equal(reads,1);
   response.release();
   await advance(15000);
+  assert.equal(reads,1);
+  await advance(45000);
   assert.equal(reads,2);
 });
 
@@ -151,9 +189,9 @@ test('an in-progress warm-up serves only unexpired data and a failed refresh cle
     if (++reads === 1) return {remaining:4};
     await gate.promise;
     throw Error('offline');
-  }});
+  }},{platform:'trae'});
   pool.start();
-  await advance(1000);
+  await advance(2000);
   await advance(45000);
   let warm,expired;
   const first = pool.snapshot().then(s => { warm = s.accounts[0]; });

@@ -1,5 +1,5 @@
 import { modelHints } from '../app/model-capabilities.mjs';
-import {requestJSON, upstreamFetch, ApiError} from '../app/http.mjs';
+import {requestJSON, upstreamFetch, ApiError, sessionRevoked} from '../app/http.mjs';
 import { createHash, createDecipheriv, randomUUID } from 'node:crypto';
 import { readFile, stat, access } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
@@ -179,7 +179,7 @@ async function models(account, { signal } = {}) {
         merged.set(model.id, { id: model.id, ...modelHints(model), name: text(model.name) || text(model.displayName) || model.id, ...(context > 0 ? { context_length: context } : {}) });
       }
     } catch (e) {
-      if (signal?.aborted || e.status === 429) throw e;
+      if (signal?.aborted || e.status === 429 || sessionRevoked(e)) throw e;
       error = e;
     }
   }
@@ -274,7 +274,8 @@ async function chat(account, body, { signal, responses = false } = {}) {
   const response = await upstreamFetch(`${account.endpoint}/v2/chat/completions`, {
     method: 'POST', headers: { ...headers(account), ...metadata, Accept: 'text/event-stream', 'X-Model-ID': body.model, 'X-Agent-Intent': 'craft', 'X-Product': 'SaaS' }, body: JSON.stringify({ ...body, stream: true }), signal,
   });
-  if (response.headers.get('content-type')?.includes('application/json')) {
+  // HTTP 401 交由会话恢复逻辑检查，避免业务信封把它提前改写成 502。
+  if (response.status!==401 && response.headers.get('content-type')?.includes('application/json')) {
     const result = await response.clone().json().catch(() => null);
     if (result?.code !== undefined) unpack(result);
     if (result?.error) throw new ApiError(text(result.error.message) || 'WorkBuddy 对话失败', 502, String(result.error.code || 'upstream_error'));
